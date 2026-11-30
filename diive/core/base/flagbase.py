@@ -15,7 +15,9 @@ from pandas import Series
 import diive.core.plotting.styles.chainplots as cp
 from diive.core.funcs.funcs import validate_id_string
 from diive.core.plotting.plotfuncs import nice_date_ticks
-from diive.core.times.times import DetectFrequency, continuous_timestamp_freq
+from diive.core.times.times import (DetectFrequency, continuous_timestamp_freq, describe_time_resolution,
+                                    detect_freq_groups)
+from diive.core.utils.console import warn
 
 
 def sum_flag_value(df: DataFrame, value: int) -> Series:
@@ -91,18 +93,27 @@ class FlagBase:
     #: this False, otherwise their own output would be masked away.
     nan_flag_at_missing: bool = True
 
+    #: Subclasses that compare neighbouring records or use rolling windows set
+    #: this True. They warn when the records mix time resolutions, see
+    #: `_warn_mixed_resolution`.
+    uses_neighbours: bool = False
+
     def __init__(self, series: Series, flagid: str, idstr: str = None, verbose: bool = True):
         """Store the series and flag identifiers; ensure the index has a frequency.
 
         A series without a frequency is put on a regular time grid. The grid
         follows the position within the time step that most records share.
         Records that are not on the grid are removed and their number is shown
-        as a warning.
+        as a warning. Tests that set ``uses_neighbours`` also warn when the
+        records mix time resolutions.
         """
         self.series = series
         self._flagid = flagid
         self._idstr = validate_id_string(idstr=idstr)
         self.verbose = verbose
+
+        if self.uses_neighbours:
+            self._warn_mixed_resolution(series)
 
         # Make sure time series has frequency
         # Freq is needed for the detection of daytime/nighttime from lat/lon.
@@ -117,6 +128,29 @@ class FlagBase:
         self._flag = None
 
         self._fig = None
+
+    def _warn_mixed_resolution(self, series: Series) -> None:
+        """Warn when the records of *series* mix time resolutions.
+
+        The test runs on one regular grid at the finest resolution. A record of
+        a coarser resolution then has no neighbour on the grid, so a difference
+        test leaves it untested, and a window counted in records holds fewer
+        of its records. Only records with a value count, so missing records
+        are not taken as a change of resolution. Shown at any ``verbose``,
+        unless the global verbosity is silent.
+        """
+        if not isinstance(series.index, DatetimeIndex):
+            return
+        index = series.index[series.notna().to_numpy()]
+        if len(index) < 3:
+            return
+        if detect_freq_groups(index).dropna().nunique() > 1:
+            warn(f"{series.name}: the records mix time resolutions "
+                 f"({describe_time_resolution(index)}). This test uses neighbouring records on "
+                 f"one regular grid at the finest resolution, so records of a coarser resolution "
+                 f"have few or no neighbours there and are not tested properly. Run the test on each "
+                 f"resolution period separately, or use StepwiseMeteoScreeningDb, which "
+                 f"does this.")
 
     @property
     def overall_flag(self) -> Series:

@@ -274,6 +274,7 @@ class zScoreRolling(FlagBase):
     """
 
     flagid = 'OUTLIER_ZSCOREROLLING'
+    uses_neighbours = True
 
     def __init__(self,
                  series: Series,

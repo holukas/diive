@@ -101,6 +101,7 @@ class Hampel(FlagBase):
     """
 
     flagid = 'OUTLIER_HAMPEL'
+    uses_neighbours = True
 
     def __init__(self,
                  series: Series,

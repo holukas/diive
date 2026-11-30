@@ -6,7 +6,7 @@ import pandas as pd
 import diive.configs.exampledata as ed
 from diive.variables import add_impulse_noise
 from diive.preprocessing.outlier_detection import AbsoluteLimits, AbsoluteLimitsDaytimeNighttime
-from diive.preprocessing.outlier_detection.hampel import HampelDaytimeNighttime
+from diive.preprocessing.outlier_detection.hampel import Hampel, HampelDaytimeNighttime
 from diive.preprocessing.outlier_detection import zScoreIncrements
 from diive.preprocessing.outlier_detection import LocalSD
 from diive.preprocessing.outlier_detection import LocalOutlierFactorAllData
@@ -1646,3 +1646,82 @@ class TestHighestQualityFluxWindow(unittest.TestCase):
         _, summary = analyze_highest_quality_flux(flux, lat=47.21, lon=8.41, utc_offset=1,
                                                   showplot=False, return_summary=True)
         self.assertAlmostEqual(summary['window_length'], len(index) / 100, delta=1)
+
+
+class TestMixedResolutionWarning(unittest.TestCase):
+    """Tests that use neighbouring records warn when the records mix time resolutions.
+
+    FlagBase puts the records on one grid at the finest resolution, so a 30-min
+    record between 10-min records has no neighbours there and is not tested.
+    """
+
+    @staticmethod
+    def _messages(make) -> list:
+        from diive.core.utils import console as console_module
+
+        class Lines:
+            def __init__(self):
+                self.lines = []
+
+            def print(self, *args, **kwargs):
+                self.lines.append(' '.join(str(a) for a in args))
+
+            def log(self, *args, **kwargs):
+                self.print(*args)
+
+        out = Lines()
+        console = console_module.console
+        console.add_mirror(out)
+        try:
+            make()
+        finally:
+            console.remove_mirror(out)
+        return [line for line in out.lines if 'mix time resolutions' in line]
+
+    @staticmethod
+    def _mixed():
+        rng = np.random.default_rng(0)
+        coarse = pd.date_range('2022-07-01', periods=200, freq='30min')
+        fine = pd.date_range(coarse[-1] + pd.Timedelta('10min'), periods=600, freq='10min')
+        return pd.Series(rng.normal(0, 1, 800), index=coarse.append(fine), name='x')
+
+    @staticmethod
+    def _gappy():
+        """One resolution with NaN gaps and removed timestamps."""
+        rng = np.random.default_rng(0)
+        s = pd.Series(rng.normal(0, 1, 800), index=pd.date_range('2022-07-01', periods=800, freq='30min'),
+                      name='x')
+        s.iloc[100:110] = np.nan
+        s.iloc[300:301] = np.nan
+        return s.drop(s.index[500:540])
+
+    TESTS = {
+        'zScoreIncrements': lambda s: zScoreIncrements(series=s),
+        'LocalSD': lambda s: LocalSD(series=s, winsize=10),
+        'zScoreRolling': lambda s: zScoreRolling(series=s, winsize=10),
+        'Hampel': lambda s: Hampel(series=s, window_length=10, separate_day_night=False),
+    }
+
+    def test_neighbour_tests_warn_on_mixed_resolutions(self):
+        for name, make in self.TESTS.items():
+            with self.subTest(test=name):
+                messages = self._messages(lambda: make(self._mixed()))
+                self.assertEqual(len(messages), 1)
+                self.assertIn('30min (200 records), 10min (600 records)', messages[0])
+
+    def test_no_warning_for_one_resolution_with_gaps(self):
+        for name, make in self.TESTS.items():
+            with self.subTest(test=name):
+                self.assertEqual(self._messages(lambda: make(self._gappy())), [])
+
+    def test_global_test_does_not_warn(self):
+        self.assertEqual(self._messages(lambda: zScore(series=self._mixed())), [])
+
+    def test_stepwise_warns_on_regularised_mixed_data(self):
+        """StepwiseOutlierDetection puts the records on the grid first. The empty
+        slots must not hide the mixed resolutions."""
+        from diive.preprocessing.outlier_detection import StepwiseOutlierDetection
+        s = self._mixed().rename_axis('TIMESTAMP_MIDDLE')
+        sod = StepwiseOutlierDetection(dfin=s.to_frame(), col='x', site_lat=46.8, site_lon=9.9, utc_offset=1)
+        messages = self._messages(lambda: sod.flag_outliers_increments_zcore_test(thres_zscore=4))
+        self.assertEqual(len(messages), 1)

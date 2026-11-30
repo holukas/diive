@@ -357,6 +357,10 @@ one month of half-hourly measurements at a grassland site, with the source-area 
   to a gap, at a series end or next to an earlier removal. Such a record is now compared with the
   next two records of its run, so a spike there is removed. Records in runs of one or two stay
   untested, and `verbose=True` reports their number.
+- **Mixed time resolutions in outlier tests:** `zScoreIncrements`, `Hampel`, `LocalSD` and
+  `zScoreRolling` now warn when the records mix time resolutions. On one grid the records of the
+  coarser resolution have few or no neighbours, so these tests did not test them properly, without
+  a message.
 - **Hampel example:** the global example counts the outliers of all iterations (`overall_flag`);
   `flag` holds only the last iteration, which is 0 with `repeat=True`.
 - **Nighttime uncertainty:** where one of the two uncertainties is missing, `MAX` takes the other

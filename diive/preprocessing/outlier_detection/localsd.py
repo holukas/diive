@@ -85,6 +85,7 @@ class LocalSD(FlagBase):
         See `examples/preprocessing/outlier_detection/outlier_localsd.py` for complete examples.
     """
     flagid = 'OUTLIER_LOCALSD'
+    uses_neighbours = True
 
     def __init__(self,
                  series: Series,

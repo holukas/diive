@@ -71,6 +71,7 @@ class zScoreIncrements(FlagBase):
     """
 
     flagid = 'OUTLIER_INCRZ'
+    uses_neighbours = True
 
     def __init__(self,
                  series: Series,
