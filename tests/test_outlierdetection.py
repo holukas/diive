@@ -1402,6 +1402,41 @@ class TestNegativeNights(unittest.TestCase):
         t = NegativeNights(series=values, uncertainty=sigma, z=2, min_records=6, **self.COORDS).run()
         self.assertFalse((t.overall_flag == 2).any())
 
+    def test_warns_when_most_nights_have_no_uncertainty(self):
+        """L440: an uncertainty on other timestamps matches no record, so no night was
+        tested and the flags were all 0 without a word, even with verbose=False."""
+        from diive.core.utils.console import console, get_verbosity, set_verbosity, VERBOSE_PROGRESS
+        from diive.preprocessing.outlier_detection import NegativeNights
+        values, sigma, _, _, _ = self._series()
+        shifted = sigma.copy()
+        shifted.index = shifted.index + pd.Timedelta('15min')
+        saved = get_verbosity()
+        set_verbosity(VERBOSE_PROGRESS)
+        try:
+            with console.capture() as cap:
+                t = NegativeNights(series=values, uncertainty=shifted, z=2, **self.COORDS).run()
+        finally:
+            set_verbosity(saved)
+        n = int((t.nights['records'] >= t.min_records).sum())
+        self.assertGreater(n, 0)
+        self.assertFalse((t.overall_flag == 2).any())
+        self.assertIn(f"{n:,} of {n:,} nights", ' '.join(cap.get().split()))
+
+    def test_counts_nights_without_uncertainty(self):
+        """A single night without uncertainty is reported only with verbose=True."""
+        from diive.core.utils.console import console
+        from diive.preprocessing.outlier_detection import NegativeNights
+        from diive.preprocessing.outlier_detection.negativenights import night_of
+        values, sigma, shifted, _, _ = self._series()
+        sigma[night_of(sigma.index) == pd.Timestamp('2022-11-06')] = np.nan
+        for verbose in (False, True):
+            with console.capture() as cap:
+                t = NegativeNights(series=values, uncertainty=sigma, z=2, verbose=verbose,
+                                   **self.COORDS).run()
+            self.assertEqual(list(t.overall_flag[t.overall_flag == 2].index), list(shifted))
+            n = int((t.nights['records'] >= t.min_records).sum())
+            self.assertEqual(f"1 of {n:,} nights" in ' '.join(cap.get().split()), verbose)
+
     def test_stepwise_detector_adds_the_flag(self):
         from diive.preprocessing.outlier_detection import StepwiseOutlierDetection
         values, sigma, shifted, _, _ = self._series()

@@ -38,7 +38,7 @@ import pandas as pd
 from pandas import DataFrame, DatetimeIndex, Series
 
 from diive.core.base.flagbase import FlagBase
-from diive.core.utils.console import info
+from diive.core.utils.console import info, warn
 from diive.preprocessing.outlier_detection.common import create_daytime_nighttime_flags
 
 #: Standard error of a median of n Gaussian values, in units of sigma / sqrt(n).
@@ -75,7 +75,11 @@ class NegativeNights(FlagBase):
             uncertainty: Random uncertainty of each record, in the units of ``series`` and on its
                 index, e.g. the pooled spread of nighttime values (``POOLED`` of
                 ``nighttime_uncertainty``). The uncertainty of a night is the median of the
-                uncertainties of its records.
+                uncertainties of its records. It is matched to ``series`` by timestamp, so both
+                must use the same timestamp convention (e.g. both ``TIMESTAMP_MIDDLE``). A night
+                without an uncertainty is not tested. If most nights with enough values have
+                none, a warning is always shown, because the two indexes then most likely use
+                different conventions. Otherwise their number is shown with ``verbose=True``.
             lat: Latitude of the site, to tell day from night.
             lon: Longitude of the site.
             utc_offset: UTC offset of the timestamps in hours.
@@ -126,6 +130,7 @@ class NegativeNights(FlagBase):
         not change the median of another."""
         self._overall_flag, n_iterations = self.repeat(
             func=self.run_flagtests, repeat=False, progress_callback=progress_callback)
+        self._warn_untested()
         if self.verbose:
             removed = self.nights[self.nights['removed']]
             info(f"Nights with a median below -{self.z:g} standard errors: {len(removed):,} of "
@@ -133,6 +138,24 @@ class NegativeNights(FlagBase):
                  f"records.", verbose=self.verbose)
         if self.showplot:
             self._plot()
+
+    def _warn_untested(self) -> None:
+        """Report nights with enough values but no uncertainty: they were not tested."""
+        enough = self.nights['records'] >= self.min_records
+        n_nights = int(enough.sum())
+        n_untested = int((enough & self.nights['sigma'].isna()).sum())
+        if not n_untested:
+            return
+        msg = (f"NegativeNights: {n_untested:,} of {n_nights:,} nights of {self.series.name} "
+               f"with at least {self.min_records} values have no uncertainty, so they were not "
+               f"tested and keep flag 0.")
+        if n_untested > n_nights / 2:
+            # Most likely the uncertainty is on another timestamp convention (L440). Shown
+            # whatever the verbosity: otherwise the test silently does nothing.
+            warn(f"{msg} Check that the uncertainty uses the same timestamps as the series "
+                 f"(e.g. both TIMESTAMP_MIDDLE).")
+        else:
+            warn(msg, verbose=self.verbose)
 
     def _night_table(self, night_values: Series) -> DataFrame:
         """Per night: records, median, uncertainty, standard error, limit, tested, removed."""
