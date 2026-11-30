@@ -637,6 +637,50 @@ class TestOutlierDetection(unittest.TestCase):
         self.assertEqual(gooddata_stats.loc['max']['flag'], 0)
         self.assertEqual(gooddata_stats.loc['count']['s_noise'], 1432)
 
+    @staticmethod
+    def _incr_series():
+        """Noise with a gap of ten records at positions 100-109."""
+        rng = np.random.default_rng(0)
+        idx = pd.date_range('2022-07-01', periods=480, freq='30min')
+        s = pd.Series(rng.normal(0, 1, len(idx)), index=idx, name='x')
+        s.iloc[100:110] = np.nan
+        return s
+
+    def test_zscore_increments_spike_at_run_edge(self):
+        """A spike next to a gap or at a series end is flagged, as inside a run (L439)."""
+        for label, pos in (('inside', 200), ('after gap', 110), ('before gap', 99),
+                           ('series start', 0), ('series end', 479)):
+            with self.subTest(label):
+                s = self._incr_series()
+                s.iloc[pos] += 80
+                flag = zScoreIncrements(series=s, thres_zscore=4).run(repeat=True).get_flag()
+                self.assertEqual(flag.iloc[pos], 2)
+                self.assertEqual(int((flag == 2).sum()), 1)
+
+    def test_zscore_increments_clean_record_at_run_edge_kept(self):
+        """A clean record next to a gap stays 0, also when its neighbour is the spike."""
+        s = self._incr_series()
+        flag = zScoreIncrements(series=s, thres_zscore=4).run(repeat=True).get_flag()
+        self.assertEqual(int((flag == 2).sum()), 0)
+        for pos, spike in ((110, 111), (99, 98), (0, 1), (479, 478)):
+            with self.subTest(edge=pos):
+                s = self._incr_series()
+                s.iloc[spike] += 80
+                flag = zScoreIncrements(series=s, thres_zscore=4).run(repeat=True).get_flag()
+                self.assertEqual(flag.iloc[spike], 2)
+                self.assertEqual(flag.iloc[pos], 0)
+                self.assertEqual(int((flag == 2).sum()), 1)
+
+    def test_zscore_increments_short_runs_counted_untested(self):
+        """Runs of one or two records cannot be tested: flag 0, and they are counted."""
+        s = self._incr_series()
+        s.iloc[[300, 303, 304]] += 80  # a run of one and a run of two
+        s.iloc[[299, 301, 302, 305]] = np.nan
+        zsi = zScoreIncrements(series=s, thres_zscore=4).run(repeat=True)
+        flag = zsi.get_flag()
+        self.assertTrue((flag.iloc[[300, 303, 304]] == 0).all())
+        self.assertEqual(int(zsi._untested.sum()), 3)
+
     def test_absolute_limits(self):
         df = ed.load_exampledata_parquet()
         s = df['Tair_f'].copy()

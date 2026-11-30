@@ -346,6 +346,10 @@ one month of half-hourly measurements at a grassland site, with the source-area 
 - **Negative nighttime test:** `verbose=True` now prints the removed and expected counts. The
   expected noise removals are labelled as Gaussian expectations, not bounds, and `expected_noise`
   adds `bias`, how much the removals raise a sum once their gaps are filled.
+- **Z-score increments at gaps (changes results):** `zScoreIncrements` never flagged a record next
+  to a gap, at a series end or next to an earlier removal. Such a record is now compared with the
+  next two records of its run, so a spike there is removed. Records in runs of one or two stay
+  untested, and `verbose=True` reports their number.
 - **Hampel example:** the global example counts the outliers of all iterations (`overall_flag`);
   `flag` holds only the last iteration, which is 0 with `repeat=True`.
 - **Nighttime uncertainty:** where one of the two uncertainties is missing, `MAX` takes the other
