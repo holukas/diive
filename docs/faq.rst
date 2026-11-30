@@ -554,6 +554,23 @@ A: Yes. Put the per-flux decisions into a ``FluxConfig`` and hand it to
    expose. Custom outlier logic, MDS tolerances and model hyperparameters are
    reachable only through the per-level functions.
 
+**Q: Which timestamp convention does the flux post-processing chain need?**
+
+A: Any of the three. ``init_flux_data`` shifts an index named
+   ``TIMESTAMP_START`` or ``TIMESTAMP_END`` by half a time step to
+   ``TIMESTAMP_MIDDLE`` and says so in the console. Potential radiation and the
+   day/night flags are then computed at the middle of each averaging period,
+   and every level and output uses ``TIMESTAMP_MIDDLE``. An index with another
+   name is taken as the middle of the period and kept as it is. Your own frame
+   is not changed. For a file with START or END timestamps, add them as columns
+   with ``dv.times.format_timestamp``:
+
+   .. code-block:: python
+
+      out = data.fpc_df.copy()
+      out['TIMESTAMP_END'] = dv.times.format_timestamp(out, convention='end',
+                                                       fmt='%Y%m%d%H%M')
+
 **Q: What data do I need for USTAR filtering?**
 
 A: A friction velocity column. ``init_flux_data`` reads it under the name given

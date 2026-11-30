@@ -1425,6 +1425,87 @@ class TestInitIrregularIndex(unittest.TestCase):
         self.assertIn("asfreq", str(ctx.exception))
 
 
+class TestInitTimestampConvention(unittest.TestCase):
+    """init_flux_data moves a START or END index to TIMESTAMP_MIDDLE (L441)."""
+
+    _kw = dict(fluxcol='FC', site_lat=46.583056, site_lon=9.790639, utc_offset=1)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.df = _eddypro_input()
+        assert cls.df.index.name == 'TIMESTAMP_MIDDLE'
+        cls.middle = cls._to_level32(cls.df)
+
+    @staticmethod
+    def _shifted(df, convention):
+        import pandas as pd
+        out = df.copy()
+        shift = pd.Timedelta('15min') if convention == 'END' else -pd.Timedelta('15min')
+        out.index = (out.index + shift).rename(f'TIMESTAMP_{convention}')
+        return out
+
+    @classmethod
+    def _to_level32(cls, df):
+        """Init, L2, L3.1, the L3.2 detector with one test, uncertainty and L3.2."""
+        from diive.flux.postprocessingchain import (
+            init_flux_data, make_level32_detector, nighttime_uncertainty, run_level2,
+            run_level31, run_level32,
+        )
+        init = init_flux_data(df=df, **cls._kw)
+        data = run_level2(init, ssitc={'apply': True, 'setflag_timeperiod': None})
+        data = run_level31(data, gapfill_storage_term=True)
+        data, sod = make_level32_detector(data)
+        sod.flag_outliers_abslim_test(minval=-50, maxval=50, showplot=False, verbose=False)
+        sod.addflag()
+        sigma = nighttime_uncertainty(data, sod, randunc_col='FC_RANDUNC_HF', ta='TA_1_1_1',
+                                      vpd='VPD_kPa', swin='SW_IN_1_1_1', verbose=0)
+        return init, sigma, run_level32(data, outlier_detector=sod)
+
+    def test_start_and_end_index_run_like_middle(self):
+        import pandas as pd
+        init_m, sigma_m, data32_m = self.middle
+        for convention in ('END', 'START'):
+            with self.subTest(convention=convention):
+                df = self._shifted(self.df, convention)
+                df_before = df.copy()
+                init, sigma, data32 = self._to_level32(df)
+                # The caller's frame keeps its own convention
+                pd.testing.assert_frame_equal(df, df_before)
+                self.assertEqual(df.index.name, f'TIMESTAMP_{convention}')
+                for frame in (init.fpc_df, init.full_df, data32.fpc_df):
+                    self.assertEqual(frame.index.name, 'TIMESTAMP_MIDDLE')
+                    self.assertTrue(frame.index.equals(init_m.fpc_df.index))
+                self.assertEqual(init.fpc_df.index.freq, init_m.fpc_df.index.freq)
+                # Day/night at the middle of each period, as for MIDDLE input
+                for col in ('SW_IN_POT', 'DAYTIME', 'NIGHTTIME'):
+                    pd.testing.assert_series_equal(init.fpc_df[col], init_m.fpc_df[col])
+                # FS, PAS20 and MAX are filled, not only POOLED
+                pd.testing.assert_frame_equal(sigma, sigma_m)
+                self.assertGreater(int(sigma['PAS20'].notna().sum()), 0)
+                self.assertEqual(data32.level_ids, ['L2', 'L3.1', 'L3.2'])
+                pd.testing.assert_series_equal(data32.filteredseries, data32_m.filteredseries)
+
+    def test_end_index_with_missing_timestamps(self):
+        from diive.flux.postprocessingchain import init_flux_data
+        df = self._shifted(self.df, 'END')
+        df = df.drop(index=df.index[500:510])
+        self.assertIsNone(df.index.freq)
+        data = init_flux_data(df=df, **self._kw)
+        self.assertEqual(data.fpc_df.index.name, 'TIMESTAMP_MIDDLE')
+        self.assertTrue(data.fpc_df.index.equals(self.middle[0].fpc_df.index))
+        self.assertTrue(data.fpc_df['FC'].iloc[500:510].isna().all())
+
+    def test_index_with_other_name_is_taken_as_middle(self):
+        import pandas as pd
+        from diive.flux.postprocessingchain import init_flux_data
+        df = self.df.rename_axis('TIMESTAMP')
+        data = init_flux_data(df=df, **self._kw)
+        self.assertEqual(data.fpc_df.index.name, 'TIMESTAMP')
+        self.assertTrue(data.fpc_df.index.equals(df.index))
+        pd.testing.assert_series_equal(data.fpc_df['DAYTIME'],
+                                       self.middle[0].fpc_df['DAYTIME'].rename_axis('TIMESTAMP'))
+
+
 class TestUstarNoneKeepsMissingUstar(unittest.TestCase):
     """thresholds=[0] with CUT_NONE flags nothing, also without USTAR (L347)."""
 

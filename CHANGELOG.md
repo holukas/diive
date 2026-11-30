@@ -397,6 +397,11 @@ one month of half-hourly measurements at a grassland site, with the source-area 
   columns it reads (`FlagQCF.input_columns`), about 0.19 GB per year, and Level 3.3 runs about 20 %
   faster. Results are the same. `get()` on these stored objects returns those columns plus the QCF
   results; the full frame is `data.fpc_df`.
+- **Flux chain with START or END timestamps:** data with a `TIMESTAMP_START` or `TIMESTAMP_END`
+  index failed at Level 3.2, the FS, PAS20 and MAX uncertainties of `nighttime_uncertainty` were
+  empty, and the day/night flags were computed half a time step off. `init_flux_data` now moves
+  such an index to `TIMESTAMP_MIDDLE`, so all levels and outputs use middle timestamps. Data with a
+  `TIMESTAMP_MIDDLE` index give the same results as before.
 
 ## [0.92.0] - 2026-10-21
 

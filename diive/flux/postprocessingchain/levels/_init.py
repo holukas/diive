@@ -96,6 +96,15 @@ def init_flux_data(
         on the grid are removed with a warning that gives their number.
         ``df`` itself is not changed.
 
+        **Timestamp convention:** the levels work on timestamps at the middle
+        of the averaging period. An index named ``TIMESTAMP_START`` or
+        ``TIMESTAMP_END`` is shifted by half a time step and renamed
+        ``TIMESTAMP_MIDDLE``, in ``fpc_df`` and ``full_df``, and all level
+        outputs keep these timestamps. An index with any other name is taken
+        as the middle of the period and kept as it is. ``df`` itself is not
+        changed. To write the results with START or END timestamps, add them
+        with ``dv.times.format_timestamp``.
+
         **FC → NEE rename:** when ``fluxcol='FC'``, the output column produced
         by Level-3.1 (storage-corrected flux) is automatically named ``NEE``
         following the FLUXNET convention.  All subsequent level outputs and
@@ -184,6 +193,21 @@ def init_flux_data(
         df = regular
 
     full_df = df.copy()
+
+    # The levels work on TIMESTAMP_MIDDLE: potential radiation (day/night) is
+    # computed at the index timestamps, and the L3.2 detector moves a START or
+    # END index to MIDDLE, after which its flags no longer match fpc_df (L441).
+    # Shifted on the copy, after the grid is regular, so the frequency is known.
+    # An index with another name is taken as MIDDLE, as before.
+    if full_df.index.name in ('TIMESTAMP_START', 'TIMESTAMP_END'):
+        from diive.core.times.times import convert_series_timestamp_to_middle
+        name_before = full_df.index.name
+        first_before = full_df.index[0]
+        full_df = convert_series_timestamp_to_middle(full_df)
+        info(f"Timestamp index converted from {name_before} to TIMESTAMP_MIDDLE "
+             f"(first record {first_before} -> {full_df.index[0]}). "
+             f"All levels and outputs use TIMESTAMP_MIDDLE.")
+
     fluxbasevar = detect_fluxbasevar(fluxcol=fluxcol)
 
     # Working dataframe: flux + ustar only at this stage
