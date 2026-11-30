@@ -64,9 +64,13 @@ print(f"Peak: {fp_single.peak_distance:.0f} m, "
 # The measurement height above the displacement height follows from the
 # stability parameter ``(z-d)/L`` times ``L``.
 #
-# The boundary-layer height is not measured at the site. Here it is set to
-# 1000 m for every record. It mainly affects the footprint under unstable
-# conditions, so use a measured or modelled value for real studies.
+# The boundary-layer height is not measured at the site.
+# ``dv.flux.boundary_layer_height`` estimates it from ``u*``, ``L``, the sensible
+# heat flux, air temperature and pressure (Appendix B of Kljun et al. 2015). The
+# EddyPro full output gives the temperature in K and the pressure in Pa, the
+# function needs degC and kPa. The convective part depends on ``gamma``, the
+# gradient of potential temperature above the boundary layer (default
+# 0.01 K m-1). Use measured or modelled heights where you have them.
 #
 # The mean wind speed (``umean``) replaces the roughness length. Records with
 # input outside the range of the model, for example ``u*`` below 0.1 m s-1,
@@ -79,7 +83,10 @@ print(f"Measurement height above displacement height: {zm:.2f} m")
 
 inputs = df[['L', 'v_var', 'u*', 'wind_dir', 'wind_speed']].copy()
 inputs['sigmav'] = np.sqrt(inputs['v_var'])
-inputs['h'] = 1000.
+blh = dv.flux.boundary_layer_height(df['u*'], df['L'], df['H'], df['air_temperature'] - 273.15,
+                                    pa=df['air_pressure'] / 1000., lat=47.115833, lon=8.537778,
+                                    utc_offset=1)  # CH-FRU (Fruebuel)
+inputs['h'] = blh['BLH']
 
 
 def climatology(data):

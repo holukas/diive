@@ -1321,7 +1321,13 @@ profile update as soon as a value changes.
   (zm below 12.5 z0), where the model gives only a rough estimate.
 - **Atmosphere:** the **boundary-layer height h**, the **Obukhov length L** (negative
   unstable, positive stable, a large value near-neutral), **sigma_v** (standard
-  deviation of the lateral wind) and **u\***.
+  deviation of the lateral wind) and **u\***. **Estimate h from u\*, L and latitude**
+  fills in h under stable conditions (L > 0) with the formula of Nieuwstadt (1981),
+  Eq. B1 of Kljun et al. (2015), and locks the h box. Under unstable conditions
+  (L < 0) h stays as you enter it: the convective boundary layer grows during the day
+  with the heat flux, so one record cannot give its height. A note below the box says
+  which case applies. For time series, `dv.flux.boundary_layer_height` estimates h
+  in both cases.
 - **Wind direction:** with *Rotate into the wind direction* the map shows east and
   north of the tower. Without it, the map shows the distance upwind and across the wind.
 - **Source areas and grid:** the contour lines in % (at most 90), the source area

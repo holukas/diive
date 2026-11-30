@@ -156,6 +156,12 @@ one month of half-hourly measurements at a grassland site, with the source-area 
   dropped contour lines), and a contour list of fractions holding 1.0 drops only that value (that
   code divided all values by 100). The climatology runs on all cores (`n_jobs`) and skips the cells a footprint cannot
   reach, so it is much faster than that code.
+- **Boundary-layer height:** `boundary_layer_height` estimates the boundary-layer height that the
+  footprint needs from u*, the Obukhov length, the sensible heat flux and air temperature, as
+  Appendix B of Kljun et al. (2015) suggests: Nieuwstadt (1981) under stable conditions and the
+  daytime growth model of Batchvarova and Gryning (1991). The footprint examples now use it instead
+  of a constant 1000 m (#454). The GUI footprint tab can fill in h under stable conditions and
+  explains why it cannot under unstable ones.
 - **Footprint plot:** `FootprintPlot` maps a single footprint or a footprint climatology with
   labelled source-area contours, the tower, the footprint peak, range rings and a north arrow. For a
   single footprint it adds the crosswind-integrated and cumulative profile. A new example shows a

@@ -6,7 +6,10 @@ Flux ▸ Flux footprint. The footprint of one set of conditions (Kljun et al.
 2015): enter measurement height, roughness, boundary-layer height, Obukhov
 length, sigma_v, u* and optionally a wind direction, and the map with its
 source-area contours and the crosswind-integrated profile update as the values
-change. The tab needs no loaded data.
+change. The tab needs no loaded data. Under stable conditions the tab can
+estimate the boundary-layer height from u*, L and latitude (Eq. B1 of Kljun et
+al. 2015, ``dv.flux.lowres.boundarylayer.blh_stable``). Under unstable
+conditions one record cannot give it, and the tab says so.
 
 All computation is library work (``dv.flux.ffp_footprint``) and all drawing is
 ``dv.plotting.FootprintPlot``. The tab collects the values, runs the model on a
@@ -171,7 +174,24 @@ class FootprintTab(DiiveTab):
         self.sigmav = _spin(0.01, 10, 0.6, 2, 0.05, " m s-1",
                             "Standard deviation of the lateral wind velocity.")
         self.ustar = _spin(0.11, 5, 0.4, 2, 0.05, " m s-1", "Friction velocity, above 0.1.")
+        self.estimate_h = QCheckBox("Estimate h from u*, L and latitude")
+        self.estimate_h.setToolTip(
+            "Stable conditions (L > 0): h after Nieuwstadt (1981), Eq. B1 of Kljun et al. "
+            "(2015). Unstable conditions (L < 0): h cannot be estimated from one record "
+            "and stays as entered.")
+        self.lat = _spin(-90, 90, 47, 2, 0.5, " deg",
+                         "Latitude of the site (degrees north), for the Coriolis parameter "
+                         "of the estimate.")
+        self.lat.setEnabled(False)
+        self.estimate_h.toggled.connect(self.lat.setEnabled)
+        self.h_note = QLabel()
+        self.h_note.setWordWrap(True)
+        self.h_note.setStyleSheet(f"color: {_C_MUTED}; font-size: 11px;")
+        self.h_note.setVisible(False)
         af.addRow("Boundary layer h", self.h)
+        af.addRow(self.estimate_h)
+        af.addRow("Latitude", self.lat)
+        af.addRow(self.h_note)
         af.addRow("Obukhov length L", self.ol)
         af.addRow("sigma_v", self.sigmav)
         af.addRow("u*", self.ustar)
@@ -252,7 +272,8 @@ class FootprintTab(DiiveTab):
     # --- state ---------------------------------------------------------
     def _state_controls(self) -> dict:
         return {"zm": self.zm, "roughness": self.rough_combo, "z0": self.z0,
-                "umean": self.umean, "rslayer": self.rslayer, "h": self.h, "ol": self.ol,
+                "umean": self.umean, "rslayer": self.rslayer, "h": self.h,
+                "estimate_h": self.estimate_h, "lat": self.lat, "ol": self.ol,
                 "sigmav": self.sigmav, "ustar": self.ustar, "use_wd": self.use_wd,
                 "wind_dir": self.wind_dir, "rs": self.rs, "source_area": self.source_area,
                 "nx": self.nx, "crop": self.crop, "show_profile": self.show_profile,
@@ -266,8 +287,44 @@ class FootprintTab(DiiveTab):
         from diive.gui.widgets.state_utils import restore_controls
         restore_controls(self._state_controls(), state.get("controls"))
         self.wind_dir.setEnabled(self.use_wd.isChecked())
+        self.lat.setEnabled(self.estimate_h.isChecked())
         self._apply_roughness_mode()
         self._request()
+
+    # --- boundary-layer height estimate -------------------------------
+    def _estimated_h(self) -> tuple[float | None, str]:
+        """Estimated h and the note for the user, or None where h stays as entered."""
+        if not self.estimate_h.isChecked():
+            return None, ""
+        ol, lat = self.ol.value(), self.lat.value()
+        if ol < 0:
+            return None, ("Unstable (L < 0): the convective boundary layer grows during "
+                          "the day with the heat flux (Kljun et al. 2015, Eq. B5), so one "
+                          "record cannot give its height. Enter h. For time series, "
+                          "dv.flux.boundary_layer_height estimates it.")
+        if ol == 0:
+            return None, ""
+        if lat == 0:
+            return None, ("At latitude 0 the Coriolis parameter is 0 and the formula has "
+                          "no solution. Enter h.")
+        # Imported here: diive.flux is not needed until the box is ticked
+        from diive.flux.lowres.boundarylayer import blh_stable, coriolis_parameter
+        h = float(blh_stable(self.ustar.value(), ol, coriolis_parameter(lat)))
+        note = f"Stable (L > 0): h = {h:.0f} m after Nieuwstadt (1981), Eq. B1 of Kljun et al. (2015)."
+        if h <= 10:
+            note += " The footprint model needs h above 10 m."
+        return h, note
+
+    def _apply_h_estimate(self) -> None:
+        """Show the estimate in the h box (locked) and the note below it."""
+        h, note = self._estimated_h()
+        self.h.setEnabled(h is None)
+        if h is not None:
+            self.h.blockSignals(True)  # the estimate follows the inputs, no extra run
+            self.h.setValue(h)
+            self.h.blockSignals(False)
+        self.h_note.setText(note)
+        self.h_note.setVisible(bool(note))
 
     # --- run -----------------------------------------------------------
     def _params(self) -> dict:
@@ -285,7 +342,9 @@ class FootprintTab(DiiveTab):
             raise ValueError("Contours must be numbers in %, comma separated.") from None
         if any(not 0 < r <= 90 for r in rs):
             raise ValueError("Contours must be above 0 and at most 90 %.")
-        return dict(zm=self.zm.value(), h=self.h.value(), ol=self.ol.value(),
+        # The estimate, not the h box: the box clamps values below 10.1 m
+        h = self._estimated_h()[0]
+        return dict(zm=self.zm.value(), h=self.h.value() if h is None else h, ol=self.ol.value(),
                     sigmav=self.sigmav.value(), ustar=self.ustar.value(),
                     z0=self.z0.value() if use_z0 else None,
                     umean=None if use_z0 else self.umean.value(),
@@ -295,6 +354,7 @@ class FootprintTab(DiiveTab):
                     nx=self.nx.value(), crop=self.crop.isChecked())
 
     def _request(self) -> None:
+        self._apply_h_estimate()
         try:
             params = self._params()
         except ValueError as exc:

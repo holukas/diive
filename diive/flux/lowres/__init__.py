@@ -8,6 +8,7 @@ time lags, footprints and the open-path self-heating correction.
 Part of the diive library: https://github.com/holukas/diive
 """
 
+from diive.flux.lowres.boundarylayer import boundary_layer_height
 from diive.flux.lowres.common import detect_fluxbasevar
 from diive.flux.lowres.footprint import FFPClimatology, FFPFootprint, ffp_climatology, ffp_footprint
 from diive.flux.lowres.hqflux import analyze_highest_quality_flux
@@ -26,6 +27,7 @@ from diive.flux.lowres.ustar_reddyproc_detection import UstarReddyProcDetection
 __all__ = [
     'detect_fluxbasevar',
     'analyze_highest_quality_flux',
+    'boundary_layer_height',
     'ffp_footprint',
     'ffp_climatology',
     'FFPFootprint',

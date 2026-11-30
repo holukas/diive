@@ -971,6 +971,51 @@ def test_footprint_tab(app):
     ow.close()
 
 
+def test_footprint_tab_estimates_h(app):
+    """#454: stable records get h from Eq. B1, unstable ones keep the entered h with a note."""
+    from diive.flux.lowres.boundarylayer import blh_stable, coriolis_parameter
+    from diive.gui.registry import MENU_TAB_CLASSES
+
+    tab = MENU_TAB_CLASSES["Flux footprint"]()
+    w = tab.widget()
+    w.resize(1400, 900)
+    w.show()
+    _wait_for_worker(tab)
+    assert not tab.lat.isEnabled() and tab.h_note.isHidden()
+
+    # Stable: the model runs with the B1 height, the h box shows it and is locked.
+    tab.ol.setValue(80)
+    tab.estimate_h.setChecked(True)
+    tab.lat.setValue(46.5)
+    tab._debounce.flush()
+    _wait_for_worker(tab)
+    expected = float(blh_stable(0.4, 80., coriolis_parameter(46.5)))
+    assert tab._plot_params["h"] == expected
+    assert not tab.h.isEnabled() and round(tab.h.value()) == round(expected)
+    assert "Nieuwstadt" in tab.h_note.text() and not tab.h_note.isHidden()
+    assert f"h={expected}" in tab._python_code()
+
+    # Unstable: the entered h is used again, with the reason in the note.
+    tab.ol.setValue(-50)
+    tab.h.setValue(1200)
+    tab._debounce.flush()
+    _wait_for_worker(tab)
+    assert tab.h.isEnabled() and tab._plot_params["h"] == 1200.
+    assert "one record cannot give its height" in tab.h_note.text()
+
+    # The estimate and the latitude survive a save and restore.
+    state = tab.save_state()
+    other = MENU_TAB_CLASSES["Flux footprint"]()
+    ow = other.widget()
+    ow.resize(1400, 900)
+    ow.show()
+    other.restore_state(state)
+    _wait_for_worker(other)
+    assert other.estimate_h.isChecked() and other.lat.isEnabled() and other.lat.value() == 46.5
+    w.close()
+    ow.close()
+
+
 def test_select_records_tab(app):
     # Data ▸ Select records by condition: pick a target (left list), build
     # keep/remove operations from a condition variable + range, stack several,
