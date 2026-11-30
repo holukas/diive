@@ -472,6 +472,44 @@ class TestFluxPostProcessingChainLevel2(unittest.TestCase):
         self.assertLessEqual(strict.filteredseries.dropna().count(),
                              lenient.filteredseries.dropna().count())
 
+    def test_measured_swin_drives_day_night_through_l33(self):
+        """With ``swin_col``, L2 to L3.3 run and their day/night split follows SW_IN (L442)."""
+        from diive.flux.postprocessingchain import (
+            run_level2, run_level31, make_level32_detector, run_level32,
+            run_level33_constant_ustar,
+        )
+
+        data = self._init_data(swin_col='SW_IN_1_1_1')
+        self.assertEqual(data.meta.swinpot_col, 'SW_IN_1_1_1')
+        self.assertNotIn('SW_IN_POT', data.fpc_df.columns)
+
+        d = run_level2(data, ssitc={'apply': True, 'setflag_timeperiod': None})
+        d = run_level31(d, gapfill_storage_term=True)
+        d, sod = make_level32_detector(d)
+        sod.flag_outliers_abslim_test(
+            separate_day_night=True,
+            minval_daytime=-50, maxval_daytime=50, minval_nighttime=-50, maxval_nighttime=50,
+            showplot=False, verbose=False)
+        sod.addflag()
+        d = run_level32(d, outlier_detector=sod)
+        d = run_level33_constant_ustar(
+            d, thresholds=[0.05], threshold_labels=['CUT_50'], showplot=False)
+        self.assertEqual(d.level_ids, ['L2', 'L3.1', 'L3.2', 'L3.3'])
+
+        # Night is measured SW_IN below the threshold (20 W m-2), in the chain's
+        # flag and in the QCF of every level.
+        swin = d.fpc_df['SW_IN_1_1_1'].dropna()
+        night = (swin < 20).astype(int)
+        for nighttime in (d.fpc_df['NIGHTTIME'], d.levels.level2_qcf.nighttime,
+                          d.levels.level32_qcf.nighttime,
+                          d.levels.level33_qcf['CUT_50'].nighttime):
+            self.assertTrue(nighttime.reindex(swin.index).astype(int).equals(night))
+
+        # The split differs from the default one from potential radiation.
+        default = self._init_data()
+        self.assertFalse(default.fpc_df['NIGHTTIME'].reindex(swin.index)
+                         .astype(int).equals(night))
+
 
 class TestRerunCascade(unittest.TestCase):
     """Re-running a level must invalidate that level and every later one.

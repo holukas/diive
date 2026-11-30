@@ -230,8 +230,11 @@ def init_flux_data(
         info(f"Potential radiation calculated ({swinpot_col})")
         daynight_source = swinpot
     else:
-        swinpot_col = swin_col  # already present in full_df
-        daynight_source = full_df[swin_col]
+        swinpot_col = swin_col
+        # Already in full_df, but FlagQCF reads the day/night source from
+        # fpc_df, as it reads SW_IN_POT (L442).
+        fpc_df[swinpot_col] = full_df[swin_col].copy()
+        daynight_source = fpc_df[swinpot_col]
         info(f"Using measured SW_IN column {swin_col!r} for day/night flags")
 
     daytime_flag, nighttime_flag = daytime_nighttime_flag_from_swinpot(

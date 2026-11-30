@@ -322,6 +322,9 @@ one month of half-hourly measurements at a grassland site, with the source-area 
 
 ### Fixed
 
+- **Day and night from measured radiation:** `init_flux_data(swin_col=...)` stopped Level 2 with a
+  KeyError. The chain now runs with it, and the quality flags of every level split day and night
+  by the measured SW_IN.
 - **Random uncertainty method summary:** `RandomUncertaintyPAS20.report_method_summary` counted
   every record a method tried, also where it found too few values, so the shares added up to more
   than 100 %. It now counts the method that provided each value, from the new `randunc_method`.
