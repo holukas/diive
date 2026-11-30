@@ -328,6 +328,10 @@ one month of half-hourly measurements at a grassland site, with the source-area 
 - **Random uncertainty method summary:** `RandomUncertaintyPAS20.report_method_summary` counted
   every record a method tried, also where it found too few values, so the shares added up to more
   than 100 %. It now counts the method that provided each value, from the new `randunc_method`.
+- **Failed project save:** a project save that failed, for example on a numpy integer in the
+  extras or a full disk, could leave the new data with the old name, metadata and extras.
+  `save_project` now leaves the saved project unchanged when it fails, and a value JSON cannot
+  store raises a clear error before any file is written.
 
 - **Feature rank plot:** `showplot_feature_ranks_per_year` no longer warns about a marker defined
   twice.
