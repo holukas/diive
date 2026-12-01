@@ -5,12 +5,12 @@
 
 ## [0.93.0] - unreleased
 
-USTAR thresholds are now detected as ONEFlux and REddyProc do, and the flux post-processing chain
-selects the REF of NEE, GPP and RECO as ONEFlux does. Several changes alter results and are marked
-"changes results": the chain's USTAR thresholds, machine-learning gap-filling that refits on all
-records, MDS in ONEFlux mode that removes long gaps, and the Hampel window. Outlier detection adds a
-negative nighttime test, storage term screening and a time-of-day Hampel mode, the chain reports
-compare gap-filling methods, and `import diive`, many plots and the GUI are faster.
+diive now detects USTAR thresholds and selects the REF of NEE, GPP and RECO as ONEFlux and REddyProc
+do, calculates the flux footprint of Kljun et al. (2015) in the library and the GUI, and screens
+negative nights and the storage term in the flux post-processing chain. Entries marked "changes
+results" alter results, above all the chain's USTAR thresholds, the default NEE partitioning mode,
+machine-learning gap-filling that refits on all records, and MDS in ONEFlux mode that removes long
+gaps. `import diive`, many plots and the GUI are faster.
 
 ![plotFootprint_diive_v0.93.0](images/plotFootprint_diive_v0.93.0.png)
 *New flux footprint after Kljun et al. (2015). This example plot shows the footprint climatology of
@@ -18,310 +18,124 @@ one month of half-hourly measurements at a grassland site, with the source-area 
 
 ### Added
 
-- **USTAR threshold detection:** `UstarThresholdDetection` bootstraps each year and reports VUT and
-  CUT thresholds, with `mode='oneflux'` (default, moving point and change point pooled, as
-  FLUXNET2015 and ICOS), `'oneflux_mp'`, `'oneflux_cp'` or `'reddyproc'`.
-- **Change point method:** `UstarChangePointDetection` ports the ONEFlux change point detection
-  (Barr et al. 2013) and gives the same thresholds as ONEFlux.
-- **REddyProc method:** `UstarReddyProcDetection` ports the REddyProc 1.3.4 USTAR threshold
-  estimation and its bootstrap, with the same results as REddyProc. `ustar_classes` and
-  `plateau_fwd` set REddyProc's `UstarClasses` and `ustPlateauFwd` (defaults 20 and 10). More u*
-  classes or a shorter plateau window make the test compare a narrower u* range and give lower
-  thresholds where nighttime NEE keeps rising with u*.
-- **ONEFlux random draws:** `random_state='oneflux'` draws the change point resamples as ONEFlux
-  does, so the change point thresholds equal those of ONEFlux.
-- **Nighttime-only USTAR filtering:** `nighttime_only=True` in the Level 3.3 functions, the USTAR
-  flag classes and `FluxConfig(ustar_nighttime_only=True)` removes only nighttime records below the
-  threshold, as REddyProc does.
-- **Chain settings:** `run_level33_ustar_detection(detection_mode=)` and
-  `FluxConfig(ustar_bootstrap_detection_mode=)` select the detection method.
-- **REF threshold:** `select_ustar_reference` selects the REF u* threshold as ONEFlux does (model
-  efficiency over 40 gap-filled versions of NEE), for half-hourly, daily, weekly, monthly and yearly
-  values. In the chain, `run_level33_ustar_detection(reference=True)` adds the 40 scenarios and
-  `run_level41_ustar_reference` adds the REF series (`CUT_REF` or `VUT_REF`) after MDS. diive's u*
-  filter keeps the first record after a period below the threshold and ONEFlux removes it, so the REF
-  can differ from ONEFlux's at some time resolutions.
-- **REF of GPP and RECO:** `select_partitioning_reference` selects the REF of GPP and RECO as ONEFlux
-  does (`GPP_NT_VUT_REF`, ...) and gives the USTAR50 version, mean, standard error and percentiles
-  across the 40 versions. In the chain, `run_level42_ustar_reference` partitions the 40 versions and
-  adds the REF series (e.g. `GPP_NT_OF_CUT_REF`), also in `run_chain` with
-  `FluxConfig(partition_reference=True)`. This takes about 40 times as long as one partitioning.
-- **Given thresholds:** `run_level33_ustar_detection(thresholds={16: 0.18, 50: 0.22, 84: 0.27})`
-  applies known thresholds without detection and labels them as detected ones (`CUT_16`, ...), also
-  per year for VUT. `FluxConfig(ustar_thresholds=)` accepts the same form.
-- **VUT and REF in `run_chain`:** `FluxConfig(ustar_threshold_type='vut')` applies one threshold per
-  year, `FluxConfig(ustar_reference=True)` adds the REF series.
-- **Scenarios for slow steps:** Random Forest, XGBoost and NEE partitioning take `scenarios=`. By
-  default they skip the 40 extra scenarios that REF needs and run on the requested percentiles and
-  the REF scenario only, also in `run_chain`.
-- **Long gaps:** `FluxMDS(fill_long_gaps=)`, `run_level41_mds(fill_long_gaps=)` and
-  `FluxConfig(mds_fill_long_gaps=)` choose whether long gaps stay filled. `oneflux_long_gap_mask`
-  finds them as the FLUXNET product of ONEFlux does.
-- **Wet nights of open-path analysers:** `run_level41_xgb_wetnight` and
-  `LongTermGapFillingXGBoostWetNightTS` fill all gaps with the standard long-term XGBoost and then
-  the night gaps marked as wet from a Lloyd-Taylor model fitted to the dry measured nights of each
-  year (E0 per year, reference respiration per month, the yearly one where a month's is not
-  positive). A year with too few dry nights or a fit that does not converge keeps the XGBoost fill
-  (#451). Columns end in `_gfXGWN`, so the method runs next to `run_level41_xgb`; flag 3 marks the
-  Lloyd-Taylor values (#445). Re-running an earlier level removes its columns, as for the other
-  methods. In `run_chain` it runs with `FluxConfig(gapfill_xgb_wetnight=True, wetnight_wet=...)`,
-  and `partition_gapfill_method='xgbwn'` partitions its fill.
-- **GUI, flux chain partitioning:** the flux chain tab has a Level 4.2 stage that partitions NEE
-  into GPP and RECO, with the option to add the GPP and RECO REF.
-- **GUI, long gaps:** the MDS tab and Level 4.1 of the flux chain tab have a "Fill long gaps"
-  option.
-- **Annual sums in the flux chain:** `report_annual_sums` reports the annual sum of every gap-filled
-  flux per method and USTAR scenario, with the share of measured records and incomplete years marked.
-- **Outlier overview plot:** `StepwiseOutlierDetection.showplot_overview()` shows every record the
-  accepted tests removed, coloured by test, with the share removed per month and per hour of day.
-- **Quality class plots in the flux chain:** `plot_quality_heatmaps` and `plot_quality_timeseries`
-  show the highest-quality records (QCF 0), the records used for gap-filling, the rejected ones and
-  the gap-filled result, the time series by day and night.
-- **Negative nighttime values:** `report_nighttime_negatives` and `plot_nighttime_negatives` compare
-  nighttime NEE with its random uncertainty, to show which negative values are within the noise
-  and which lie clearly below zero.
-- **Negative nighttime test:** `NegativeNighttime` and
-  `StepwiseOutlierDetection.flag_outliers_negative_night_test()` remove nighttime values below
-  `-z` times their random uncertainty, and estimate how many of them noise alone would explain.
-  Daytime values are never tested.
-- **Nighttime uncertainty for the chain:** `nighttime_uncertainty` gives EddyPro's random
-  uncertainty, the PAS20 (ONEFlux) random uncertainty and the larger of the two for each record,
-  and compares what each would remove.
-- **Storage term screening:** `run_level31(screen_storage_term=True)` and
-  `FluxStorageCorrectionSinglePointEddyPro(screen_storage_term=True)` remove spikes from the storage
-  term with a Hampel filter on its double differences (13 days, 5.5 sigma, one pass;
-  `storage_screening` changes the settings) before the term is added to the flux. Only isolated
-  spikes are replaced, up to 3 spikes in a row: each run, with one record on either side, by the
-  mean of that block, so the storage sum is kept, a single spike is spread over three records and a
-  concentration spike (+X, then -X) over four. A storage spike no longer turns a good flux record into an outlier, and every measured flux
-  keeps a storage term. The `ISFILLED` flag is 2 for screened values; `storage_outliers_` lists
-  them. `plot_screening()` and `screening_summary()` check the result: mean daily cycle, removed
-  values by hour and sign, and the cumulative storage sum with and without screening.
-- **What the gap-filling starts from:** `report_gapfilling_input` counts, per USTAR scenario, the
-  measured records, those removed by the tests and the outlier detection, those removed by the USTAR
-  filter, and the records left for gap-filling, split into QCF 0 and 1 and into day and night.
-  `plot_gapfilling_input` shows the records for gap-filling and the highest-quality records (QCF 0)
-  as heatmaps, one column per scenario, and `plot_gapfilling_input_timeseries` the same records as
-  time series in one colour. `report_gaps` reports the gaps left per scenario.
-- **Progress of long gap-filling runs:** the feature reduction, the tree selection by blocked
-  cross-validation and the training and gap-filling of the long-term models report which step
-  they are on and the time so far, at most every 30 seconds, from `verbose=1` on (before, a run at
-  `verbose=1` showed nothing for many minutes). The helper is `diive.core.utils.console.Progress`.
-- **Gap-filling methods compared:** `report_gapfilling_comparison` gives, per USTAR scenario, the
-  sums of two methods (e.g. MDS and XGBoost), their difference split into daytime and nighttime gaps
-  and by gap length, and the scores of both on the same held-out records. `plot_gapfilling_comparison`
-  shows the filled values against each other, the mean difference by month and hour, each month's
-  contribution and the cumulative difference per scenario. `plot_quality_heatmaps` and
-  `plot_quality_timeseries` take `method=`; without it they showed the first method silently.
-- **Model overview:** `report_model_overview` lists, per ML method, USTAR scenario and year, the
-  training years, features, training and test records, the number of trees early stopping chose,
-  the records of the final fit, the test scores and how the year's gaps were filled.
-  `report_gapfilling_feature_importances(ustar_scenario=)` reports one scenario.
-- **Hampel filter per time of day:** `Hampel(by_time_of_day=True)` and
-  `flag_outliers_hampel_test(by_time_of_day=True)` judge each value against the records of the same
-  time of day (`time_of_day_slots` steps on either side, over the days of `window_length`), so the
-  daily cycle no longer widens the band. An early-morning flux is compared with other early
-  mornings, not with the noon values. Values only (`use_differencing=False`); windows with fewer
-  than `min_records` values are not tested.
-- **Night threshold of the outlier tests:** `nighttime_threshold` on `StepwiseOutlierDetection` and
-  on the outlier tests that treat day and night separately (`Hampel`, `LocalSD`, `zScore`, `TrimLow`,
-  `AbsoluteLimits`, `LocalOutlierFactor`, `NegativeNighttime`) sets the potential radiation below
-  which a record is nighttime. It was fixed at 20 W m-2. The flux chain passes its own
-  `nighttime_threshold` to Level 3.2.
-- **One feature set for all USTAR scenarios:** with `reduce_features=True`, `run_level41_rf` and
-  `run_level41_xgb` fit every USTAR scenario on the features any scenario selected
-  (`shared_features=True`, the default). Before, each scenario kept its own selection, so the spread
-  between the scenarios also reflected the selection. `use_features()` on the long-term gap-filling
-  classes sets the features by hand.
-- **Signal strength between two limits:** the signal strength test of Level 2
-  (`flag_signal_strength_eddypro_test`, `run_level2(signal_strength=)`) takes
-  `method='discard outside'` with a `(lower, upper)` threshold and keeps the records from the lower
-  to the upper limit, both included. An LI-7500 AGC, for example, is good from about 40 to 90.
-- **Nights shifted below zero:** `NegativeNights` and
-  `StepwiseOutlierDetection.flag_outliers_negative_nights_test()` remove every record of a night
-  whose median lies below `-z` standard errors of that median (`sqrt(pi / 2) * sigma / sqrt(n)`).
-  They catch whole nights of apparent uptake, for example from an open-path analyser in fog, which
-  the per-record negative-night test lets through. Nights with fewer than `min_records` values are
-  not tested. `systematic=` adds an uncertainty shared by all records of a night, e.g. of a bias
-  correction, in quadrature to the standard error; it does not shrink with `n` (default 0). A
-  warning shows when most nights have no uncertainty, which happens when its timestamps differ
-  from those of the flux.
-- **Example, u* threshold and data availability:** a new example shows how much NEE data a range
-  of constant u* thresholds removes, by day and by night, and the gaps the detected CUT
-  percentiles leave.
-- **Flux footprint:** `ffp_footprint` and `ffp_climatology` calculate the flux footprint
-  prediction (FFP) of Kljun et al. (2015) for a single record and as a climatology of many records,
-  with the same results as the authors' Python code. Two cases differ on purpose: a climatology
-  with `nx` and `ny` but no `domain` uses the cell height of `ny` (that code used `nx`, which
-  dropped contour lines), and a contour list of fractions holding 1.0 drops only that value (that
-  code divided all values by 100). The climatology runs on all cores (`n_jobs`) and skips the cells a footprint cannot
-  reach, so it is much faster than that code.
+- **USTAR threshold detection:** `UstarThresholdDetection` bootstraps each year and gives VUT and CUT
+  thresholds with the same results as ONEFlux (`mode='oneflux'`, the default, pools moving point and
+  change point as FLUXNET2015 and ICOS do) or REddyProc 1.3.4 (`mode='reddyproc'`).
+- **Change point and REddyProc methods:** `UstarChangePointDetection` (Barr et al. 2013) and
+  `UstarReddyProcDetection` give the same thresholds as ONEFlux and REddyProc, and
+  `random_state='oneflux'` draws the change point resamples as ONEFlux does.
+- **USTAR thresholds in the chain:** `run_level33_ustar_detection(detection_mode=)` selects the
+  detection method, `thresholds=` applies known thresholds under the usual labels (`CUT_16`, ...,
+  per year for VUT), and `FluxConfig` offers both, plus `ustar_threshold_type='vut'`.
+- **Nighttime-only USTAR filtering:** `nighttime_only=True` (`FluxConfig(ustar_nighttime_only=True)`)
+  removes only nighttime records below the threshold, as REddyProc does.
+- **REF of NEE:** `run_level33_ustar_detection(reference=True)` and `run_level41_ustar_reference`
+  (`FluxConfig(ustar_reference=True)`) select the REF u* threshold from 40 gap-filled versions of NEE
+  as ONEFlux does, and reports show it as `CUT_REF` or `VUT_REF`.
+- **REF of GPP and RECO:** `run_level42_ustar_reference` (`FluxConfig(partition_reference=True)`)
+  partitions the 40 versions and selects the REF of GPP and RECO as ONEFlux does, which takes about
+  40 times as long as one partitioning.
+- **Scenarios for slow steps:** Random Forest, XGBoost and NEE partitioning take `scenarios=` and by
+  default run only the requested percentiles and the REF scenario, not the 40 helper versions.
+- **Flux footprint:** `ffp_footprint` and `ffp_climatology` calculate the flux footprint of Kljun et
+  al. (2015) for single records and as a climatology on all cores, with the same results as the
+  authors' code apart from two documented fixes, and `FootprintPlot` maps it with source-area
+  contours, tower, peak and profile.
 - **Boundary-layer height:** `boundary_layer_height` estimates the boundary-layer height that the
-  footprint needs from u*, the Obukhov length, the sensible heat flux and air temperature, as
-  Appendix B of Kljun et al. (2015) suggests: Nieuwstadt (1981) under stable conditions and the
-  daytime growth model of Batchvarova and Gryning (1991). The footprint examples now use it instead
-  of a constant 1000 m (#454). The GUI footprint tab can fill in h under stable conditions and
-  explains why it cannot under unstable ones.
-- **Footprint plot:** `FootprintPlot` maps a single footprint or a footprint climatology with
-  labelled source-area contours, the tower, the footprint peak, range rings and a north arrow. For a
-  single footprint it adds the crosswind-integrated and cumulative profile. A new example shows a
-  single footprint, a climatology from measured data, and unstable and stable footprints side by
-  side.
-- **Example, flux footprint:** a new example calculates a single footprint, shows how stability
-  moves it, and computes the footprint climatology of one month of measurements.
-- **GUI, flux footprint:** a new tab (Flux ▸ Flux footprint) draws the footprint of typed-in
-  conditions (measurement height, roughness, boundary-layer height, Obukhov length, sigma_v, u* and
-  wind direction) with its source-area contours and profile, and updates as the values change.
-  **Copy Python** gives the matching `ffp_footprint` call (`ffp_footprint_to_code`). Its
-  climatology mode calculates the footprint climatology of the loaded data for a date range and a
-  record filter (all, daytime, nighttime, unstable, stable), with the boundary-layer height as a
-  constant, a column or estimated from the data. **Copy Python** then gives the steps as a script
-  (`ffp_climatology_to_code`).
-- **Example, wet nights:** a new example fills the wet night gaps of NEE from the Lloyd-Taylor
-  model and compares this fill with the plain long-term XGBoost fill.
+  footprint needs from u*, the Obukhov length, the sensible heat flux and air temperature, after
+  Appendix B of Kljun et al. (2015) ([#454](https://github.com/holukas/diive/issues/454)).
+- **GUI, flux footprint:** a new tab (Flux ▸ Flux footprint) draws the footprint of typed-in values or
+  the footprint climatology of the loaded data, with the boundary-layer height given or estimated,
+  and **Copy Python** gives the matching script.
+- **Wet nights of open-path analysers:** `run_level41_xgb_wetnight`
+  (`FluxConfig(gapfill_xgb_wetnight=True)`) fills wet-night gaps of NEE from a Lloyd-Taylor model
+  fitted to the dry nights of each year and all other gaps with long-term XGBoost, in columns ending
+  in `_gfXGWN` ([#445](https://github.com/holukas/diive/issues/445)).
 - **NEE partitioning in diive mode:** `PartitioningNEE(mode='diive')` is ONEFlux with diive's fixes,
-  as `FluxMDS(mode='diive')` is for gap-filling, and writes its own `*_NT_DV` and `*_DT_DV` columns.
-  The chain (`run_level42_partitioning(mode='diive')`, `FluxConfig(partition_mode='diive')`, also
-  with the GPP and RECO REF) and the GUI partitioning tab offer it too. The nighttime method gives
-  the ONEFlux numbers.
-- **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` computes each yearly
-  mean from the monthly means and leaves out years in which a month falls below
-  `min_month_coverage` (default 50 %), so a year with missing months does not get a biased mean.
+  for now GPP 0 instead of missing where ONEFlux divides 0 by 0 at night
+  ([#446](https://github.com/holukas/diive/issues/446)), in `*_NT_DV` and `*_DT_DV` columns, also in
+  the chain and the GUI.
+- **Negative nighttime tests:** `NegativeNighttime` removes nighttime records below `-z` times their
+  random uncertainty, and `NegativeNights` removes all records of a night with a median clearly below
+  zero, as an open-path analyser in fog can produce.
+- **Nighttime uncertainty:** `nighttime_uncertainty` gives, per record, EddyPro's and the PAS20 random
+  uncertainty, the larger of the two and a pooled spread of the nighttime values (`POOLED`), and
+  compares what each would remove.
+- **Storage term screening:** `run_level31(screen_storage_term=True)` replaces isolated spikes of the
+  storage term and keeps its sum, and `concentration_col=` and `concentration_valid=` discard and fill
+  storage values after analyser restarts and from invalid concentration readings.
+- **Hampel filter per time of day:** `Hampel(by_time_of_day=True)` compares each value with the same
+  time of day on nearby days, so the daily cycle no longer widens the band.
+- **Night threshold of the outlier tests:** `nighttime_threshold` sets the potential radiation below
+  which the outlier tests count a record as nighttime, which was fixed at 20 W m-2.
+- **Signal strength between two limits:** `method='discard outside'` with a `(lower, upper)` threshold
+  keeps the records between both limits, for example an LI-7500 AGC from 40 to 90.
+- **Outlier overview:** `StepwiseOutlierDetection.showplot_overview()` shows every record the accepted
+  tests removed, by test, month and hour of day.
+- **Flux chain reports:** `report_annual_sums`, `report_gapfilling_input`, `report_gaps`,
+  `report_gapfilling_comparison` and `report_model_overview` report annual sums, the records left for
+  gap-filling, the remaining gaps, the difference between two gap-filling methods and the fitted
+  models.
+- **Flux chain plots:** `plot_quality_heatmaps`, `plot_quality_timeseries`, `plot_gapfilling_input`,
+  `plot_gapfilling_comparison` and `plot_nighttime_negatives` show the records by quality class, the
+  input and difference of gap-filling methods, and nighttime NEE against its random uncertainty.
+- **Number of trees from blocked cross-validation:** `run_level41_xgb(n_estimators_cv=True)` chooses
+  one number of trees for all years and USTAR scenarios on held-out 14-day blocks, tuned for gaps of
+  days.
+- **One feature set for all USTAR scenarios:** with `reduce_features=True`, `run_level41_rf` and
+  `run_level41_xgb` fit every scenario on the same features (`shared_features=True`), so the spread
+  between scenarios no longer reflects the feature selection.
+- **Progress of long gap-filling runs:** the long-term gap-filling reports its current step and the
+  elapsed time from `verbose=1` on.
+- **GUI, flux chain partitioning:** the flux chain tab partitions NEE into GPP and RECO at Level 4.2,
+  optionally with the REF.
+- **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with a
+  month below `min_month_coverage` (default 50 %).
+- **Examples:** new examples calculate the flux footprint, fill wet nights, and show how much data
+  constant u* thresholds remove.
 
 ### Changed
 
-- **NEE partitioning default mode (changes results):** `PartitioningNEE`, `partition_nee`,
-  `run_level42_partitioning`, `run_level42_ustar_reference`, `FluxConfig(partition_mode=)` and the
-  GUI now default to `mode='diive'`, as MDS does. Results get `*_NT_DV` / `*_DT_DV` columns instead
-  of `*_NT_OF` / `*_DT_OF`. Pass `mode='oneflux'` for the ONEFlux output. GUI projects saved before
-  keep ONEFlux.
-- **Missing values in the flux chain heatmaps** are drawn in a mid grey (`chainplots.NAN_COLOR`,
-  `#9E9E9E`) instead of a pale blue-grey that was hard to tell from the pale yellow of the colormap.
-- **Heatmap labels fit the panel:** `HeatmapYearMonth`, `HeatmapXYZ` and `HeatmapDateTime` size the
-  `show_values` numbers to the cells (4 to 11 pt), draw them white on dark cells and dark on light
-  ones, and leave missing cells blank; `show_values_fontsize=` still fixes the size. Crowded tick
-  labels shrink by up to a fifth and are then thinned (every second hour, for example), and
-  `HeatmapXYZ` puts integer coordinates such as years and months at the cell centres.
-- **Heatmap colorbars:** `cb_digits_after_comma` defaults to `'auto'`, which takes the decimals from
-  the tick spacing (`0, 5, 10` or `0.5, 1.0`, not `20.00`) and uses steps of 1, 2 or 5. Whole-number
-  data such as ranks gets whole-number ticks. Pass a number to fix the decimals as before; the old
-  default was 2.
-- **Cumulative plots with several methods:** `plot_gapfilled_cumulative` gives each method its own
-  hue (scenarios as shades of it), keeps the end labels apart and reports the range over the USTAR
-  scenarios per method instead of one range over all series.
-- **Heatmap colours:** flux heatmaps use the diive default `RdYlBu_r` (blue for low values, red
-  for high ones) instead of `RdBu_r`: the gap-filled and quality heatmaps of the flux chain, the QCF
-  heatmaps and the default of `TreeRingPlot`. Categorical heatmaps such as the quality flags keep
-  their own colours.
-- **Machine-learning gap-filling refits on all records (changes results):** the gaps are now filled
-  by a model fitted on all complete records, training and test. Before, the model trained on the
-  training split (75 % by default) filled them. With early stopping the final model gets the number
-  of trees early stopping chose. Applies to `RandomForestTS`, `XGBoostTS`, the long-term classes and
-  the flux chain's Level 4.1.
-- **Early stopping no longer sees the test set (changes results):** XGBoost early stopping watched
-  the held-out test set, which chose the number of trees on it and made the test scores optimistic.
-  It now watches 10 % of the training data.
-- **Hampel window spans a fixed time (changes results):** on a time index with a regular step the
-  window is `window_length` records long in time, so a gap shortens it. Before, missing records did
-  not count and the window reached across long gaps into data weeks away. A single pass over
-  complete data gives the same flags as before. With `repeat=True`, records removed in earlier
-  passes no longer widen the window either, so later passes can flag a few more.
-- **MDS in ONEFlux mode removes long gaps (changes results):** with `mode='oneflux'`, gap-filled
-  values in long gaps are set missing again, as in the FLUXNET product of ONEFlux since 2025. This
-  applies to gaps where more than 15 days in a row are filled with the lowest quality, and 15 days
-  next to the measured data stay filled. The NEE REF selection and NEE partitioning still use all
-  filled values, as in ONEFlux, and GPP and RECO are set missing in the same records. The modes
-  `'diive'` and `'reddyproc'` are unchanged.
-- **Moving point method (changes results):** `UstarMovingPointDetection` now gives the same
-  thresholds as the compiled ONEFlux code, also in its rules for short records and in its bootstrap.
 - **USTAR detection in the chain (changes results):** `run_level33_ustar_detection` and `run_chain`
-  detect thresholds as ONEFlux, with moving point and change point thresholds per year, instead of
-  the moving point method on a 3-year block of data, which gave higher thresholds.
-- **Faster Ridgeline and Shifted distribution plots:** `RidgeLinePlot` and `ShiftedDistributionPlot`
-  compute their densities about 30 to 100 times faster, with the same curves. In the GUI, the
-  Ridgeline tab opens in 0.4 s instead of 10 s and the Shifted distribution tab in 0.3 s
-  instead of 4.5 s.
-- **Long-term random forest and XGBoost gap-filling (changes results):** the yearly models use
-  `random_state=42` by default and hold out the same test records in every year and u* scenario,
-  so identical runs give identical scores and the number of trees is chosen without test records.
-- **Faster `import diive`:** the package imports in about 0.02 s instead of 1 s. Top-level
-  functions and `scipy.stats` load on first use.
-- **Faster colour-coded scatter (changes results):** `ScatterXY` with colour-coded points draws
-  about 2.5 times faster. Marker outlines differ from plain matplotlib by at most 8 of 255
-  colour levels.
-- **Faster driver ranking and diel cycle:** `rank_drivers` scans lags up to 3.7 times faster
-  and `diel_cycle` runs about 3 times faster, with identical results.
-- **GUI, faster tabs:** tabs open once at their final size, hidden plot tabs render when shown,
-  and theme changes, hover, variable lists, the Overview, the Events tab, Seasonal trend and
-  Spectrogram need less time. The flux chain modules load in the background after startup.
-- **Faster moving point method:** `UstarMovingPointDetection` runs about 6 times faster.
-- **Faster VM97 flags:** reading the VM97 test flags of EddyPro at Level 2 is about 9 times
-  faster, with identical flags.
-- **Examples:** the USTAR examples show `UstarThresholdDetection` and compare its four modes.
-- **Dependencies:** numba is now a direct dependency (it came with shap before). Intel Macs get
-  numba below 0.63, the last versions with wheels for them.
-- **Generated scripts:** constant thresholds labelled by percentile (`CUT_16`, `CUT_50`, ...) are
-  written as `run_level33_ustar_detection(thresholds=...)`, which gives the same flags.
-- **Flux chain reports:** the Level 4.1 reports print one compact table each. The score reports show
-  R², RMSE, MAE, MedAE and the maximum error for all scenarios in one table, the train/test report
-  shows record counts and the model settings instead of the training data, and the feature
-  importance report shows the top 10 features. The CSV files keep every value.
-- **Exported columns:** `merged_df()` summarises the added columns per level. The full list prints
-  at debug verbosity.
-- **Outlier plots:** the outlier tests draw one figure each, with the time series before and after
-  the test and its distribution beside it on the same y-axis, on a log count axis with a z-score
-  scale. Tests run by day and night colour the two periods and show each one after the test.
-  Rejected records are red, and the title and a subtitle give the counts.
-- **Quality flag heatmaps:** `showplot_qcf_heatmaps` centres the colour scale of the flux on zero,
-  names the three QCF codes and gives their counts in the subtitle.
-- **Flux chain result plots:** `plot_gapfilled_heatmaps` adds a panel with only the filled records
-  when one method has run and uses a colour scale centred on zero. `plot_cumulative_comparison`
-  and `plot_gapfilled_cumulative` label each line with its total, and the per-year view draws the
-  scenarios side by side in one figure. `plot_feature_ranks_per_year` draws one panel per scenario,
-  with names coloured by the driver each feature comes from: bars for one year, and for several a
-  table of the rank in each year (ranks below `top_n` in grey). MDS, which has no features, is
-  skipped without a message.
-- **Chain report tables:** a table wider than the console is printed at its own width instead of
-  having its cells cut to `2.7…`. The SHAP importances show two decimals.
-- **Number of trees from blocked cross-validation:** `run_level41_xgb(..., n_estimators_cv=True)`
-  chooses one number of trees for all years and USTAR scenarios. After the feature selection,
-  XGBoost is cross-validated on the training records of each yearly pool, holding out whole
-  14-day blocks; the number is the minimum of the median error curve. Every model then uses it without early stopping, so no model is stopped early by a
-  few unusual validation records, the scenarios differ only in their records, and the choice is
-  tuned for gaps of days rather than single half-hours. `report_tree_selection` gives the
-  blocked scores next to the random test scores, `plot_tree_selection` the error curves. The
-  selection itself is `diive.gapfilling.tree_selection.select_n_estimators_blocked_cv`, with
-  `blocked_folds` for the folds.
-- **Pooled night spread for the negative nighttime test:** `nighttime_uncertainty` returns a
-  fourth column, `POOLED`: the robust spread (1.4826 MAD) of all nighttime values within
-  `pooled_days` (15) days on either side. PAS20 is the spread of similar fluxes, so in a short noisy
-  stretch, e.g. while an analyser fails, bad night values widen their own uncertainty and pass the
-  test; a month of nights hardly moves the pooled spread. At CH-LAE, night values of −41, −20 and
-  −13 µmol m-2 s-1 in December passed with MAX and are caught with `POOLED` at z = 4. The plot
-  of the negative nighttime test labels its uncertainty axis with the name of the series it got.
-- **Storage term next to analyser gaps:** `FluxStorageCorrectionSinglePointEddyPro` and
-  `run_level31` take a `concentration_col` (e.g. `'CO2_MOLAR_DENSITY'`). After a gap in the
-  concentration, the storage values are discarded until the concentration is back within 3 robust
-  standard deviations of its median at the same time of day (±7 days), and before a gap where it
-  had drifted out of that band; they are gap-filled (flag 3). An analyser restarting after a signal
-  loss reads far off and returns over hours: the return was counted as storage, the jump into the
-  gap was not, and at CH-LAE this added up to −150 gC m-2 over ten years. Settings in
-  `restart_screening`; `storage_restarts_` and `storage_discarded_` list what was found, and
-  `screening_summary` and `plot_screening` report it.
-- **Invalid concentration readings for the storage term:** `concentration_valid` (a boolean column
-  or Series, True = valid) in `FluxStorageCorrectionSinglePointEddyPro` and `run_level31` marks
-  readings known to be wrong. They count as missing: the storage values that use them are discarded
-  and filled (flag 3), and `storage_invalid_` lists them. `restart_screening={'skip_after_gaps': n}`
-  also sets aside the first n readings after each gap. A run of discarded values between two valid
-  readings is replaced by its mean, which keeps its sum; runs next to a gap get the rolling median.
-  An open-path analyser with a wet optical path can read tens of ppm high and return only after the
-  gap, a decay that the band of the restart screening accepts. At CH-LAE the LI-7500 storage term
-  summed to −25 to −196 gC m-2 per year; with AGC above 55, rain in the previous 3 h, RH ≥ 99.5 %
-  and 3 records after each gap set aside it sums to −5 to +39 (mean +13).
-- **Hampel plot title:** names what was tested (values or double differences, per time of day or
-  not), so two Hampel tests on one series can be told apart.
-- **Outlier overview:** `showplot_overview` puts its legend below the figure, where a second legend
-  row no longer covers the label of the first panel.
+  detect thresholds per year as ONEFlux does, instead of the moving point method on 3-year blocks,
+  which gave higher thresholds.
+- **Moving point method (changes results):** `UstarMovingPointDetection` gives the same thresholds as
+  the compiled ONEFlux code, also for short records and in the bootstrap, and runs about 6 times
+  faster.
+- **NEE partitioning default (changes results):** the library, the chain and the GUI default to
+  `mode='diive'` with `*_NT_DV` and `*_DT_DV` columns, so pass `mode='oneflux'` for ONEFlux output
+  (GUI projects saved before keep ONEFlux).
+- **Machine-learning gap-filling refits on all records (changes results):** Random Forest, XGBoost,
+  the long-term classes and Level 4.1 fill gaps with a model fitted on all complete records, not only
+  on the training split.
+- **Early stopping without the test set (changes results):** XGBoost early stopping watches 10 % of
+  the training data instead of the test set, which made the test scores optimistic.
+- **Reproducible long-term gap-filling (changes results):** the yearly models use `random_state=42`
+  and hold out the same test records in every year and USTAR scenario.
+- **MDS in ONEFlux mode removes long gaps (changes results):** `FluxMDS(mode='oneflux')` sets fills in
+  gaps of more than 15 days back to missing, as the ONEFlux FLUXNET product does since 2025, and
+  `fill_long_gaps=True` (also in the chain and the GUI) keeps them.
+- **Hampel window spans a fixed time (changes results):** on a regular time index the window covers
+  the time of `window_length` records, so it no longer reaches across long gaps.
+- **Colour-coded scatter (changes results):** `ScatterXY` with colour-coded points draws about 2.5
+  times faster, with marker outlines within 8 of 255 colour levels of plain matplotlib.
+- **Faster:** `import diive` takes 0.02 s instead of 1 s, and Ridgeline and Shifted distribution plots
+  (30 to 100 times), `rank_drivers`, `diel_cycle`, the VM97 flags and many GUI tabs are faster with
+  the same results.
+- **Heatmaps:** flux heatmaps use `RdYlBu_r` with missing values in mid grey, value labels and ticks
+  fit the cells, and colour bars take their decimals from the tick spacing
+  (`cb_digits_after_comma='auto'`).
+- **Flux chain reports and plots:** reports print one compact table each, cumulative plots give each
+  method its own hue and label each line with its total, and result heatmaps use colour scales
+  centred on zero.
+- **Outlier plots:** each test draws one figure with the series before and after the test and its
+  distribution, colours day and night, and gives the counts in the title.
+- **Generated scripts:** constant thresholds labelled by percentile are written as
+  `run_level33_ustar_detection(thresholds=...)`.
+- **Exported columns:** `merged_df()` summarises the added columns per level instead of listing all
+  of them.
+- **Examples:** the USTAR examples use `UstarThresholdDetection` and compare its four modes.
+- **Dependencies:** numba is a direct dependency, below 0.63 on Intel Macs.
 
 ### Deprecated
 
@@ -332,101 +146,46 @@ one month of half-hourly measurements at a grassland site, with the source-area 
 
 ### Fixed
 
-- **Day and night from measured radiation:** `init_flux_data(swin_col=...)` stopped Level 2 with a
-  KeyError. The chain now runs with it, and the quality flags of every level split day and night
-  by the measured SW_IN.
-- **Random uncertainty method summary:** `RandomUncertaintyPAS20.report_method_summary` counted
-  every record a method tried, also where it found too few values, so the shares added up to more
-  than 100 %. It now counts the method that provided each value, from the new `randunc_method`.
-- **Failed project save:** a project save that failed, for example on a numpy integer in the
-  extras or a full disk, could leave the new data with the old name, metadata and extras.
-  `save_project` now leaves the saved project unchanged when it fails, and a value JSON cannot
-  store raises a clear error before any file is written.
-
-- **Feature rank plot:** `showplot_feature_ranks_per_year` no longer warns about a marker defined
-  twice.
-- **Hampel plot:** with `separate_day_night=True` the Hampel filter draws one figure instead of two
-  that repeated the same panels.
-- **Z-score axis of histograms:** a wide z-score range no longer prints overlapping labels. The axis
-  labels at most about nine z-scores, at an even step.
-- **Labels of percentiles with decimals:** `run_level33_ustar_detection(percentiles=(2.5, 50, 97.5))`
-  labelled 2.5 as `CUT_02`. Whole percentiles keep their labels (`CUT_50`), and percentiles with decimals get four digits in hundredths (`CUT_0250`, `CUT_9750`).
-- **Plots with infinite or missing values:** `Cumulative`, `ScatterXY`, `ShiftedDistributionPlot`,
-  `HeatmapXYZ` and `TreeRingPlot` leave out infinite values and show a note when no finite value is
-  left, instead of raising an error.
-- **Reading several files:** a file with a single record no longer stops the read. It takes the
-  time resolution of its filetype.
-- **GUI, 3D surface tabs:** adding a column in another tab no longer resets the selected variables.
-- **GUI, flux chain tab:** "Add to dataset" no longer clears the chain results and resets the
-  picked columns. Adding columns in another tab keeps them as well. A changed input column or
-  another dataset still clears the results. "Add L3.1" no longer asks to replace the storage term
-  column of the dataset.
+- **Flux chain with START or END timestamps:** `init_flux_data` moves a `TIMESTAMP_START` or
+  `TIMESTAMP_END` index to `TIMESTAMP_MIDDLE`, so Level 3.2 no longer fails and day and night are no
+  longer half a time step off.
+- **Day and night from measured radiation:** the chain runs with `init_flux_data(swin_col=...)`,
+  which stopped Level 2 with a KeyError.
+- **Memory of the flux chain:** Level 3.3 with the REF scenarios keeps about 0.19 GB instead of
+  1.2 GB per year of half-hourly data and runs about 20 % faster
+  ([#450](https://github.com/holukas/diive/issues/450)).
+- **Z-score increments at gaps (changes results):** `zScoreIncrements` now tests records next to a
+  gap, at a series end and next to an earlier removal, which it never flagged.
+- **Mixed time resolutions:** `zScoreIncrements`, `Hampel`, `LocalSD` and `zScoreRolling` warn when
+  the records mix time resolutions, which these tests cannot test properly.
+- **Failed project save:** a failed `save_project` leaves the saved project unchanged and raises a
+  clear error for values that JSON cannot store.
+- **Random uncertainty method summary:** `RandomUncertaintyPAS20.report_method_summary` counts the
+  method that provided each value, so the shares no longer add up to more than 100 %.
 - **Daytime partitioning (REddyProc):** no longer stops with a division by zero when the E0
-  smoothing starts on a flat likelihood, which happened on short records. It continues as
-  REddyProc does.
-- **Negative nighttime test:** `verbose=True` now prints the removed and expected counts. The
-  expected noise removals are labelled as Gaussian expectations, not bounds, and `expected_noise`
-  adds `bias`, how much the removals raise a sum once their gaps are filled.
-- **Z-score increments at gaps (changes results):** `zScoreIncrements` never flagged a record next
-  to a gap, at a series end or next to an earlier removal. Such a record is now compared with the
-  next two records of its run, so a spike there is removed. Records in runs of one or two stay
-  untested, and `verbose=True` reports their number.
-- **Mixed time resolutions in outlier tests:** `zScoreIncrements`, `Hampel`, `LocalSD` and
-  `zScoreRolling` now warn when the records mix time resolutions. On one grid the records of the
-  coarser resolution have few or no neighbours, so these tests did not test them properly, without
-  a message.
-- **Hampel example:** the global example counts the outliers of all iterations (`overall_flag`);
-  `flag` holds only the last iteration, which is 0 with `repeat=True`.
-- **Nighttime uncertainty:** where one of the two uncertainties is missing, `MAX` takes the other
-  instead of leaving the record untested, and the table reports records without an uncertainty.
-  PAS20 is described as a generous estimate of the random error.
-- **Highest-quality flux analysis (changes results):** the automatic Hampel window of
-  `analyze_highest_quality_flux` holds about 1 % of the valid records again on sparse data, as
-  before 0.93.0.
-- **GUI, Spectrogram hover:** the tooltip shows the value under the cursor instead of failing on
-  every mouse move.
-- **Ridgeline and Shifted distribution plots:** densities on a range much narrower than the data
-  no longer take minutes and gigabytes, and unevenly spaced points get correct densities.
-- **Flux chain reports with REF:** with `reference=True` the reports and plots leave out the 40
-  versions that only serve the REF selection and show the REF scenario as `CUT_REF`, and the
-  default scenario is the one nearest the 50th percentile (`CUT_50`), not `CUT_84`. The tree
-  selection of `n_estimators_cv` uses the same default.
-- **POOLED nighttime uncertainty:** `nighttime_uncertainty` finds nighttime by potential radiation,
-  as the negative-nighttime test does, and `POOLED` is the documented 1.4826 times the median
-  absolute deviation of the nighttime values within 15 days.
-- **USTAR scenario plot:** `UstarThresholdConstantScenarios(...).calc(showplot=True)` labels
-  each bar with its threshold instead of the full column name, which made the labels overlap.
-- **Flux chain plots and reports:** `plot_cumulative_comparison` draws Random Forest and XGBoost
-  in their own colours instead of two similar blues, `plot_feature_ranks_per_year` takes
-  `showplot=`, and `report_model_overview` states the train/test split that was used instead of
-  always 75/25 %.
-- **GUI, X/Y/Z surface tab:** after a column is removed, the role that lost it no longer takes the
-  column another role already shows.
-- **Borderless heatmap export:** `export_borderless_heatmap` works again without calling `plot()`
-  first, and takes `vmin` and `vmax` for the colour scale.
-- **Colour-coded scatter outlines (changes results):** small markers with wide edges, high dpi or
-  drawing without antialiasing made the marker outlines of `ScatterXY` differ from plain matplotlib
-  by up to 254 of 255 colour levels. They now differ by at most 8 levels.
-- **Daytime partitioning, GPP at night (changes results):** with `mode='diive'`, GPP is 0 instead of
-  missing on night records where a window's large VPD parameter `k` made ONEFlux's light response 0
-  divided by 0 ([#446](https://github.com/holukas/diive/issues/446)). ONEFlux itself gives NaN there,
-  so `mode='oneflux'` keeps it. All other values are the same in both modes.
-- **GUI, yearly anomalies from partial years (changes results):** the Seasonal trend tab averaged
-  whatever records a year held, so a year with missing winter months showed up as a warm anomaly
-  ([#449](https://github.com/holukas/diive/issues/449)). Yearly means now come from the monthly
-  means, a year with a month below the new **Min. month coverage** (default 50 %) is left out, and
-  the plot title names the years left out. **Copy Python** gives the same yearly means.
-- **Memory of the flux chain QCF:** each level's `FlagQCF` kept a copy of the whole working frame,
-  at Level 3.3 once per USTAR scenario. With the 43 REF scenarios that was about 1.2 GB per year of
-  half-hourly data ([#450](https://github.com/holukas/diive/issues/450)). It now keeps only the
-  columns it reads (`FlagQCF.input_columns`), about 0.19 GB per year, and Level 3.3 runs about 20 %
-  faster. Results are the same. `get()` on these stored objects returns those columns plus the QCF
-  results; the full frame is `data.fpc_df`.
-- **Flux chain with START or END timestamps:** data with a `TIMESTAMP_START` or `TIMESTAMP_END`
-  index failed at Level 3.2, the FS, PAS20 and MAX uncertainties of `nighttime_uncertainty` were
-  empty, and the day/night flags were computed half a time step off. `init_flux_data` now moves
-  such an index to `TIMESTAMP_MIDDLE`, so all levels and outputs use middle timestamps. Data with a
-  `TIMESTAMP_MIDDLE` index give the same results as before.
+  smoothing starts on a flat likelihood.
+- **Percentile labels with decimals:** `percentiles=(2.5, 50, 97.5)` gives `CUT_0250`, `CUT_50` and
+  `CUT_9750` instead of `CUT_02` for 2.5.
+- **Plots with infinite or missing values:** `Cumulative`, `ScatterXY`, `ShiftedDistributionPlot`,
+  `HeatmapXYZ` and `TreeRingPlot` leave out infinite values and show a note instead of an error when
+  no finite value is left.
+- **Reading several files:** a file with a single record no longer stops the read.
+- **Borderless heatmap export:** `export_borderless_heatmap` works without calling `plot()` first and
+  takes `vmin` and `vmax`.
+- **USTAR scenario plot:** the bars are labelled with their thresholds instead of overlapping column
+  names.
+- **Plot details:** histogram z-score axes no longer overlap, `plot_cumulative_comparison` draws
+  Random Forest and XGBoost in distinct colours, and `showplot_feature_ranks_per_year` no longer
+  warns.
+- **Hampel example:** counts the outliers of all iterations, not only of the last one.
+- **GUI, yearly anomalies from partial years (changes results):** the Seasonal trend tab leaves out
+  years with a month below **Min. month coverage** instead of showing missing months as anomalies
+  ([#449](https://github.com/holukas/diive/issues/449)).
+- **GUI, flux chain tab:** "Add to dataset" and columns added in other tabs keep the chain results
+  and the picked columns.
+- **GUI, 3D surface tabs:** a column added in another tab keeps the selected variables, and a
+  removed column no longer leaves two roles on the same column.
+- **GUI, Spectrogram hover:** the tooltip shows the value under the cursor instead of failing.
 
 ## [0.92.0] - 2026-10-21
 
