@@ -158,7 +158,7 @@ def ffp_footprint_to_code(zm: float, h: float, ol: float, sigmav: float, ustar: 
              "fp = dv.flux.ffp_footprint("]
     lines += [f"    {a}," for a in args]
     lines += [")",
-              f"print(f\"Peak at {{fp.x_ci_max:.1f}} m\")",
+              "print(f\"Peak at {fp.x_ci_max:.1f} m\")",
               "",
               f"dv.plotting.FootprintPlot(fp, source_area={_num(source_area, 'source_area')})"
               ".plot()",

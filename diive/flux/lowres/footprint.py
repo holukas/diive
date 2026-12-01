@@ -321,12 +321,13 @@ def ffp_climatology(zm, h, ol, sigmav, ustar, wind_dir, *, z0=None, umean=None,
     References.
 
     All per-record inputs take a scalar or a sequence (list, array, Series) of one
-    value per record. ``zm``, ``z0`` and ``umean`` may also be a single value for
-    all records.
+    value per record. ``zm``, ``h``, ``z0`` and ``umean`` may also be a single value
+    for all records.
 
     Args:
         zm: Measurement height above displacement height, z - d (m).
-        h: Boundary-layer height (m), above 10 m.
+        h: Boundary-layer height (m), above 10 m. One value per record or a single
+            value for all records.
         ol: Obukhov length (m).
         sigmav: Standard deviation of the lateral wind velocity (m s-1).
         ustar: Friction velocity (m s-1), above 0.1.
@@ -380,9 +381,10 @@ def ffp_climatology(zm, h, ol, sigmav, ustar, wind_dir, *, z0=None, umean=None,
     zms, hs, ols, sigmavs, ustars, wind_dirs = [np.asarray(v, dtype=float).ravel()
                                                 for v in (zm, h, ol, sigmav, ustar, wind_dir)]
     ts_len = len(ustars)
-    if any(len(v) != ts_len for v in (sigmavs, wind_dirs, hs, ols)):
-        raise ValueError("h, ol, sigmav, ustar and wind_dir must have the same length.")
+    if any(len(v) != ts_len for v in (sigmavs, wind_dirs, ols)):
+        raise ValueError("ol, sigmav, ustar and wind_dir must have the same length.")
     zms = _per_record(zms, ts_len, 'zm')
+    hs = _per_record(hs, ts_len, 'h')
     if z0 is not None:
         z0s = _per_record(np.asarray(z0, dtype=float).ravel(), ts_len, 'z0')
         umeans = None
@@ -656,8 +658,6 @@ def ffp_climatology_from_data(df, zm: float, ustar: str, ol: str, sigmav: str,
             h = h[keep]
     if df.empty:
         raise ValueError("No records of this kind in the date range.")
-    if not isinstance(h, pd.Series):
-        h = np.full(len(df), float(h))  # ffp_climatology needs h per record
 
     sig = df[sigmav]
     if sigmav_is_variance:
@@ -682,7 +682,7 @@ FFP_COLUMN_NAMES = {
     'sigmav': ('V_SIGMA', 'v_var'),
     'wind_dir': ('WD', 'wind_dir'),
     'umean': ('WS', 'wind_speed'),
-    'h': ('BLH',),
+    'h': ('BLH', 'h'),
     'heat_flux': ('H', 'H_F_MDS', 'H_F'),
     'ta': ('TA_EP', 'TA', 'TA_F', 'TA_F_MDS'),
     'pa': ('PA_EP', 'PA', 'PA_F'),

@@ -305,6 +305,20 @@ class TestReviewFixes(unittest.TestCase):
         cols = ffp_input_columns(['h', 'l', 'ws', 'ustar', 'mo_length'])
         self.assertEqual((cols['heat_flux'], cols['ol'], cols['umean'], cols['ustar']),
                          ('', 'mo_length', '', 'ustar'))
+        # A BLH column named h is the boundary-layer height (exact name only)
+        self.assertEqual(cols['h'], 'h')
+        self.assertEqual(ffp_input_columns(['H'])['h'], '')
+
+    def test_scalar_h(self):
+        # One boundary-layer height for all records gives the same result as an array
+        n = len(SERIES['ustar'])
+        series = {**SERIES, 'h': [1000.] * n}
+        ref = ffp_climatology(**series, z0=0.2, nx=100, verbose=0)
+        res = ffp_climatology(**{**series, 'h': 1000.}, z0=0.2, nx=100, verbose=0)
+        np.testing.assert_array_equal(res.fclim_2d, ref.fclim_2d)
+        np.testing.assert_array_equal(res.valid, ref.valid)
+        with self.assertRaisesRegex(ValueError, 'h must be a single value'):
+            ffp_climatology(**{**series, 'h': [1000.] * (n - 1)}, z0=0.2, nx=100, verbose=0)
 
     def test_climatology_from_data(self):
         # L488: the workflow of the GUI tab as one library function

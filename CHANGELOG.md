@@ -41,13 +41,15 @@ one month of half-hourly measurements at a grassland site, with the source-area 
   al. (2015) for single records and as a climatology on all cores, with the same results as the
   authors' code apart from three documented fixes, `ffp_climatology_from_data` runs the climatology
   of a dataset from its columns with date range, record filter and boundary-layer height, and
-  `FootprintPlot` maps it with source-area contours, tower, peak and profile.
+  `FootprintPlot` maps it with source-area contours, tower, peak and profile. The climatology takes
+  one boundary-layer height per record or a single height for all records.
 - **Boundary-layer height:** `boundary_layer_height` estimates the boundary-layer height that the
   footprint needs from u*, the Obukhov length, the sensible heat flux and air temperature, after
   Appendix B of Kljun et al. (2015) ([#454](https://github.com/holukas/diive/issues/454)).
 - **GUI, flux footprint:** a new tab (Flux ▸ Flux footprint) draws the footprint of typed-in values or
   the footprint climatology of the loaded data, with the boundary-layer height given or estimated,
-  and **Copy Python** gives the matching script.
+  and **Copy Python** gives the matching script. A column named `BLH` or `h` is picked as the
+  boundary-layer height.
 - **Wet nights of open-path analysers:** `run_level41_xgb_wetnight`
   (`FluxConfig(gapfill_xgb_wetnight=True)`) fills wet-night gaps of NEE from a Lloyd-Taylor model
   fitted to the dry nights of each year and all other gaps with long-term XGBoost, in columns ending

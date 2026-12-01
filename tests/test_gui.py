@@ -1295,6 +1295,20 @@ def test_footprint_tab_review_fixes(app, configured_site, slot_exceptions):
     ow.close()
 
 
+def test_footprint_tab_lowercase_h_column(app):
+    """A boundary-layer height column named h is picked as h, not as the heat flux H."""
+    from diive.gui.registry import MENU_TAB_CLASSES
+
+    df = pd.DataFrame({"h": [1000., 1100.], "USTAR": [0.3, 0.4]},
+                      index=pd.date_range("2021-07-01 00:15", periods=2, freq="30min"))
+    tab = MENU_TAB_CLASSES["Flux footprint"]()
+    w = tab.widget()
+    tab.on_data_loaded(df)
+    picks = tab.h_cols.picks()
+    assert picks["h"] == "h" and picks["heat_flux"] != "h"
+    w.close()
+
+
 def test_select_records_tab(app):
     # Data ▸ Select records by condition: pick a target (left list), build
     # keep/remove operations from a condition variable + range, stack several,
