@@ -39,8 +39,9 @@ one month of half-hourly measurements at a grassland site, with the source-area 
   default run only the requested percentiles and the REF scenario, not the 40 helper versions.
 - **Flux footprint:** `ffp_footprint` and `ffp_climatology` calculate the flux footprint of Kljun et
   al. (2015) for single records and as a climatology on all cores, with the same results as the
-  authors' code apart from two documented fixes, and `FootprintPlot` maps it with source-area
-  contours, tower, peak and profile.
+  authors' code apart from three documented fixes, `ffp_climatology_from_data` runs the climatology
+  of a dataset from its columns with date range, record filter and boundary-layer height, and
+  `FootprintPlot` maps it with source-area contours, tower, peak and profile.
 - **Boundary-layer height:** `boundary_layer_height` estimates the boundary-layer height that the
   footprint needs from u*, the Obukhov length, the sensible heat flux and air temperature, after
   Appendix B of Kljun et al. (2015) ([#454](https://github.com/holukas/diive/issues/454)).

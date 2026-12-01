@@ -306,6 +306,41 @@ class TestReviewFixes(unittest.TestCase):
         self.assertEqual((cols['heat_flux'], cols['ol'], cols['umean'], cols['ustar']),
                          ('', 'mo_length', '', 'ustar'))
 
+    def test_climatology_from_data(self):
+        # L488: the workflow of the GUI tab as one library function
+        from diive.flux.lowres.boundarylayer import boundary_layer_height
+        from diive.flux.lowres.footprint import ffp_climatology_from_data
+        idx = pd.date_range('2021-07-01 00:15', periods=96, freq='30min')
+        rng = np.random.default_rng(1)
+        df = pd.DataFrame(dict(USTAR=rng.uniform(0.2, 0.5, 96), L=rng.uniform(-200., -20., 96),
+                               V_SIGMA=0.6, WD=rng.uniform(0., 360., 96), H=100., TA=20.),
+                          index=idx)
+        site = dict(lat=47., lon=8., utc_offset=1)
+        grid = dict(domain=[-300., 300., -300., 300.], nx=100)
+        res = ffp_climatology_from_data(df, 10., 'USTAR', 'L', 'V_SIGMA', 'WD', z0=0.1,
+                                        blh=dict(heat_flux='H', ta='TA'), end='2021-07-01',
+                                        records='unstable', **site, **grid, n_jobs=1,
+                                        verbose=0)
+        day = df.loc[:'2021-07-01']
+        h = boundary_layer_height(day['USTAR'], day['L'], day['H'], day['TA'], verbose=0,
+                                  **site)['BLH']
+        pd.testing.assert_series_equal(res.blh, h)
+        ref = ffp_climatology(zm=10., h=h, ol=day['L'], sigmav=day['V_SIGMA'],
+                              ustar=day['USTAR'], wind_dir=day['WD'], z0=0.1, **grid,
+                              n_jobs=1, verbose=0)
+        np.testing.assert_array_equal(res.climatology.fclim_2d, ref.fclim_2d)
+        self.assertEqual(res.n_records, 48)
+        with self.assertRaisesRegex(ValueError, 'No records in the date range'):
+            ffp_climatology_from_data(df, 10., 'USTAR', 'L', 'V_SIGMA', 'WD', z0=0.1, h=1000.,
+                                      start='2022-01-01', verbose=0)
+        with self.assertRaisesRegex(ValueError, 'No records of this kind'):
+            ffp_climatology_from_data(df, 10., 'USTAR', 'L', 'V_SIGMA', 'WD', z0=0.1, h=1000.,
+                                      records='stable', verbose=0)
+        with self.assertRaises(ValueError):  # day/night records need the site
+            ffp_climatology_from_data(df, 10., 'USTAR', 'L', 'V_SIGMA', 'WD', z0=0.1, h=1000.,
+                                      records='daytime', verbose=0)
+
+
 class TestFootprintCodegen(unittest.TestCase):
 
     def run_code(self, code: str, **namespace) -> dict:
@@ -382,7 +417,36 @@ class TestFootprintCodegen(unittest.TestCase):
                                    data=df)
                 np.testing.assert_array_equal(ns['clim'].fclim_2d, ref.fclim_2d)
                 self.assertEqual(ns['clim'].n, ref.n)
-                self.assertEqual(len(ns['df']), n_in)
+                self.assertEqual(ns['res'].n_records, n_in)
+                # L488: the snippet calls the library function of the GUI
+                self.assertIn('dv.flux.ffp_climatology_from_data(', code)
+
+    def test_numpy_scalars_and_scalar_rs(self):
+        # L476: numpy scalars were written as np.float64(20.0) without importing numpy,
+        # ol=inf as ol=inf, and a single rs raised TypeError
+        from diive.flux.lowres.codegen import ffp_climatology_to_code, ffp_footprint_to_code
+        f = np.float64
+        code = ffp_footprint_to_code(f(20.), f(1500.), f(-50.), f(0.6), f(0.4), z0=f(0.15),
+                                     wind_dir=f(230.), nx=np.int64(800), rs=f(0.5),
+                                     source_area=f(0.5))
+        self.assertNotIn('np.', code)
+        fp = self.run_code(code)['fp']
+        ref = ffp_footprint(zm=20., h=1500., ol=-50., sigmav=0.6, ustar=0.4, z0=0.15,
+                            wind_dir=230., nx=800, rs=0.5, verbose=0)
+        np.testing.assert_array_equal(fp.f_2d, ref.f_2d)
+        self.assertEqual(fp.rs, [0.5])
+        code = ffp_footprint_to_code(20., 1500., np.inf, 0.6, 0.4, z0=0.15)
+        self.assertIn("ol=float('inf')", code)
+        self.assertTrue(np.isfinite(self.run_code(code)['fp'].x_ci_max))
+        with self.assertRaises(ValueError):
+            ffp_footprint_to_code(20., 1500., -50., np.nan, 0.4, z0=0.15)
+        code = ffp_climatology_to_code(f(1.03), 'USTAR', 'L', 'V_SIGMA', 'WD', z0=f(0.03),
+                                       h=f(1200.), records='daytime', lat=f(47.42),
+                                       lon=f(8.49), utc_offset=np.int64(1), nx=np.int64(100),
+                                       domain=np.array([-100., 100., -100., 100.]))
+        self.assertNotIn('np.', code)
+        self.assertIn('utc_offset=1,', code)
+        compile(code, '<clim>', 'exec')
 
     def test_climatology_code_checks_its_inputs(self):
         from diive.flux.lowres.codegen import ffp_climatology_to_code

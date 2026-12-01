@@ -12,14 +12,15 @@ al. 2015, ``dv.flux.lowres.boundarylayer.blh_stable``). Under unstable
 conditions one record cannot give it, and the tab says so.
 
 The mode "Climatology from data" calculates the footprint climatology of the
-loaded dataset (``dv.flux.ffp_climatology``) for a date range and a record filter.
+loaded dataset (``dv.flux.ffp_climatology_from_data``) for a date range and a
+record filter.
 The boundary-layer height is a constant, a column, or estimated per record with
 ``dv.flux.boundary_layer_height`` (site from Project settings). It runs only on
 Calculate, on its own worker thread, and the last result stays available as
 ``FootprintTab.climatology``.
 
 All computation is library work (``dv.flux.ffp_footprint``,
-``dv.flux.ffp_climatology``) and all drawing is ``dv.plotting.FootprintPlot``.
+``dv.flux.ffp_climatology_from_data``) and all drawing is ``dv.plotting.FootprintPlot``.
 The tab collects the values, runs the model on a worker thread and lays out the
 panels (strict GUI<->library separation). The column names are guessed by
 ``ffp_input_columns`` and the scripts come from ``ffp_footprint_to_code`` and
@@ -59,7 +60,7 @@ from shiboken6 import Shiboken
 
 from diive.core.metadata import ATTRS_KEY, DERIVED, provenance_attr
 from diive.flux.lowres.codegen import ffp_climatology_to_code, ffp_footprint_to_code
-from diive.flux.lowres.footprint import ffp_input_columns
+from diive.flux.lowres.footprint import FFP_DOMAIN_PER_ZM, ffp_input_columns
 from diive.gui import site, theme
 from diive.gui.tabs.base import DiiveTab
 from diive.gui.tabs.overview import HeroBand
@@ -89,16 +90,13 @@ _MODE_CLIM = "Climatology from data"
 _CLIM_HERO_PLACEHOLDER = [(name, "—", "") for name in
                           ("FOOTPRINTS", "SKIPPED", "PEAK", "80 % CONTOUR")]
 
-#: Record filter label -> ``records`` of ``ffp_climatology_to_code``.
+#: Record filter label -> ``records`` of ``ffp_climatology_from_data``.
 _RECORDS = {"All records": "all", "Daytime": "daytime", "Nighttime": "nighttime",
             "Unstable (L < 0)": "unstable", "Stable (L > 0)": "stable"}
 
 _H_CONSTANT = "Constant"
 _H_COLUMN = "Column"
 _H_ESTIMATE = "Estimate from data"
-
-#: Domain half-width per metre of zm when the domain follows zm.
-_DOMAIN_PER_ZM = 100
 
 #: Column pickers of the climatology. The names are guessed by the library
 #: (``ffp_input_columns``), so the needles here only fill the spec.
@@ -161,6 +159,10 @@ class FootprintTab(DiiveTab):
     # --- build ---------------------------------------------------------
     def build(self) -> QWidget:
         self._plot = None  # FootprintPlot of the last successful run
+        # h typed in before "Estimate h" wrote its estimate into the box, restored when
+        # the estimate ends, and the estimate as the box shows it (L486)
+        self._h_entered = None
+        self._h_estimate_shown = None
         self._df = None  # loaded dataset, for the climatology
         self._data_range = None  # first and last day of the dataset
         self._seed_cols = None  # columns the pickers were last seeded with
@@ -202,6 +204,10 @@ class FootprintTab(DiiveTab):
         self._arrange_timer.setSingleShot(True)
         self._arrange_timer.setInterval(150)
         self._arrange_timer.timeout.connect(self._rearrange)
+        self._clim_render_timer = QTimer(root)
+        self._clim_render_timer.setSingleShot(True)
+        self._clim_render_timer.setInterval(0)
+        self._clim_render_timer.timeout.connect(self._render_clim_after_layout)
         self.canvas.mpl_connect("resize_event", self._on_canvas_resize)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 0)
@@ -496,7 +502,7 @@ class FootprintTab(DiiveTab):
 
         dom = QGroupBox("Domain")
         df = QFormLayout(dom)
-        self.domain_auto = QCheckBox(f"Half-width {_DOMAIN_PER_ZM} x zm")
+        self.domain_auto = QCheckBox(f"Half-width {FFP_DOMAIN_PER_ZM} x zm")
         self.domain_auto.setChecked(True)
         self.domain_auto.setToolTip("Size the domain from the measurement height. Untick "
                                     "to enter the half-width.")
@@ -555,14 +561,29 @@ class FootprintTab(DiiveTab):
             self._runner.cancel()
             if self._clim is not None:
                 self._plot = self._clim["plot"]
-                self._rehighlight()
+                self._new_plot()  # the highlight may have changed in single mode
+                # The variable list just appeared and narrows the canvas, and the
+                # status line may wrap to more lines, once the layout runs. Hero and
+                # status now, the map after the layout, not at the old size (L480).
+                self._show_clim_summary()
+                self._clim_render_timer.start()
             elif self._clim_runner.is_busy:
                 self._show_clim_message("Calculating the footprint climatology ...")
             else:
                 self._show_clim_message("Pick the columns and press Calculate climatology.")
         else:
+            self._clim_render_timer.stop()
+            # The climatology plot is not the current one until the single result
+            # lands: a display toggle meanwhile drew it in single mode (L470)
+            self._plot = None
             # A running climatology goes on and is shown on the way back
             self._request()
+
+    def _render_clim_after_layout(self) -> None:
+        """Render the climatology of a switch to its mode, once the layout has settled."""
+        if self._is_clim() and self._clim is not None:
+            self._plot = self._clim["plot"]
+            self._render_climatology()
 
     def _apply_h_source(self, *_) -> None:
         src = self.h_source.currentText()
@@ -577,7 +598,7 @@ class FootprintTab(DiiveTab):
         auto = self.domain_auto.isChecked()
         self.half_width.setEnabled(not auto)
         if auto:
-            self.half_width.setValue(math.ceil(_DOMAIN_PER_ZM * self.zm.value()))
+            self.half_width.setValue(math.ceil(FFP_DOMAIN_PER_ZM * self.zm.value()))
 
     def _show_site(self) -> None:
         """Site of Project settings, needed for the h estimate and day/night records."""
@@ -585,6 +606,7 @@ class FootprintTab(DiiveTab):
             return
         m = site.manager
         if m.configured:
+            self.lat.setValue(m.latitude)  # the single-mode estimate starts there (L486)
             self.site_note.setText(
                 f"Site (Project settings): {m.latitude:.4f} N, {m.longitude:.4f} E, "
                 f"{format_utc_offset(m.utc_offset)}")
@@ -604,10 +626,30 @@ class FootprintTab(DiiveTab):
 
     def _mark_clim_stale(self, *_) -> None:
         if self._is_clim() and self._clim is not None and not self._clim_runner.is_busy:
-            self.status.setText("Settings changed. Press Calculate climatology to update "
-                                "the map.")
+            if self._clim_changed():
+                self.status.setText("Settings changed. Press Calculate climatology to "
+                                    "update the map.")
+            elif self._plot is not None and self._plot.is_climatology:
+                self._show_clim_summary()  # changed back
+
+    def _clim_changed(self) -> bool:
+        """True if the controls differ from the inputs of the shown climatology (L479)."""
+        try:
+            return self._clim_request() != self._clim["req"]
+        except ValueError:
+            return True
 
     def on_data_loaded(self, df, created: set | None = None) -> None:
+        # Other records (another file, another date range): the estimated h of the
+        # last run belongs to the old ones and is not added (L471). A new column, as
+        # after Add BLH, keeps the records.
+        new_records = self._df is not None and not df.index.equals(self._df.index)
+        if new_records and self._clim is not None:
+            self._clim["h"] = None
+            self.add_h_btn.setEnabled(False)
+            if self._is_clim():
+                self.status.setText("The data changed. Press Calculate climatology to "
+                                    "update the map.")
         self._df = df
         self.varpanel.set_variables(df.columns, created)
         guess = ffp_input_columns(df.columns)
@@ -634,6 +676,9 @@ class FootprintTab(DiiveTab):
         days = None
         if isinstance(df.index, pd.DatetimeIndex) and len(df.index):
             days = (df.index.min().date(), df.index.max().date())
+        # Without timestamps the run uses all records (L486)
+        for w in (self.date_start, self.date_end):
+            w.setEnabled(days is not None)
         if days != self._data_range:
             self._data_range = days
             for w in (self.date_start, self.date_end):
@@ -648,7 +693,8 @@ class FootprintTab(DiiveTab):
             self._show_clim_message("Pick the columns and press Calculate climatology.")
 
     def _clim_request(self) -> dict:
-        """Inputs of the climatology as ``ffp_climatology_to_code`` keyword arguments.
+        """Inputs of the climatology as keyword arguments of ``ffp_climatology_from_data``
+        and ``ffp_climatology_to_code``.
 
         Raises:
             ValueError: If no data is loaded, a column is missing, the contours are
@@ -700,9 +746,9 @@ class FootprintTab(DiiveTab):
                        utc_offset=project_utc_offset())
         start = self.date_start.date().toString("yyyy-MM-dd")
         end = self.date_end.date().toString("yyyy-MM-dd")
-        if start > end:
-            raise ValueError("The first day is after the last day.")
-        if self._data_range is not None:
+        if self._data_range is not None:  # else no timestamps, all records
+            if start > end:
+                raise ValueError("The first day is after the last day.")
             # The full range of the data needs no selection
             req["start"] = None if start <= str(self._data_range[0]) else start
             req["end"] = None if end >= str(self._data_range[1]) else end
@@ -734,63 +780,18 @@ class FootprintTab(DiiveTab):
     def _compute_clim_payload(data: pd.DataFrame, req: dict, source_area: int):
         """Climatology, its plot object and the record counts (pure, worker thread).
 
-        The same steps as the snippet of ``ffp_climatology_to_code``. Returns the
-        message of a ``ValueError`` (input outside the model or no records) instead
-        of the result.
+        ``ffp_climatology_from_data`` runs the workflow, the same call as the snippet
+        of ``ffp_climatology_to_code`` (L488). Returns the message of a
+        ``ValueError`` (input outside the model or no records) instead of the result.
         """
-        import numpy as np
-
         from diive.core.plotting.footprint import FootprintPlot
-        from diive.flux.lowres.footprint import ffp_climatology
-        df = data.loc[req.get("start"):req.get("end")]
-        if df.empty:
-            return "No records in the date range."
-        site_kw = {k: req[k] for k in ("lat", "lon", "utc_offset") if k in req}
+        from diive.flux.lowres.footprint import ffp_climatology_from_data
         try:
-            h_est = None
-            if req["blh"] is not None:
-                from diive.flux.lowres.boundarylayer import boundary_layer_height
-                b = req["blh"]
-                h_est = boundary_layer_height(
-                    df[req["ustar"]], df[req["ol"]], df[b["heat_flux"]], df[b["ta"]],
-                    pa=df[b["pa"]] if b["pa"] else None, gamma=b["gamma"], verbose=0,
-                    **site_kw)["BLH"]
-                h = h_est
-            elif isinstance(req["h"], str):
-                h = df[req["h"]]
-            else:
-                h = req["h"]
-            records = req["records"]
-            keep = None
-            if records in ("daytime", "nighttime"):
-                from diive.variables.radiation import potrad
-                pot = potrad(df.index, **site_kw)
-                keep = pot > 0 if records == "daytime" else pot <= 0
-            elif records == "unstable":
-                keep = df[req["ol"]] < 0
-            elif records == "stable":
-                keep = df[req["ol"]] > 0
-            if keep is not None:
-                df = df[keep]
-                if isinstance(h, pd.Series):
-                    h = h[keep]
-            if df.empty:
-                return "No records of this kind in the date range."
-            if not isinstance(h, pd.Series):
-                h = np.full(len(df), float(h))  # ffp_climatology needs h per record
-            sigmav = df[req["sigmav"]]
-            if req["sigmav_is_variance"]:
-                sigmav = np.sqrt(sigmav)
-            clim = ffp_climatology(
-                zm=req["zm"], h=h, ol=df[req["ol"]], sigmav=sigmav, ustar=df[req["ustar"]],
-                wind_dir=df[req["wind_dir"]], z0=req["z0"],
-                umean=None if req["umean"] is None else df[req["umean"]],
-                domain=req["domain"], nx=req["nx"], rs=req["rs"], rslayer=req["rslayer"],
-                crop=req["crop"], n_jobs=req["n_jobs"], verbose=0)
+            res = ffp_climatology_from_data(data, **req, verbose=0)
+            plot = FootprintPlot(res.climatology, source_area=source_area / 100.)
         except ValueError as exc:
             return str(exc)
-        return dict(plot=FootprintPlot(clim, source_area=source_area / 100.),
-                    n_in=len(df), h=h_est, req=req)
+        return dict(plot=plot, n_in=res.n_records, h=res.blh, req=req)
 
     def _on_clim_failed(self, message: str) -> None:
         self._clim = None
@@ -808,6 +809,10 @@ class FootprintTab(DiiveTab):
             return
         self._plot = payload["plot"]
         self._rehighlight()  # the highlight may have changed during the run
+        # Changes made during the run are not in this result (L479)
+        if self._clim_changed():
+            self.status.setText("Settings changed during the calculation. Press Calculate "
+                                "climatology to update the map.")
 
     @property
     def climatology(self):
@@ -816,6 +821,21 @@ class FootprintTab(DiiveTab):
 
     def _render_climatology(self) -> None:
         """Hero, status and map of a climatology (no profile panels)."""
+        if self._clim is None:  # the run failed since this plot was made (L470)
+            return
+        self._show_clim_summary()
+        fig = self.canvas.fig
+        for ax in list(fig.axes):
+            fig.delaxes(ax)
+        self.canvas.reset_layout()
+        ax = fig.add_subplot()
+        self._plot.plot(ax=ax, show_rings=self.show_rings.isChecked(),
+                        show_contour_labels=self.show_labels.isChecked(), show_info=False)
+        self.canvas.draw()
+        self.canvas.reset_history()
+
+    def _show_clim_summary(self) -> None:
+        """Hero and status line of the climatology in ``self._plot``."""
         plot, clim = self._plot, self._clim
         self._clim["plot"] = plot  # keeps the highlight for a switch back
         n_in = clim["n_in"]
@@ -842,16 +862,6 @@ class FootprintTab(DiiveTab):
                      + " reach the edge of the domain or are too small for its cells and "
                        "are not drawn.")
         self.status.setText(text)
-
-        fig = self.canvas.fig
-        for ax in list(fig.axes):
-            fig.delaxes(ax)
-        self.canvas.reset_layout()
-        ax = fig.add_subplot()
-        plot.plot(ax=ax, show_rings=self.show_rings.isChecked(),
-                  show_contour_labels=self.show_labels.isChecked(), show_info=False)
-        self.canvas.draw()
-        self.canvas.reset_history()
 
     def _add_h(self) -> None:
         """Add the estimated boundary-layer height of the last run as the column BLH."""
@@ -895,18 +905,21 @@ class FootprintTab(DiiveTab):
 
     def save_state(self) -> dict:
         from diive.gui.widgets.state_utils import save_controls
-        return {"controls": save_controls(self._state_controls()),
+        controls = save_controls(self._state_controls())
+        if self._h_entered is not None:  # the box shows the estimate (L486)
+            controls["h"] = self._h_entered
+        return {"controls": controls,
                 "mode": self.mode_combo.currentText(),
                 "clim": save_controls(self._clim_controls()),
                 "dates": [self.date_start.date().toString("yyyy-MM-dd"),
                           self.date_end.date().toString("yyyy-MM-dd")]}
 
     def restore_state(self, state: dict) -> None:
-        from diive.gui.widgets.state_utils import restore_controls
-        restore_controls(self._state_controls(), state.get("controls"))
+        from diive.gui.widgets.state_utils import restore_controls, unrestored_message
+        unrestored = restore_controls(self._state_controls(), state.get("controls"))
         self.wind_dir.setEnabled(self.use_wd.isChecked())
         self.lat.setEnabled(self.estimate_h.isChecked())
-        restore_controls(self._clim_controls(), state.get("clim"))
+        unrestored += restore_controls(self._clim_controls(), state.get("clim"))
         for picker in (self.turb_cols, self.h_cols):
             picker.refresh_availability()
         dates = state.get("dates")
@@ -919,6 +932,9 @@ class FootprintTab(DiiveTab):
             self.mode_combo.setCurrentText(state["mode"])  # shows the mode's controls
         self._apply_roughness_mode()
         self._request()
+        if unrestored:  # e.g. a saved column that is not in the data (L486)
+            labels = {f"col_{s['key']}": s["label"] for s in _TURB_SPECS + _H_SPECS}
+            self.status.setText(unrestored_message(unrestored, labels))
 
     # --- boundary-layer height estimate -------------------------------
     def _estimated_h(self) -> tuple[float | None, str]:
@@ -949,9 +965,19 @@ class FootprintTab(DiiveTab):
         h, note = self._estimated_h()
         self.h.setEnabled(h is None)
         if h is not None:
+            if self._h_entered is None:
+                self._h_entered = self.h.value()
             self.h.blockSignals(True)  # the estimate follows the inputs, no extra run
             self.h.setValue(h)
             self.h.blockSignals(False)
+            self._h_estimate_shown = self.h.value()
+        elif self._h_entered is not None:
+            # Back to the entered h, unless the box was set since (L486)
+            if self.h.value() == self._h_estimate_shown:
+                self.h.blockSignals(True)
+                self.h.setValue(self._h_entered)
+                self.h.blockSignals(False)
+            self._h_entered = self._h_estimate_shown = None
         self.h_note.setText(note)
         self.h_note.setVisible(bool(note))
 
@@ -1014,9 +1040,10 @@ class FootprintTab(DiiveTab):
         from diive.flux.lowres.footprint import ffp_footprint
         try:
             fp = ffp_footprint(**params, verbose=0)
+            plot = FootprintPlot(fp, source_area=source_area / 100.)
         except ValueError as exc:  # input outside the model's range: a message, not a crash
             return str(exc), params, source_area
-        return FootprintPlot(fp, source_area=source_area / 100.), params, source_area
+        return plot, params, source_area
 
     def _set_hero(self, metrics) -> None:
         """Show ``metrics`` in the hero band, rebuilt only when they changed.
@@ -1054,10 +1081,14 @@ class FootprintTab(DiiveTab):
         """Report and highlight another source area without rerunning the model."""
         if self._plot is None:
             return
+        self._new_plot()
+        self._render()
+
+    def _new_plot(self) -> None:
+        """Plot object of the current result for the current highlight."""
         from diive.core.plotting.footprint import FootprintPlot
         self._plot_area = self.source_area.value()
         self._plot = FootprintPlot(self._plot.result, source_area=self._plot_area / 100.)
-        self._render()
 
     def _render(self) -> None:
         if self._plot.is_climatology:

@@ -1133,7 +1133,9 @@ def test_footprint_tab_climatology(app, configured_site, slot_exceptions):
 
     # Copy Python reproduces the climatology
     code = tab._python_code()
-    assert "dv.flux.boundary_layer_height(" in code and "potrad" in code
+    # L488: the snippet calls the library function the tab runs
+    assert "dv.flux.ffp_climatology_from_data(" in code and "blh=dict(" in code
+    assert "records='daytime'" in code
     ns = {"df": df}
     exec(compile(code.replace("plt.show()", "plt.close('all')"), "<clim>", "exec"), ns)
     np.testing.assert_array_equal(ns["clim"].fclim_2d, clim.fclim_2d)
@@ -1179,6 +1181,118 @@ def test_footprint_tab_climatology(app, configured_site, slot_exceptions):
     # run, and no child process may outlive the module (_worker_process).
     from joblib.externals.loky import get_reusable_executor
     get_reusable_executor().shutdown(wait=True)
+
+
+def test_footprint_tab_review_fixes(app, configured_site, slot_exceptions):
+    """Footprint review 2026-12: L470, L471, L479, L480 and L486."""
+    from types import SimpleNamespace
+
+    from diive.configs.exampledata import load_exampledata_EDDYPRO_FLUXNET_CSV_30MIN
+    from diive.gui.registry import MENU_TAB_CLASSES
+
+    df, _ = load_exampledata_EDDYPRO_FLUXNET_CSV_30MIN()
+    df = df.loc["2021-07-01":"2021-07-03"]
+    tab = MENU_TAB_CLASSES["Flux footprint"]()
+    w = tab.widget()
+    w.resize(1600, 900)
+    w.show()
+    _wait_for_worker(tab)
+
+    def wait_clim():
+        _wait_for_worker(SimpleNamespace(_runner=tab._clim_runner))
+
+    # L486 (b): the latitude of the estimate comes from Project settings
+    assert tab.lat.value() == 47.42
+    # L486 (a): the entered h comes back when the estimate ends, and the project
+    # keeps it, not the estimate
+    tab.h.setValue(800)
+    tab.ol.setValue(80)
+    tab.estimate_h.setChecked(True)
+    tab._debounce.flush()
+    _wait_for_worker(tab)
+    assert round(tab.h.value()) != 800 and tab.save_state()["controls"]["h"] == 800
+    tab.estimate_h.setChecked(False)
+    tab._debounce.flush()
+    _wait_for_worker(tab)
+    assert tab.h.value() == 800 and tab._plot_params["h"] == 800
+
+    tab.on_data_loaded(df)
+    tab.mode_combo.setCurrentText("Climatology from data")
+    QApplication.processEvents()
+    tab.zm.setValue(1.5)
+    tab.rough_combo.setCurrentText("Mean wind speed")
+    tab.n_jobs.setValue(1)
+    tab.cells.setValue(100)
+    tab.h_source.setCurrentText("Estimate from data")
+    tab.calc_btn.click()
+    wait_clim()
+    assert "Settings changed" not in tab.status.text() and tab.add_h_btn.isEnabled()
+
+    # L479: a change made during the run is flagged when the result lands
+    tab.calc_btn.click()
+    tab.records.setCurrentText("Stable (L > 0)")
+    wait_clim()
+    assert tab._clim["req"]["records"] == "all"
+    assert "Settings changed" in tab.status.text()
+    tab.records.setCurrentText("All records")
+
+    # L480: back in climatology mode, the map renders once, at its final size. It
+    # rendered at the width of the single mode first and then twice more.
+    tab.mode_combo.setCurrentText("Single record")
+    _wait_for_worker(tab)
+    _pump()
+    sizes = []
+    tab.canvas.mpl_connect("draw_event", lambda _e: sizes.append(tuple(tab.canvas.fig.bbox.size)))
+    tab.mode_combo.setCurrentText("Climatology from data")
+    assert sizes == []
+    for _ in range(5):
+        _pump()
+        time.sleep(0.05)
+    assert sizes == [tuple(tab.canvas.fig.bbox.size)]
+    assert tab._plot.is_climatology
+
+    # L470: in single mode the climatology is not the current plot, so a display
+    # toggle before the single result lands draws nothing. A climatology that failed
+    # meanwhile does not break a redraw.
+    tab.mode_combo.setCurrentText("Single record")
+    assert tab._plot is None
+    tab.show_rings.setChecked(False)
+    _wait_for_worker(tab)
+    assert not tab._plot.is_climatology
+    clim_plot = tab._clim["plot"]
+    tab._on_clim_failed("failed")
+    tab._plot = clim_plot
+    tab._redraw()  # raised TypeError in _render_climatology
+    tab.mode_combo.setCurrentText("Climatology from data")
+    QApplication.processEvents()
+    tab.calc_btn.click()
+    wait_clim()
+
+    # L471: a new column keeps the estimated h, other records drop it
+    tab.on_data_loaded(df.assign(X=1.))
+    assert tab.add_h_btn.isEnabled()
+    tab.on_data_loaded(df.loc["2021-07-02":])
+    assert not tab.add_h_btn.isEnabled() and tab._clim["h"] is None
+    assert "data changed" in tab.status.text()
+
+    # L486 (c): a saved column that is not in the data is reported
+    state = tab.save_state()
+    state["clim"]["col_ol"] = "NOT_THERE"
+    other = MENU_TAB_CLASSES["Flux footprint"]()
+    ow = other.widget()
+    other.on_data_loaded(df)
+    other.restore_state(state)
+    assert "no longer available" in other.status.text()
+    assert "Obukhov length L" in other.status.text()
+
+    # L486 (d): without timestamps the date edits are off and the run uses all records
+    tab.h_source.setCurrentText("Constant")
+    tab.on_data_loaded(df.reset_index(drop=True))
+    assert not tab.date_start.isEnabled() and not tab.date_end.isEnabled()
+    code = tab._python_code()
+    assert "start=" not in code and "end=" not in code
+    w.close()
+    ow.close()
 
 
 def test_select_records_tab(app):

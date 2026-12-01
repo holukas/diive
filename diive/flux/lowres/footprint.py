@@ -501,6 +501,175 @@ def ffp_climatology(zm, h, ol, sigmav, ustar, wind_dir, *, z0=None, umean=None,
                           rs=rs, fr=frs, xr=xrs, yr=yrs)
 
 
+#: Record filters of ``ffp_climatology_from_data``.
+FFP_RECORDS = ('all', 'daytime', 'nighttime', 'unstable', 'stable')
+
+#: Half-width of a square domain per metre of ``zm``, a starting point for the domain
+#: of a climatology: the common rule of thumb of a fetch of 100 times the measurement
+#: height. Stable records can reach farther. ``ffp_climatology`` then warns that a
+#: contour line is missing, and the domain must grow.
+FFP_DOMAIN_PER_ZM = 100
+
+
+@dataclass(frozen=True)
+class FFPDataClimatology:
+    """Footprint climatology of a dataset (``ffp_climatology_from_data``).
+
+    Attributes:
+        climatology: The ``FFPClimatology``.
+        n_records: Number of records in the date range that passed the record
+            filter, the records that went into ``ffp_climatology``. Its ``n`` counts
+            those with a valid footprint.
+        blh: Estimated boundary-layer height (m) of all records of the date range,
+            before the record filter, as the Series ``BLH``. None if ``h`` was given.
+    """
+    climatology: FFPClimatology
+    n_records: int
+    blh: object = field(default=None, repr=False)
+
+
+def ffp_climatology_from_data(df, zm: float, ustar: str, ol: str, sigmav: str,
+                              wind_dir: str, *, umean: str = None, z0: float = None,
+                              sigmav_is_variance: bool = False, h=None, blh: dict = None,
+                              lat: float = None, lon: float = None, utc_offset=None,
+                              start=None, end=None, records: str = 'all', domain=None,
+                              dx: float = None, nx: int = None, rs=DEFAULT_RS,
+                              rslayer: bool = False, smooth_data: bool = True,
+                              crop: bool = False, n_jobs: int = -1,
+                              verbose: int | bool | None = None) -> FFPDataClimatology:
+    """Footprint climatology of the records of a DataFrame (Kljun et al. 2015).
+
+    The whole workflow from data columns to ``ffp_climatology``, in this order:
+
+    1. Select the date range (``start`` to ``end``, whole days included).
+    2. Take the boundary-layer height ``h`` as a constant, from a column, or estimate
+       it with ``boundary_layer_height`` (``blh``) from all records of the date range.
+       The growth of the convective boundary layer needs the records of the whole
+       day, so the estimate comes before the record filter.
+    3. Keep the records of ``records``: all, daytime or nighttime (potential radiation
+       above 0 or not, needs the site), unstable (``L < 0``) or stable (``L > 0``).
+    4. Take the square root of ``sigmav`` if the column is its variance.
+    5. Run ``ffp_climatology``, which skips records with missing or invalid input.
+
+    The flux footprint tab of the GUI runs this function, and its **Copy Python**
+    snippet (``ffp_climatology_to_code``) calls it.
+
+    Please cite the paper of the model when you use it: Kljun et al. (2015), see
+    References.
+
+    Args:
+        df: DataFrame with the columns below. A DatetimeIndex is needed for the date
+            range, the h estimate and the daytime and nighttime records.
+        zm: Measurement height above displacement height, z - d (m).
+        ustar: Column of the friction velocity (m s-1).
+        ol: Column of the Obukhov length (m).
+        sigmav: Column of the standard deviation of the lateral wind velocity
+            (m s-1), or of its variance with ``sigmav_is_variance``.
+        wind_dir: Column of the wind direction (degrees).
+        umean: Column of the mean wind speed (m s-1). Either ``umean`` or ``z0``.
+        z0: Roughness length (m), one value for all records.
+        sigmav_is_variance: The ``sigmav`` column is the variance (EddyPro ``v_var``).
+        h: Boundary-layer height, a number (m) for all records or a column name.
+            Ignored with ``blh``.
+        blh: Estimate the boundary-layer height with ``boundary_layer_height``: dict
+            with the columns ``heat_flux`` and ``ta``, optionally ``pa`` (column or
+            None) and ``gamma``. Needs ``lat``, ``lon`` and ``utc_offset``.
+        lat: Latitude of the site (degrees north).
+        lon: Longitude of the site (degrees east).
+        utc_offset: UTC offset of the timestamps (hours).
+        start: First day of the date range (``'YYYY-MM-DD'``), None for open.
+        end: Last day of the date range, included, None for open.
+        records: Records used, one of ``FFP_RECORDS``: ``'all'``, ``'daytime'``,
+            ``'nighttime'``, ``'unstable'`` or ``'stable'``.
+        domain: Domain ``[xmin, xmax, ymin, ymax]`` (m), as in ``ffp_climatology``.
+        dx: Cell size (m), as in ``ffp_climatology``.
+        nx: Number of cells in x and y, as in ``ffp_climatology``.
+        rs: Source-area fractions of the contour lines, as in ``ffp_climatology``.
+        rslayer: Keep records with ``zm`` in the roughness sublayer.
+        smooth_data: Smooth the climatology twice with a 3x3 kernel.
+        crop: Crop the grid to the largest contour line.
+        n_jobs: Number of worker processes, as in ``ffp_climatology``.
+        verbose: Verbosity of progress lines and warnings.
+
+    Returns:
+        FFPDataClimatology
+
+    Raises:
+        ValueError: For an unknown ``records`` value, neither or both of ``z0`` and
+            ``umean``, neither ``h`` nor ``blh``, a missing site where it is needed,
+            no records in the date range or after the record filter, and the errors
+            of ``ffp_climatology`` and ``boundary_layer_height``.
+
+    Example:
+        See ``examples/flux/lowres/flux_footprint.py``.
+
+    References:
+        Kljun, N., Calanca, P., Rotach, M. W., & Schmid, H. P. (2015). A simple two-dimensional
+        parameterisation for Flux Footprint Prediction (FFP). Geoscientific Model Development,
+        8(11), 3695-3713. https://doi.org/10.5194/gmd-8-3695-2015
+    """
+    import pandas as pd
+
+    if records not in FFP_RECORDS:
+        raise ValueError(f"records must be one of {list(FFP_RECORDS)}.")
+    if (z0 is None) == (umean is None):
+        raise ValueError("Give either z0 or umean.")
+    if blh is None and h is None:
+        raise ValueError("Give h or blh.")
+    needs_site = blh is not None or records in ('daytime', 'nighttime')
+    if needs_site and None in (lat, lon, utc_offset):
+        raise ValueError("lat, lon and utc_offset are needed for the boundary-layer "
+                         "height and the day/night records.")
+    if needs_site and not isinstance(df.index, pd.DatetimeIndex):
+        raise ValueError("The boundary-layer height and the day/night records need a "
+                         "DatetimeIndex.")
+    site = dict(lat=lat, lon=lon, utc_offset=utc_offset)
+
+    df = df.loc[start:end]
+    if df.empty:
+        raise ValueError("No records in the date range.")
+
+    h_est = None
+    if blh is not None:
+        from diive.flux.lowres.boundarylayer import boundary_layer_height
+        pa = blh.get('pa')
+        h_est = boundary_layer_height(
+            df[ustar], df[ol], df[blh['heat_flux']], df[blh['ta']],
+            pa=df[pa] if pa else None, gamma=blh.get('gamma', 0.01), verbose=verbose,
+            **site)['BLH']
+        h = h_est
+    elif isinstance(h, str):
+        h = df[h]
+
+    keep = None
+    if records in ('daytime', 'nighttime'):
+        from diive.variables.radiation import potrad
+        pot = potrad(df.index, **site)
+        keep = pot > 0 if records == 'daytime' else pot <= 0
+    elif records == 'unstable':
+        keep = df[ol] < 0
+    elif records == 'stable':
+        keep = df[ol] > 0
+    if keep is not None:
+        df = df[keep]
+        if isinstance(h, pd.Series):
+            h = h[keep]
+    if df.empty:
+        raise ValueError("No records of this kind in the date range.")
+    if not isinstance(h, pd.Series):
+        h = np.full(len(df), float(h))  # ffp_climatology needs h per record
+
+    sig = df[sigmav]
+    if sigmav_is_variance:
+        sig = np.sqrt(sig)
+    clim = ffp_climatology(zm=zm, h=h, ol=df[ol], sigmav=sig, ustar=df[ustar],
+                           wind_dir=df[wind_dir], z0=z0,
+                           umean=None if umean is None else df[umean], domain=domain,
+                           dx=dx, nx=nx, rs=rs, rslayer=rslayer, smooth_data=smooth_data,
+                           crop=crop, n_jobs=n_jobs, verbose=verbose)
+    return FFPDataClimatology(climatology=clim, n_records=len(df), blh=h_est)
+
+
 #: Column names of the climatology inputs, tried in order: the FLUXNET-style output
 #: of EddyPro and FLUXNET first, then the EddyPro full output. ``v_var`` is the
 #: variance of the crosswind component, the model needs its square root. The

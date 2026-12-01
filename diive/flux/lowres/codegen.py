@@ -116,8 +116,9 @@ def ffp_footprint_to_code(zm: float, h: float, ol: float, sigmav: float, ustar: 
         z0: Roughness length (m), or None to use ``umean``.
         umean: Mean wind speed at ``zm`` (m s-1), used without ``z0``.
         wind_dir: Wind direction (degrees), or None for the along-wind frame.
-        rs: Source-area fractions of the contour lines, None for no contour lines.
-            ``"default"`` or the default fractions leave the argument out.
+        rs: Source-area fractions of the contour lines (a list or one value), None for
+            no contour lines. ``"default"`` or the default fractions leave the argument
+            out.
         rslayer: Allow ``zm`` in the roughness sublayer.
         nx: Number of grid elements.
         crop: Crop the grid to the largest contour line.
@@ -125,27 +126,25 @@ def ffp_footprint_to_code(zm: float, h: float, ol: float, sigmav: float, ustar: 
 
     Returns:
         A runnable Python snippet as a string.
+
+    Raises:
+        ValueError: If a number other than ``h`` or ``ol`` is not finite.
     """
-    args = [f"zm={zm!r}", f"h={h!r}", f"ol={ol!r}", f"sigmav={sigmav!r}", f"ustar={ustar!r}"]
+    args = [f"zm={_num(zm, 'zm')}", f"h={_num(h, 'h', True)}", f"ol={_num(ol, 'ol', True)}",
+            f"sigmav={_num(sigmav, 'sigmav')}", f"ustar={_num(ustar, 'ustar')}"]
     if z0 is not None:
-        args.append(f"z0={z0!r}")
+        args.append(f"z0={_num(z0, 'z0')}")
     else:
-        args.append(f"umean={umean!r}")
+        args.append(f"umean={_num(umean, 'umean')}")
     if wind_dir is not None:
-        args.append(f"wind_dir={wind_dir!r}")
-    from diive.flux.lowres.footprint import DEFAULT_RS
-    if rs is None:
-        args.append("rs=None")
-    elif not isinstance(rs, str):
-        rs = [float(r) for r in rs]
-        is_default = len(rs) == len(DEFAULT_RS) and all(
-            abs(a - b) < 1e-9 for a, b in zip(rs, DEFAULT_RS))
-        if not is_default:
-            args.append(f"rs={rs!r}")
+        args.append(f"wind_dir={_num(wind_dir, 'wind_dir')}")
+    rs_arg = _rs_arg(rs)
+    if rs_arg is not None:
+        args.append(rs_arg)
     if rslayer:
         args.append("rslayer=True")
     if nx != 1000:
-        args.append(f"nx={nx!r}")
+        args.append(f"nx={int(nx)!r}")
     if crop:
         args.append("crop=True")
     lines = ["import matplotlib.pyplot as plt",
@@ -161,19 +160,40 @@ def ffp_footprint_to_code(zm: float, h: float, ol: float, sigmav: float, ustar: 
     lines += [")",
               f"print(f\"Peak at {{fp.x_ci_max:.1f}} m\")",
               "",
-              f"dv.plotting.FootprintPlot(fp, source_area={source_area!r}).plot()",
+              f"dv.plotting.FootprintPlot(fp, source_area={_num(source_area, 'source_area')})"
+              ".plot()",
               "plt.show()"]
     return "\n".join(lines) + "\n"
 
 
-#: Record filters of ``ffp_climatology_to_code``: the condition that keeps a record.
-FFP_RECORD_FILTERS = {
-    'all': None,
-    'daytime': "dv.variables.potrad({d}.index, **site) > 0",
-    'nighttime': "dv.variables.potrad({d}.index, **site) <= 0",
-    'unstable': "{d}[{ol!r}] < 0",
-    'stable': "{d}[{ol!r}] > 0",
-}
+def _num(value, name: str, allow_inf: bool = False) -> str:
+    """A number as Python source: numpy scalars as plain floats (L476).
+
+    ``allow_inf`` writes an infinite value as ``float('inf')``, for the inputs where the
+    model takes it (``h``, ``ol``).
+    """
+    import math
+    v = float(value)
+    if allow_inf and math.isinf(v):
+        return f"float({str(v)!r})"
+    if not math.isfinite(v):
+        raise ValueError(f"{name} must be a finite number for the snippet.")
+    return repr(v)
+
+
+def _rs_arg(rs) -> str | None:
+    """The ``rs=`` argument, None for the default contours (``"default"`` or equal)."""
+    from diive.flux.lowres.footprint import DEFAULT_RS
+    if rs is None:
+        return "rs=None"
+    if isinstance(rs, str):
+        return None
+    if not hasattr(rs, '__iter__'):  # one value, as ffp_footprint takes it
+        return f"rs={_num(rs, 'rs')}"
+    rs = [float(_num(r, 'rs')) for r in rs]
+    if len(rs) == len(DEFAULT_RS) and all(abs(a - b) < 1e-9 for a, b in zip(rs, DEFAULT_RS)):
+        return None
+    return f"rs={rs!r}"
 
 
 def ffp_climatology_to_code(zm: float, ustar: str, ol: str, sigmav: str, wind_dir: str,
@@ -186,12 +206,13 @@ def ffp_climatology_to_code(zm: float, ustar: str, ol: str, sigmav: str, wind_di
                             rs="default", rslayer: bool = False, crop: bool = False,
                             n_jobs: int = -1, source_area: float = 0.8,
                             df_var: str = "df", load_hint: str | None = None) -> str:
-    """Render a ``ffp_climatology(...)`` snippet from data columns as a string.
+    """Render a ``ffp_climatology_from_data(...)`` snippet as a string.
 
-    Mirrors what the GUI's flux footprint tab runs in climatology mode: select the
-    date range and the records, optionally estimate the boundary-layer height with
-    ``boundary_layer_height``, calculate the footprint climatology (Kljun et al.
-    2015) and plot it with ``FootprintPlot``.
+    Mirrors what the GUI's flux footprint tab runs in climatology mode, which calls
+    the same function: select the date range and the records, optionally estimate
+    the boundary-layer height with ``boundary_layer_height``, calculate the footprint
+    climatology (Kljun et al. 2015) and plot it with ``FootprintPlot``. Arguments
+    that equal the defaults of ``ffp_climatology_from_data`` are left out.
 
     Args:
         zm: Measurement height above displacement height (m).
@@ -202,8 +223,7 @@ def ffp_climatology_to_code(zm: float, ustar: str, ol: str, sigmav: str, wind_di
         wind_dir: Column of the wind direction (degrees).
         umean: Column of the mean wind speed (m s-1), used without ``z0``.
         z0: Roughness length (m), one value for all records.
-        sigmav_is_variance: The ``sigmav`` column is the variance, the snippet takes
-            its square root.
+        sigmav_is_variance: The ``sigmav`` column is the variance.
         h: Boundary-layer height, a number (m) for all records or a column name.
             Ignored with ``blh``.
         blh: Estimate the boundary-layer height with ``boundary_layer_height``:
@@ -215,9 +235,10 @@ def ffp_climatology_to_code(zm: float, ustar: str, ol: str, sigmav: str, wind_di
         utc_offset: UTC offset of the timestamps (hours).
         start: First day of the date range (``'YYYY-MM-DD'``), None for open.
         end: Last day of the date range, included, None for open.
-        records: Records used, one of the keys of ``FFP_RECORD_FILTERS``: ``'all'``,
-            ``'daytime'`` or ``'nighttime'`` (potential radiation above 0 or not,
-            needs the site), ``'unstable'`` (``L < 0``) or ``'stable'`` (``L > 0``).
+        records: Records used, one of ``FFP_RECORDS`` of
+            ``diive.flux.lowres.footprint``: ``'all'``, ``'daytime'`` or
+            ``'nighttime'`` (potential radiation above 0 or not, needs the site),
+            ``'unstable'`` (``L < 0``) or ``'stable'`` (``L > 0``).
         domain: Domain ``[xmin, xmax, ymin, ymax]`` (m), None for the default.
         nx: Number of cells in x and y, None for the default.
         rs: Source-area fractions of the contour lines, as in
@@ -234,11 +255,12 @@ def ffp_climatology_to_code(zm: float, ustar: str, ol: str, sigmav: str, wind_di
 
     Raises:
         ValueError: For an unknown ``records`` value, for neither or both of ``z0``
-            and ``umean``, without ``h`` or ``blh``, or without the site where it is
-            needed.
+            and ``umean``, without ``h`` or ``blh``, without the site where it is
+            needed, or for a number that is not finite.
     """
-    if records not in FFP_RECORD_FILTERS:
-        raise ValueError(f"records must be one of {list(FFP_RECORD_FILTERS)}.")
+    from diive.flux.lowres.footprint import FFP_RECORDS
+    if records not in FFP_RECORDS:
+        raise ValueError(f"records must be one of {list(FFP_RECORDS)}.")
     if (z0 is None) == (umean is None):
         raise ValueError("Give either z0 or umean.")
     if blh is None and h is None:
@@ -249,83 +271,66 @@ def ffp_climatology_to_code(zm: float, ustar: str, ol: str, sigmav: str, wind_di
                          "height and the day/night records.")
 
     d = df_var
-    lines = ["import matplotlib.pyplot as plt"]
-    if sigmav_is_variance:
-        lines.append("import numpy as np")
-    lines += ["",
-              "import diive as dv",
-              "",
-              "# Kljun, N., Calanca, P., Rotach, M. W., & Schmid, H. P. (2015). A simple",
-              "# two-dimensional parameterisation for Flux Footprint Prediction (FFP).",
-              "# Geoscientific Model Development, 8(11), 3695-3713.",
-              "# https://doi.org/10.5194/gmd-8-3695-2015"]
+    lines = ["import matplotlib.pyplot as plt",
+             "",
+             "import diive as dv",
+             "",
+             "# Kljun, N., Calanca, P., Rotach, M. W., & Schmid, H. P. (2015). A simple",
+             "# two-dimensional parameterisation for Flux Footprint Prediction (FFP).",
+             "# Geoscientific Model Development, 8(11), 3695-3713.",
+             "# https://doi.org/10.5194/gmd-8-3695-2015"]
     if load_hint is not None:
         lines.append(f"{d} = {load_hint}")
     else:
         lines.append(f"# {d}: DataFrame with a DatetimeIndex and the columns below")
-    if start is not None or end is not None:
-        lo = "" if start is None else repr(start)
-        hi = "" if end is None else repr(end)
-        lines.append(f"{d} = {d}.loc[{lo}:{hi}]  # whole days")
-    if needs_site:
-        lines.append(f"site = dict(lat={lat!r}, lon={lon!r}, utc_offset={utc_offset!r})")
 
-    if blh is not None:
-        pa = blh.get('pa')
-        args = [f"{d}[{ustar!r}]", f"{d}[{ol!r}]", f"{d}[{blh['heat_flux']!r}]",
-                f"{d}[{blh['ta']!r}]"]
-        if pa:
-            args.append(f"pa={d}[{pa!r}]")
-        gamma = blh.get('gamma', 0.01)
-        if gamma != 0.01:
-            args.append(f"gamma={gamma!r}")
-        lines += ["",
-                  "# Boundary-layer height after Appendix B of Kljun et al. (2015)",
-                  f"h = dv.flux.boundary_layer_height({', '.join(args)}, **site)['BLH']"]
-        h_arg = "h"
-    elif isinstance(h, str):
-        h_arg = f"{d}[{h!r}]"
-    else:
-        h_arg = f"[{float(h)!r}] * len({d})"  # ffp_climatology needs h per record
-
-    cond = FFP_RECORD_FILTERS[records]
-    if cond is not None:
-        cond = cond.format(ol=ol, d=d)
-        lines += ["", f"keep = {cond}  # {records} records"]
-        if blh is not None:
-            lines.append(f"{d}, h = {d}[keep], h[keep]")
-        else:
-            lines.append(f"{d} = {d}[keep]")
-
-    sig = f"{d}[{sigmav!r}]"
+    args = [d, f"zm={_num(zm, 'zm')}", f"ustar={ustar!r}", f"ol={ol!r}",
+            f"sigmav={sigmav!r}", f"wind_dir={wind_dir!r}"]
+    args.append(f"z0={_num(z0, 'z0')}" if z0 is not None else f"umean={umean!r}")
     if sigmav_is_variance:
-        sig = f"np.sqrt({sig})"
-    args = [f"zm={zm!r}", f"h={h_arg}", f"ol={d}[{ol!r}]", f"sigmav={sig}",
-            f"ustar={d}[{ustar!r}]", f"wind_dir={d}[{wind_dir!r}]"]
-    args.append(f"z0={z0!r}" if z0 is not None else f"umean={d}[{umean!r}]")
+        args.append("sigmav_is_variance=True")
+    if blh is not None:
+        b = [f"heat_flux={blh['heat_flux']!r}", f"ta={blh['ta']!r}"]
+        if blh.get('pa'):
+            b.append(f"pa={blh['pa']!r}")
+        gamma = float(blh.get('gamma', 0.01))
+        if gamma != 0.01:
+            b.append(f"gamma={_num(gamma, 'gamma')}")
+        args.append(f"blh=dict({', '.join(b)})")
+    elif isinstance(h, str):
+        args.append(f"h={h!r}")
+    else:
+        args.append(f"h={_num(h, 'h')}")
+    if needs_site:
+        offset = float(utc_offset)
+        args += [f"lat={_num(lat, 'lat')}", f"lon={_num(lon, 'lon')}",
+                 f"utc_offset={int(offset) if offset.is_integer() else offset!r}"]
+    if start is not None:
+        args.append(f"start={str(start)!r}")
+    if end is not None:
+        args.append(f"end={str(end)!r}")
+    if records != 'all':
+        args.append(f"records={records!r}")
     if domain is not None:
-        args.append(f"domain={[float(v) for v in domain]!r}")
+        args.append(f"domain={[float(_num(v, 'domain')) for v in domain]!r}")
     if nx is not None:
-        args.append(f"nx={nx!r}")
-    from diive.flux.lowres.footprint import DEFAULT_RS
-    if rs is None:
-        args.append("rs=None")
-    elif not isinstance(rs, str):
-        rs = [float(r) for r in rs]
-        if not (len(rs) == len(DEFAULT_RS)
-                and all(abs(a - b) < 1e-9 for a, b in zip(rs, DEFAULT_RS))):
-            args.append(f"rs={rs!r}")
+        args.append(f"nx={int(nx)!r}")
+    rs_arg = _rs_arg(rs)
+    if rs_arg is not None:
+        args.append(rs_arg)
     if rslayer:
         args.append("rslayer=True")
     if crop:
         args.append("crop=True")
     if n_jobs != -1:
-        args.append(f"n_jobs={n_jobs!r}")
-    lines += ["", "clim = dv.flux.ffp_climatology("]
+        args.append(f"n_jobs={int(n_jobs)!r}")
+    lines += ["", "res = dv.flux.ffp_climatology_from_data("]
     lines += [f"    {a}," for a in args]
     lines += [")",
-              f"print(f\"{{clim.n}} of {{len({d})}} records in the climatology\")",
+              "clim = res.climatology",
+              "print(f\"{clim.n} of {res.n_records} records in the climatology\")",
               "",
-              f"dv.plotting.FootprintPlot(clim, source_area={source_area!r}).plot()",
+              f"dv.plotting.FootprintPlot(clim, source_area={_num(source_area, 'source_area')})"
+              ".plot()",
               "plt.show()"]
     return "\n".join(lines) + "\n"

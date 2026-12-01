@@ -34,8 +34,10 @@ from diive.flux.postprocessingchain import (
 )
 from diive.flux.lowres.boundarylayer import boundary_layer_height
 from diive.flux.lowres.footprint import FFPClimatology
+from diive.flux.lowres.footprint import FFPDataClimatology
 from diive.flux.lowres.footprint import FFPFootprint
 from diive.flux.lowres.footprint import ffp_climatology
+from diive.flux.lowres.footprint import ffp_climatology_from_data
 from diive.flux.lowres.footprint import ffp_footprint
 from diive.flux.lowres.timelag_analysis import TimeLagAnalysis
 from diive.flux.lowres.uncertainty import JointUncertaintyPAS20
@@ -84,8 +86,10 @@ __all__ = [
     'boundary_layer_height',
     'ffp_footprint',
     'ffp_climatology',
+    'ffp_climatology_from_data',
     'FFPFootprint',
     'FFPClimatology',
+    'FFPDataClimatology',
     'TimeLagAnalysis',
     'RandomUncertaintyPAS20',
     'JointUncertaintyPAS20',

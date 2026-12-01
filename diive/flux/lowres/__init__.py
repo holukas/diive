@@ -10,7 +10,9 @@ Part of the diive library: https://github.com/holukas/diive
 
 from diive.flux.lowres.boundarylayer import boundary_layer_height
 from diive.flux.lowres.common import detect_fluxbasevar
-from diive.flux.lowres.footprint import FFPClimatology, FFPFootprint, ffp_climatology, ffp_footprint
+from diive.flux.lowres.footprint import (FFPClimatology, FFPDataClimatology, FFPFootprint,
+                                         ffp_climatology, ffp_climatology_from_data,
+                                         ffp_footprint)
 from diive.flux.lowres.hqflux import analyze_highest_quality_flux
 from diive.flux.lowres.selfheating import ScopApplicator
 from diive.flux.lowres.timelag_analysis import TimeLagAnalysis
@@ -30,8 +32,10 @@ __all__ = [
     'boundary_layer_height',
     'ffp_footprint',
     'ffp_climatology',
+    'ffp_climatology_from_data',
     'FFPFootprint',
     'FFPClimatology',
+    'FFPDataClimatology',
     'ScopApplicator',
     'TimeLagAnalysis',
     'RandomUncertaintyPAS20',

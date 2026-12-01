@@ -1328,11 +1328,12 @@ footprint climatology of the loaded data, see [Climatology from data](#climatolo
   unstable, positive stable, a large value near-neutral), **sigma_v** (standard
   deviation of the lateral wind) and **u\***. **Estimate h from u\*, L and latitude**
   fills in h under stable conditions (L > 0) with the formula of Nieuwstadt (1981),
-  Eq. B1 of Kljun et al. (2015), and locks the h box. Under unstable conditions
-  (L < 0) h stays as you enter it: the convective boundary layer grows during the day
-  with the heat flux, so one record cannot give its height. A note below the box says
-  which case applies. For time series, `dv.flux.boundary_layer_height` estimates h
-  in both cases.
+  Eq. B1 of Kljun et al. (2015), and locks the h box. The latitude starts at the site
+  of **Settings ▸ Project settings**. Under unstable conditions (L < 0) h stays as you
+  enter it: the convective boundary layer grows during the day with the heat flux, so
+  one record cannot give its height. A note below the box says which case applies.
+  Untick the box, or change to L < 0, and your own h comes back. For time series,
+  `dv.flux.boundary_layer_height` estimates h in both cases.
 - **Wind direction:** with *Rotate into the wind direction* the map shows east and
   north of the tower. Without it, the map shows the distance upwind and across the wind.
 - **Source areas and grid:** the contour lines in % (at most 90), the source area
@@ -1351,8 +1352,9 @@ and its plot. Please cite Kljun et al. (2015) when you use the footprint.
 #### Climatology from data
 
 Set **Mode** to *Climatology from data* for the mean footprint of many records of the
-loaded dataset (`dv.flux.ffp_climatology`). A variable list appears on the left, and
-the typed-in atmosphere and wind direction give way to these groups:
+loaded dataset (`dv.flux.ffp_climatology_from_data`, which runs
+`dv.flux.ffp_climatology`). A variable list appears on the left, and the typed-in
+atmosphere and wind direction give way to these groups:
 
 - **Data columns:** u\*, the Obukhov length L, sigma_v, the wind direction and, with
   *Roughness from* set to the mean wind speed, the wind speed column. With the roughness
@@ -1372,6 +1374,8 @@ the typed-in atmosphere and wind direction give way to these groups:
   nighttime (potential radiation above 0 or not), unstable (L < 0) or stable (L > 0).
   The estimate of h and the daytime and nighttime records need the site latitude,
   longitude and UTC offset from **Settings ▸ Project settings**. The group shows them.
+  Data without timestamps have no date range: the days are greyed out and all records
+  are used.
 - **Domain:** a square around the tower. By default its half-width is 100 times zm.
   Untick the box to enter it. **Cells per side** sets the resolution (the run time grows
   with its square), **Processes** the number of worker processes.
@@ -1381,12 +1385,16 @@ a new click replaces a running calculation. For one month of half-hourly data it
 about 2.5 s on all cores with 400 cells per side. The band above the map shows how many
 records went into the climatology, how many were **skipped** (missing input or input
 outside the model's range, for example u\* at 0.1 m s⁻¹ or below), the distance of the
-peak and how far the highlighted contour reaches. A contour that reaches the edge of the
-domain, or is too small for its cells, is not drawn and the status line names it: make
-the domain larger, or the cells smaller. The display options and **Highlight** redraw
-the map without a new run. Other changes wait for the next **Calculate**. **Copy
-Python** copies the whole calculation as a script: the date range, the h estimate, the
-record filter, `dv.flux.ffp_climatology` and the plot.
+peak and how far the highlighted contour reaches. When no record is valid, the message
+names the most common reason. A contour that reaches the edge of the domain, or is too
+small for its cells, is not drawn and the status line names it: make the domain larger,
+or the cells smaller. The display options and **Highlight** redraw the map without a new
+run. Other changes wait for the next **Calculate**, and the status line says so, also
+for changes made while the calculation ran. After loading other data (another file or
+date range), **Add BLH to dataset** stays off until the next **Calculate**. **Copy
+Python** copies the whole calculation as a script: one call of
+`dv.flux.ffp_climatology_from_data` with the date range, the h estimate and the record
+filter, and the plot.
 
 ### NEE partitioning
 

@@ -665,15 +665,16 @@ class TestFluxCodegen(CodegenTestCase):
             blh=dict(heat_flux="H", ta="TA_EP", pa="PA_EP", gamma=0.02), lat=46.6, lon=9.8,
             utc_offset=1, start="2021-07-05", end="2021-07-12", records="daytime",
             domain=[-100, 100, -100, 100], nx=200, n_jobs=2, source_area=0.7),
-            "dv.flux.boundary_layer_height(", "gamma=0.02", "dv.variables.potrad(",
-            "dv.flux.ffp_climatology(", "np.sqrt(df['v_var'])", "umean=df['WS']",
-            "n_jobs=2", "df.loc['2021-07-05':'2021-07-12']",
-            "FootprintPlot(clim, source_area=0.7)")
+            # L488: one call of the library function the GUI tab runs
+            "dv.flux.ffp_climatology_from_data(", "blh=dict(heat_flux='H', ta='TA_EP', "
+            "pa='PA_EP', gamma=0.02)", "sigmav_is_variance=True", "umean='WS'", "n_jobs=2",
+            "start='2021-07-05'", "end='2021-07-12'", "records='daytime'",
+            "lat=46.6", "utc_offset=1,", "FootprintPlot(clim, source_area=0.7)")
         self.assertNotIn("rs=", code)
         code = self.check(ffp_climatology_to_code(
             20., "u*", "L", "V_SIGMA", "wind_dir", z0=0.5, h="BLH", records="stable"),
-            "h=df['BLH']", "z0=0.5", "keep = df['L'] > 0")
-        for left_out in ("site", "potrad", "np.", "n_jobs", "domain", ".loc["):
+            "h='BLH'", "z0=0.5", "records='stable'")
+        for left_out in ("lat=", "potrad", "np.", "n_jobs", "domain", "start=", "blh="):
             self.assertNotIn(left_out, code)
 
     def test_partitioning_all_four_ports(self):
