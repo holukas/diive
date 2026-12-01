@@ -188,6 +188,54 @@ class TestBoundaryLayerHeight(unittest.TestCase):
         self.assertEqual(res['BLH_METHOD'].iloc[2], 'neutral')
         np.testing.assert_allclose(res['BLH'].iloc[2], blh_neutral(0.3, F), rtol=1e-14)
 
+    def test_record_grows_over_the_time_step_of_the_data(self):
+        # L477: with 2 of 5 timestamps missing the median step was 60 min, and every
+        # 30-min record grew for 60 min. Missing timestamps must add no growth.
+        ustar, ol, heat_flux, ta = synthetic_days(n_days=1)
+        full = run(ustar, ol, heat_flux, ta)
+        keep = np.isin(np.arange(len(ustar)) % 5, [0, 1, 3])
+        res = run(ustar[keep], ol[keep], heat_flux[keep], ta[keep])
+        self.assertEqual(pd.Series(res.index).diff().median(), pd.Timedelta('60min'))
+        conv = res['BLH_METHOD'] == 'convective'
+        self.assertGreater(conv.sum(), 10)
+        self.assertTrue((res.loc[conv, 'BLH'] <= full.loc[res.index[conv], 'BLH'] * (1 + 1e-12)).all())
+        # The first convective record grows for half of its own 30 min
+        i0 = int(np.flatnonzero(conv)[0])
+        rho_cp = 101325. / (287.05 * 293.15) * 1005.
+        ts = res.index[i0]
+        expected = blh_convective_growth(res['BLH'].iloc[i0 - 1], 900., heat_flux[ts] / rho_cp, 0.3,
+                                         ol[ts], 20.)
+        np.testing.assert_allclose(res['BLH'].iloc[i0], expected, rtol=1e-12)
+
+    def test_growth_starts_from_last_stable_height(self):
+        # L478: unstable records before the start have a positive heat flux, so the
+        # growth starts from the last stable (Eq. B1) height, as Kljun et al. (2015)
+        # start it before the heat flux turns positive. It started from Eq. B2.
+        ustar, ol, heat_flux, ta = synthetic_days(n_days=1)
+        i0 = int(np.flatnonzero(run(ustar, ol, heat_flux, ta)['BLH_METHOD'] == 'convective')[0])
+        ol = ol.copy()
+        ol.iloc[i0 - 2:i0] = -50.
+        res = run(ustar, ol, heat_flux, ta)
+        self.assertEqual(list(res['BLH_METHOD'].iloc[i0 - 3:i0 + 1]),
+                         ['stable', 'neutral', 'neutral', 'convective'])
+        rho_cp = 101325. / (287.05 * 293.15) * 1005.
+        expected = blh_convective_growth(res['BLH'].iloc[i0 - 3], 900., heat_flux.iloc[i0] / rho_cp,
+                                         0.3, ol.iloc[i0], 20.)
+        np.testing.assert_allclose(res['BLH'].iloc[i0], expected, rtol=1e-12)
+
+    def test_neutral_record_within_growth_keeps_height(self):
+        # L478: L = -inf (neutral) inside the growth kept no height, it got NaN
+        ustar, ol, heat_flux, ta = synthetic_days(n_days=1)
+        ol = ol.copy()
+        ol.loc['2021-07-01 12:15'] = -np.inf
+        res = run(ustar, ol, heat_flux, ta)
+        self.assertEqual(res.loc['2021-07-01 12:15', 'BLH_METHOD'], 'convective')
+        rho_cp = 101325. / (287.05 * 293.15) * 1005.
+        h_end = blh_convective_growth(res.loc['2021-07-01 11:45', 'BLH'], 900.,
+                                      heat_flux.loc['2021-07-01 11:45'] / rho_cp, 0.3,
+                                      ol.loc['2021-07-01 11:45'], 20.)
+        np.testing.assert_allclose(res.loc['2021-07-01 12:15', 'BLH'], h_end, rtol=1e-12)
+
     def test_input_checks(self):
         ustar, ol, heat_flux, ta = synthetic_days(n_days=1)
         with self.assertRaises(ValueError):

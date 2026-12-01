@@ -249,25 +249,32 @@ def boundary_layer_height(ustar: Series, ol: Series, heat_flux: Series, ta, *,
       model of Batchvarova and Gryning (1991). Method ``'convective'``.
     - Unstable records (``L < 0``) outside the daily growth, e.g. at night: Eq. B1 is
       not defined for ``L < 0``, so they get the neutral height of Eq. B2. Method
-      ``'neutral'``.
+      ``'neutral'``. The paper gives no height for them. They do not start the
+      growth of the next day.
     - Records with missing or invalid input (``ustar <= 0``, ``L = 0``) get NaN.
       Method ``'missing'``.
 
     Daily growth. Each calendar day, the growth starts at the first record in daylight
-    (``potrad`` above 0) with ``heat_flux > 0`` and ``L < 0``. The initial height is the
-    last diagnosed height (Eq. B1 or B2) before that record, usually that of the
-    record just before. Without one it is Eq. B2 of the first record. From there B5
-    runs record by record until the last daylight record of the day. In each record
+    (``potrad`` above 0) with ``heat_flux > 0`` and ``L < 0``. Kljun et al. (2015) start
+    it at sunrise, before the heat flux first becomes positive, from a height
+    diagnosed with Eq. B1 to B4. A record with ``L < 0`` already has a positive heat
+    flux, so the initial height is the last stable height (Eq. B1, ``L > 0``, which
+    includes the neutral limit B2 for large ``L``) before the start, usually that of
+    the last night record. Without one it is Eq. B2 of the first record. From there
+    B5 runs record by record until the last daylight record of the day. In each record
     the forcing is constant, and B5 is integrated over the record in closed form
     (``blh_convective_growth``), so the result does not depend on the time step
-    (30 min, 1 h). The output is the height in the middle of the record, as diive
-    timestamps mark the middle of the record. Within the growth period:
+    (30 min, 1 h). Each record covers the time step of the data, the smallest step
+    between its timestamps, so a missing timestamp adds no growth. Data with mixed
+    time resolutions are not supported (all records get the finest step). The output
+    is the height in the middle of the record, as diive timestamps mark the middle of
+    the record. Within the growth period:
 
     - A stable record (``L > 0``, e.g. a cloudy half-hour or late afternoon) gets Eq.
       B1. The mixed layer keeps its height and grows again in the next convective
       record.
-    - A record with ``L < 0`` and ``heat_flux <= 0`` keeps the height of the previous
-      record. The mixed layer does not shrink.
+    - A record with ``L < 0`` and ``heat_flux <= 0``, or with ``L = -inf`` (neutral),
+      keeps the height of the previous record. The mixed layer does not shrink.
     - A record with ``L < 0`` and a missing ``heat_flux``, ``ustar`` or ``ta`` gets NaN
       and adds no growth, as does a missing timestamp. Gaps in the morning therefore
       make the later heights too low. Gap-fill these inputs first.
@@ -343,7 +350,7 @@ def boundary_layer_height(ustar: Series, ol: Series, heat_flux: Series, ta, *,
     with np.errstate(invalid='ignore'):
         base_ok = np.isfinite(u) & (u > 0) & ~np.isnan(ol_) & (ol_ != 0)
         wt = hf / (p * 1000. / (R_DRY * (t + 273.15)) * CP_DRY)
-        grow_ok = base_ok & np.isfinite(wt) & np.isfinite(t) & np.isfinite(ol_)
+        grow_ok = base_ok & np.isfinite(wt) & np.isfinite(t)
 
     # Diagnostic heights, Eq. B1 for L > 0 and Eq. B2 for L < 0
     h = np.full(len(index), np.nan)
@@ -354,11 +361,16 @@ def boundary_layer_height(ustar: Series, ol: Series, heat_flux: Series, ta, *,
     h[neutral] = blh_neutral(u[neutral], f)
     method[stable] = METHOD_STABLE
     method[neutral] = METHOD_NEUTRAL
-    h_diag_last = Series(h).ffill().to_numpy()
+    # The growth starts from the last stable height: a record with L < 0 has a
+    # positive heat flux, and Kljun et al. (2015) start before it turns positive (L478)
+    h_stable_last = Series(np.where(stable, h, np.nan)).ffill().to_numpy()
 
     if len(index) > 1:
         daylight = potrad(index, lat=lat, lon=lon, utc_offset=utc_offset).to_numpy() > 0
-        dt = pd.Series(index).diff().median().total_seconds()
+        # Each record covers the time step of the data, the smallest step between
+        # timestamps. The median step grew each record by 60 min when many 30-min
+        # timestamps were missing (L477).
+        dt = (index[1:] - index[:-1]).total_seconds().min()
     else:
         daylight = np.zeros(1, dtype=bool)
         dt = 0.
@@ -372,7 +384,7 @@ def boundary_layer_height(ustar: Series, ol: Series, heat_flux: Series, ta, *,
         if not len(first):
             continue
         i0 = first[0]
-        h_state = h_diag_last[i0 - 1] if i0 > 0 else np.nan
+        h_state = h_stable_last[i0 - 1] if i0 > 0 else np.nan
         if not h_state > 0:
             h_state = float(blh_neutral(u[i0], f))
         for i in in_day[in_day >= i0]:
@@ -384,10 +396,13 @@ def boundary_layer_height(ustar: Series, ol: Series, heat_flux: Series, ta, *,
                 h[i] = np.nan
                 method[i] = METHOD_MISSING
                 continue
+            method[i] = METHOD_CONVECTIVE
+            if np.isinf(ol_[i]):  # neutral, no growth
+                h[i] = h_state
+                continue
             args = (wt[i], u[i], ol_[i], t[i], gamma)
             h[i] = blh_convective_growth(h_state, dt / 2, *args)
             h_state = blh_convective_growth(h_state, dt, *args)
-            method[i] = METHOD_CONVECTIVE
 
     out = DataFrame({'BLH': h, 'BLH_METHOD': method}, index=index)
     counts = out['BLH_METHOD'].value_counts()
