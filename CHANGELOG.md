@@ -194,6 +194,8 @@ one month of half-hourly measurements at a grassland site, with the source-area 
 - **GUI, 3D surface tabs:** a column added in another tab keeps the selected variables, and a
   removed column no longer leaves two roles on the same column.
 - **GUI, Spectrogram hover:** the tooltip shows the value under the cursor instead of failing.
+- **Windows app, several cores:** the footprint climatology and u\* detection run on several cores
+  instead of opening a second window and failing.
 
 ## [0.92.0] - 2026-10-21
 

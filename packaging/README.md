@@ -70,11 +70,10 @@ Useful flags: `.\packaging\build_gui.ps1 -Clean` (empty this build's app and wor
 folders first, zips are kept),
 `-NoZip` (skip the archive), `-WithDb` (internal build with the database tabs).
 
-**Use `-Clean` for release builds.** PyInstaller's `COLLECT` step overwrites but
-never *prunes* the app folder, so files from a previous build linger and get shipped —
-e.g. packages you've since removed from the build env (hundreds of MB). `-Clean`
-guarantees the output folder matches exactly this build. (Skipping it is fine
-for dev iteration.)
+**The app folder is replaced on every build.** PyInstaller 6.20's `COLLECT` step
+deletes `dist\diive-gui\` and rebuilds it, also without `-Clean`. To keep an
+earlier build, copy or zip its folder before rebuilding (the script's zips are
+kept). `-Clean` also empties the work folder, so use it for release builds.
 
 ## Linux and macOS (untested)
 
