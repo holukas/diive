@@ -443,6 +443,51 @@ def ffp_climatology(zm, h, ol, sigmav, ustar, wind_dir, *, z0=None, umean=None,
                           rs=rs, fr=frs, xr=xrs, yr=yrs)
 
 
+#: Column names of the climatology inputs, tried in order: the FLUXNET-style output
+#: of EddyPro and FLUXNET first, then the EddyPro full output. ``v_var`` is the
+#: variance of the crosswind component, the model needs its square root. The
+#: temperature and pressure of the EddyPro full output (``air_temperature`` in K,
+#: ``air_pressure`` in Pa) are left out because ``boundary_layer_height`` needs degC
+#: and kPa.
+FFP_COLUMN_NAMES = {
+    'ustar': ('USTAR', 'u*'),
+    'ol': ('MO_LENGTH', 'L'),
+    'sigmav': ('V_SIGMA', 'v_var'),
+    'wind_dir': ('WD', 'wind_dir'),
+    'umean': ('WS', 'wind_speed'),
+    'h': ('BLH',),
+    'heat_flux': ('H', 'H_F_MDS', 'H_F'),
+    'ta': ('TA_EP', 'TA', 'TA_F', 'TA_F_MDS'),
+    'pa': ('PA_EP', 'PA', 'PA_F'),
+}
+
+
+def ffp_input_columns(columns) -> dict:
+    """Guess the input columns of the footprint climatology from their names.
+
+    Matches the names in ``FFP_COLUMN_NAMES`` exactly, then ignoring case. Used to
+    seed column pickers, for example in the GUI.
+
+    Args:
+        columns: Column names of the data.
+
+    Returns:
+        Dict with the keys of ``FFP_COLUMN_NAMES`` and the column found for each
+        (``''`` if none), plus ``'sigmav_is_variance'``: True if the ``sigmav``
+        column is ``v_var``, the variance.
+    """
+    cols = [str(c) for c in columns]
+    lower = {c.lower(): c for c in reversed(cols)}  # the first of equal names wins
+    out = {}
+    for key, names in FFP_COLUMN_NAMES.items():
+        found = next((n for n in names if n in cols), '')
+        if not found:
+            found = next((lower[n.lower()] for n in names if n.lower() in lower), '')
+        out[key] = found
+    out['sigmav_is_variance'] = out['sigmav'].lower() == 'v_var'
+    return out
+
+
 def _upwind_slices(theta_sorted, wind_dir_rad):
     """Slices of the angle-sorted cells within 90 degrees of the wind direction.
 

@@ -172,7 +172,11 @@ one month of half-hourly measurements at a grassland site, with the source-area 
 - **GUI, flux footprint:** a new tab (Flux ▸ Flux footprint) draws the footprint of typed-in
   conditions (measurement height, roughness, boundary-layer height, Obukhov length, sigma_v, u* and
   wind direction) with its source-area contours and profile, and updates as the values change.
-  **Copy Python** gives the matching `ffp_footprint` call (`ffp_footprint_to_code`).
+  **Copy Python** gives the matching `ffp_footprint` call (`ffp_footprint_to_code`). Its
+  climatology mode calculates the footprint climatology of the loaded data for a date range and a
+  record filter (all, daytime, nighttime, unstable, stable), with the boundary-layer height as a
+  constant, a column or estimated from the data. **Copy Python** then gives the steps as a script
+  (`ffp_climatology_to_code`).
 - **Example, wet nights:** a new example fills the wet night gaps of NEE from the Lloyd-Taylor
   model and compares this fill with the plain long-term XGBoost fill.
 - **NEE partitioning in diive mode:** `PartitioningNEE(mode='diive')` is ONEFlux with diive's fixes,

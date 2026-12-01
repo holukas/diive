@@ -1311,8 +1311,9 @@ on the right with a results readout below it.
 ### Flux footprint
 
 The footprint of one set of conditions after Kljun et al. (2015): where the measured
-flux comes from. The tab needs no loaded data. Type in the values and the map and the
-profile update as soon as a value changes.
+flux comes from. In the default mode, *Single record*, the tab needs no loaded data. Type
+in the values and the map and the profile update as soon as a value changes. For the
+footprint climatology of the loaded data, see [Climatology from data](#climatologyfromdata).
 
 - **Measurement and surface:** the measurement height **zm** above the displacement
   height (z - d), and the roughness, either as the **roughness length z0** or as the
@@ -1342,6 +1343,46 @@ footprint reaches that share, and **zm / L**. Values outside the model's range (
 example zm / L at -15.5 or below, or u\* at 0.1 m s⁻¹ or below) show a message
 instead of a map. **Copy Python** copies the matching `dv.flux.ffp_footprint` call
 and its plot. Please cite Kljun et al. (2015) when you use the footprint.
+
+#### Climatology from data
+
+Set **Mode** to *Climatology from data* for the mean footprint of many records of the
+loaded dataset (`dv.flux.ffp_climatology`). A variable list appears on the left, and
+the typed-in atmosphere and wind direction give way to these groups:
+
+- **Data columns:** u\*, the Obukhov length L, sigma_v, the wind direction and, with
+  *Roughness from* set to the mean wind speed, the wind speed column. With the roughness
+  length, z0 is one value for all records. The tab picks the columns of EddyPro and
+  FLUXNET output by name (`USTAR`, `MO_LENGTH`, `V_SIGMA`, `WD`, `WS` or `u*`, `L`,
+  `v_var`, `wind_dir`, `wind_speed`). Pick or drag another variable onto a field to
+  change it. If the column holds the variance of the lateral wind (EddyPro's `v_var`),
+  tick **sigma_v is the variance**, and the tab takes its square root.
+- **Boundary-layer height:** a **constant** for all records, a **column** of measured or
+  modelled heights, or **estimated from data** with `dv.flux.boundary_layer_height`
+  (Appendix B of Kljun et al. 2015). The estimate needs the sensible heat flux and the
+  air temperature in °C, optionally the air pressure in kPa (otherwise 101.325 kPa),
+  and **gamma**, the gradient of potential temperature above the boundary layer. A
+  smaller gamma gives a higher convective boundary layer. After a run, **Add BLH to
+  dataset** adds the estimated heights of the date range as the column `BLH`.
+- **Records:** the first and the last day, and which records to use: all, daytime or
+  nighttime (potential radiation above 0 or not), unstable (L < 0) or stable (L > 0).
+  The estimate of h and the daytime and nighttime records need the site latitude,
+  longitude and UTC offset from **Settings ▸ Project settings**. The group shows them.
+- **Domain:** a square around the tower. By default its half-width is 100 times zm.
+  Untick the box to enter it. **Cells per side** sets the resolution (the run time grows
+  with its square), **Processes** the number of worker processes.
+
+Press **Calculate climatology** to run it. The calculation runs in the background, and
+a new click replaces a running calculation. For one month of half-hourly data it took
+about 2.5 s on all cores with 400 cells per side. The band above the map shows how many
+records went into the climatology, how many were **skipped** (missing input or input
+outside the model's range, for example u\* at 0.1 m s⁻¹ or below), the distance of the
+peak and how far the highlighted contour reaches. A contour that reaches the edge of the
+domain, or is too small for its cells, is not drawn and the status line names it: make
+the domain larger, or the cells smaller. The display options and **Highlight** redraw
+the map without a new run. Other changes wait for the next **Calculate**. **Copy
+Python** copies the whole calculation as a script: the date range, the h estimate, the
+record filter, `dv.flux.ffp_climatology` and the plot.
 
 ### NEE partitioning
 

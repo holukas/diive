@@ -1016,6 +1016,144 @@ def test_footprint_tab_estimates_h(app):
     ow.close()
 
 
+def test_footprint_tab_climatology(app, configured_site, slot_exceptions):
+    """#447: the climatology of the loaded data, with h estimated from the data."""
+    from types import SimpleNamespace
+
+    import numpy as np
+    from PySide6.QtCore import QDate
+
+    from diive.configs.exampledata import load_exampledata_EDDYPRO_FLUXNET_CSV_30MIN
+    from diive.flux.lowres.boundarylayer import boundary_layer_height
+    from diive.flux.lowres.footprint import ffp_climatology
+    from diive.gui.registry import MENU_TAB_CLASSES
+    from diive.variables.radiation import potrad
+
+    df, _ = load_exampledata_EDDYPRO_FLUXNET_CSV_30MIN()
+    tab = MENU_TAB_CLASSES["Flux footprint"]()
+    w = tab.widget()
+    w.resize(1600, 900)
+    w.show()
+    _wait_for_worker(tab)
+    tab.on_data_loaded(df)
+
+    def wait_clim():
+        _wait_for_worker(SimpleNamespace(_runner=tab._clim_runner))
+
+    # Climatology mode: the variable list and the data controls replace the typed-in values
+    tab.mode_combo.setCurrentText("Climatology from data")
+    QApplication.processEvents()
+    assert tab._varhost.isVisible() and tab.calc_btn.isVisible()
+    assert not tab.ol.isVisible() and not tab.show_profile.isEnabled()
+    assert tab.turb_cols.picks() == {"ustar": "USTAR", "ol": "MO_LENGTH", "sigmav": "V_SIGMA",
+                                     "wind_dir": "WD", "umean": "WS"}
+    assert not tab.sigmav_var.isChecked()
+
+    tab.zm.setValue(1.03)
+    tab.rough_combo.setCurrentText("Mean wind speed")
+    assert tab.half_width.value() == 103  # 100 x zm
+    tab.h_source.setCurrentText("Estimate from data")
+    assert {k: v for k, v in tab.h_cols.picks().items() if k != "h"} == {
+        "heat_flux": "H", "ta": "TA_EP", "pa": "PA_EP"}
+    tab.records.setCurrentText("Daytime")
+    tab.date_start.setDate(QDate(2021, 7, 5))
+    tab.date_end.setDate(QDate(2021, 7, 20))
+    tab.cells.setValue(200)
+    tab.calc_btn.click()
+    assert "Calculating" in tab.status.text()
+    wait_clim()
+
+    # The same climatology as the library steps
+    site = dict(lat=47.42, lon=8.49, utc_offset=1)
+    sel = df.loc["2021-07-05":"2021-07-20"]
+    h = boundary_layer_height(sel["USTAR"], sel["MO_LENGTH"], sel["H"], sel["TA_EP"],
+                              pa=sel["PA_EP"], verbose=0, **site)["BLH"]
+    keep = potrad(sel.index, **site) > 0
+    day, h_day = sel[keep], h[keep]
+    ref = ffp_climatology(zm=1.03, h=h_day, ol=day["MO_LENGTH"], sigmav=day["V_SIGMA"],
+                          ustar=day["USTAR"], wind_dir=day["WD"], umean=day["WS"],
+                          domain=[-103., 103., -103., 103.], nx=200, verbose=0)
+    clim = tab.climatology
+    assert clim.n == ref.n and 0 < ref.n < len(day)
+    np.testing.assert_array_equal(clim.fclim_2d, ref.fclim_2d)
+    assert tab._clim["n_in"] == len(day)
+    assert tab._plot.is_climatology and len(tab._plot.contours) == 8
+    assert tab._hero_metrics[0][1] == f"{ref.n:,}"
+    assert tab._hero_metrics[1][1] == f"{len(day) - ref.n:,}"
+    assert tab.status.text().startswith(f"{ref.n:,} of {len(day):,} records")
+    assert tab._plot.colorbar is not None and tab._plot.ax_profile is None
+
+    # Display toggles and the highlight redraw the last result without a run
+    tab.show_rings.setChecked(False)
+    tab.source_area.setValue(50)
+    assert not tab._clim_runner.is_busy and tab.climatology is clim
+    assert tab._plot.source_area_r == 0.5
+
+    # Add the estimated h to the dataset
+    added = []
+    tab.featuresCreated.connect(added.append)
+    assert tab.add_h_btn.isEnabled()
+    tab.add_h_btn.click()
+    assert list(added[0].columns) == ["BLH"]
+    pd.testing.assert_series_equal(added[0]["BLH"], h, check_names=False)
+    # The data push that follows keeps the result and the picks, also a "(none)", and
+    # offers the new column for h
+    tab.h_cols.combos()["pa"].setCurrentText("(none)")
+    tab.on_data_loaded(df.assign(BLH=h))
+    assert tab.h_cols.picks()["pa"] == "(none)" and tab.h_cols.picks()["h"] == "BLH"
+    assert tab.climatology is clim and tab.turb_cols.picks()["ol"] == "MO_LENGTH"
+    tab.h_cols.combos()["pa"].setCurrentText("PA_EP")
+
+    # Copy Python reproduces the climatology
+    code = tab._python_code()
+    assert "dv.flux.boundary_layer_height(" in code and "potrad" in code
+    ns = {"df": df}
+    exec(compile(code.replace("plt.show()", "plt.close('all')"), "<clim>", "exec"), ns)
+    np.testing.assert_array_equal(ns["clim"].fclim_2d, clim.fclim_2d)
+
+    # A second Calculate during a run replaces the first: only the newest result lands
+    tab.records.setCurrentText("Stable (L > 0)")
+    tab.calc_btn.click()
+    tab.records.setCurrentText("Unstable (L < 0)")
+    tab.h_source.setCurrentText("Constant")
+    tab.calc_btn.click()
+    wait_clim()
+    assert tab._clim["req"]["records"] == "unstable" and tab._clim["h"] is None
+    unstable = sel[sel["MO_LENGTH"] < 0]
+    assert tab._clim["n_in"] == len(unstable)
+    assert not tab.add_h_btn.isEnabled()
+
+    # A missing column gives a message, no run
+    tab.turb_cols.combos()["ol"].setCurrentText("(none)")
+    tab.calc_btn.click()
+    assert "Pick a column for the Obukhov length" in tab.status.text()
+    assert tab.climatology is None and tab._python_code() is None
+    tab.turb_cols.combos()["ol"].setCurrentText("MO_LENGTH")
+
+    # State round-trips into a new tab, which waits for Calculate
+    state = tab.save_state()
+    other = MENU_TAB_CLASSES["Flux footprint"]()
+    ow = other.widget()
+    ow.resize(1600, 900)
+    ow.show()
+    other.on_data_loaded(df)
+    other.restore_state(state)
+    assert other.mode_combo.currentText() == "Climatology from data"
+    assert other._python_code() == tab._python_code()
+
+    # Back to the single mode: the typed-in values run again
+    tab.mode_combo.setCurrentText("Single record")
+    _wait_for_worker(tab)
+    assert tab._plot is not None and not tab._plot.is_climatology
+    assert not tab._varhost.isVisible()
+    w.close()
+    ow.close()
+    # The climatology ran on all cores. joblib keeps its worker processes for the next
+    # run, and no child process may outlive the module (_worker_process).
+    from joblib.externals.loky import get_reusable_executor
+    get_reusable_executor().shutdown(wait=True)
+
+
 def test_select_records_tab(app):
     # Data ▸ Select records by condition: pick a target (left list), build
     # keep/remove operations from a condition variable + range, stack several,

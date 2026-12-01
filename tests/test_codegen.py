@@ -657,6 +657,25 @@ class TestFluxCodegen(CodegenTestCase):
         self.assertIn("rs=None", ffp_footprint_to_code(20., 1500., 200., 0.6, 0.4,
                                                        z0=0.15, rs=None))
 
+    def test_ffp_climatology(self):
+        # Running the snippet is covered in test_footprint.py; here the call shape
+        from diive.flux.lowres.codegen import ffp_climatology_to_code
+        code = self.check(ffp_climatology_to_code(
+            1.03, "USTAR", "MO_LENGTH", "v_var", "WD", umean="WS", sigmav_is_variance=True,
+            blh=dict(heat_flux="H", ta="TA_EP", pa="PA_EP", gamma=0.02), lat=46.6, lon=9.8,
+            utc_offset=1, start="2021-07-05", end="2021-07-12", records="daytime",
+            domain=[-100, 100, -100, 100], nx=200, n_jobs=2, source_area=0.7),
+            "dv.flux.boundary_layer_height(", "gamma=0.02", "dv.variables.potrad(",
+            "dv.flux.ffp_climatology(", "np.sqrt(df['v_var'])", "umean=df['WS']",
+            "n_jobs=2", "df.loc['2021-07-05':'2021-07-12']",
+            "FootprintPlot(clim, source_area=0.7)")
+        self.assertNotIn("rs=", code)
+        code = self.check(ffp_climatology_to_code(
+            20., "u*", "L", "V_SIGMA", "wind_dir", z0=0.5, h="BLH", records="stable"),
+            "h=df['BLH']", "z0=0.5", "keep = df['L'] > 0")
+        for left_out in ("site", "potrad", "np.", "n_jobs", "domain", ".loc["):
+            self.assertNotIn(left_out, code)
+
     def test_partitioning_all_four_ports(self):
         from diive.flux.partitioning.codegen import partitioning_to_code
         expected = {

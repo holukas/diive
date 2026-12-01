@@ -201,11 +201,11 @@ class TestFootprintClimatology(unittest.TestCase):
 
 class TestFootprintCodegen(unittest.TestCase):
 
-    def run_code(self, code: str) -> dict:
+    def run_code(self, code: str, **namespace) -> dict:
         import matplotlib
         matplotlib.use('Agg')
         import matplotlib.pyplot as plt
-        ns = {}
+        ns = dict(namespace)
         exec(compile(code, '<ffp_footprint_to_code>', 'exec'), ns)
         plt.close('all')
         return ns
@@ -226,6 +226,83 @@ class TestFootprintCodegen(unittest.TestCase):
                 self.assertEqual(fp.x_ci_max, ref.x_ci_max)
                 np.testing.assert_array_equal(fp.f_2d, ref.f_2d)
                 self.assertEqual(fp.rs, ref.rs)
+
+    def test_climatology_code_gives_the_same_climatology(self):
+        """The snippet of the GUI's climatology mode reproduces the library steps."""
+        from diive.configs.exampledata import load_exampledata_EDDYPRO_FLUXNET_CSV_30MIN
+        from diive.flux.lowres.boundarylayer import boundary_layer_height
+        from diive.flux.lowres.codegen import ffp_climatology_to_code
+        from diive.variables.radiation import potrad
+        df, _ = load_exampledata_EDDYPRO_FLUXNET_CSV_30MIN()
+        df = df[['USTAR', 'MO_LENGTH', 'V_SIGMA', 'WD', 'WS', 'H', 'TA_EP', 'PA_EP']].copy()
+        df['v_var'] = df['V_SIGMA'] ** 2
+        df['BLH'] = 1200.
+        site = dict(lat=46.583, lon=9.79, utc_offset=1)
+        grid = dict(domain=[-100., 100., -100., 100.], nx=100)
+        cols = dict(ustar='USTAR', ol='MO_LENGTH', wind_dir='WD')
+
+        # h estimated, daytime records of a date range, mean wind speed
+        sel = df.loc['2021-07-05':'2021-07-12']
+        h = boundary_layer_height(sel['USTAR'], sel['MO_LENGTH'], sel['H'], sel['TA_EP'],
+                                  pa=sel['PA_EP'], gamma=0.02, verbose=0, **site)['BLH']
+        keep = potrad(sel.index, **site) > 0
+        day = sel[keep]
+        ref_blh = ffp_climatology(zm=1.03, h=h[keep], ol=day['MO_LENGTH'],
+                                  sigmav=day['V_SIGMA'], ustar=day['USTAR'],
+                                  wind_dir=day['WD'], umean=day['WS'], **grid, verbose=0)
+        # Constant h, stable records, z0, the variance of v, own contours
+        stable = df[df['MO_LENGTH'] > 0]
+        ref_const = ffp_climatology(zm=1.03, h=[1200.] * len(stable), ol=stable['MO_LENGTH'],
+                                    sigmav=np.sqrt(stable['v_var']), ustar=stable['USTAR'],
+                                    wind_dir=stable['WD'], z0=0.03, rs=[0.5, 0.7], **grid,
+                                    n_jobs=1, verbose=0)
+        # h from a column, all records
+        ref_col = ffp_climatology(zm=1.03, h=df['BLH'], ol=df['MO_LENGTH'],
+                                  sigmav=df['V_SIGMA'], ustar=df['USTAR'], wind_dir=df['WD'],
+                                  umean=df['WS'], **grid, verbose=0)
+        cases = [
+            (dict(sigmav='V_SIGMA', umean='WS', start='2021-07-05', end='2021-07-12',
+                  records='daytime', blh=dict(heat_flux='H', ta='TA_EP', pa='PA_EP',
+                                              gamma=0.02), **site), ref_blh, len(day)),
+            (dict(sigmav='v_var', sigmav_is_variance=True, z0=0.03, h=1200.,
+                  records='stable', rs=[0.5, 0.7], n_jobs=1), ref_const, len(stable)),
+            (dict(sigmav='V_SIGMA', umean='WS', h='BLH'), ref_col, len(df)),
+        ]
+        for opts, ref, n_in in cases:
+            with self.subTest(records=opts.get('records', 'all')):
+                code = ffp_climatology_to_code(1.03, **cols, **opts, **grid)
+                ns = self.run_code(code.replace("# df: DataFrame", "df = data  #"),
+                                   data=df)
+                np.testing.assert_array_equal(ns['clim'].fclim_2d, ref.fclim_2d)
+                self.assertEqual(ns['clim'].n, ref.n)
+                self.assertEqual(len(ns['df']), n_in)
+
+    def test_climatology_code_checks_its_inputs(self):
+        from diive.flux.lowres.codegen import ffp_climatology_to_code
+        cols = ('USTAR', 'MO_LENGTH', 'V_SIGMA', 'WD')
+        with self.assertRaises(ValueError):  # neither z0 nor umean
+            ffp_climatology_to_code(1., *cols, h=1000.)
+        with self.assertRaises(ValueError):  # no h
+            ffp_climatology_to_code(1., *cols, z0=0.1)
+        with self.assertRaises(ValueError):  # day/night records need the site
+            ffp_climatology_to_code(1., *cols, z0=0.1, h=1000., records='daytime')
+        with self.assertRaises(ValueError):
+            ffp_climatology_to_code(1., *cols, z0=0.1, h=1000., records='windy')
+
+    def test_input_columns_by_name(self):
+        from diive.flux.lowres.footprint import ffp_input_columns
+        fluxnet = ffp_input_columns(['WD_SIGMA', 'WD', 'WS_MAX', 'WS', 'USTAR', 'MO_LENGTH',
+                                     'V_SIGMA', 'H', 'TA_EP', 'PA_EP'])
+        self.assertEqual(fluxnet, dict(ustar='USTAR', ol='MO_LENGTH', sigmav='V_SIGMA',
+                                       wind_dir='WD', umean='WS', h='', heat_flux='H',
+                                       ta='TA_EP', pa='PA_EP', sigmav_is_variance=False))
+        # EddyPro full output: temperature in K and pressure in Pa are not picked
+        full = ffp_input_columns(['u*', 'L', 'v_var', 'wind_dir', 'wind_speed', 'H',
+                                  'air_temperature', 'air_pressure'])
+        self.assertEqual((full['ustar'], full['ol'], full['sigmav'], full['umean']),
+                         ('u*', 'L', 'v_var', 'wind_speed'))
+        self.assertTrue(full['sigmav_is_variance'])
+        self.assertEqual((full['ta'], full['pa']), ('', ''))
 
     def test_default_contours_are_left_out(self):
         from diive.flux.lowres.codegen import ffp_footprint_to_code
