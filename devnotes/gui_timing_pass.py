@@ -16,6 +16,10 @@ Run from the repo root (needs the 'gui' extra; takes a few minutes):
 
     MPLBACKEND=Agg .venv/Scripts/python.exe devnotes/gui_timing_pass.py
 
+Menu tab labels as arguments open only those tabs, e.g. ``"Flux footprint"``.
+With the footprint tab open, the pass also times its redraws (display
+toggle, Highlight, grid size 3000).
+
 Measure with nothing else running. The ``if __name__ == "__main__"`` guard is
 required: the Seasonal trend tab computes in a spawned worker process, which
 re-imports the main module. Results are recorded in devnotes/GUI_PERFORMANCE.md.
@@ -140,15 +144,34 @@ def main():
         if c in cols:
             measure(f"Overview select {c}", lambda c=c: ov._on_select(c), win)
 
+    only = set(sys.argv[1:])
     skip_menus = {"Database"}
     skip_labels = {"3D surface", "3D surface (X/Y/Z)"}
     for menu, entries in MENU_TABS.items():
         if menu in skip_menus:
             continue
         for label in entries:
-            if label in skip_labels:
+            if label in skip_labels or (only and label not in only):
                 continue
             measure(f"open [{menu}] {label}", lambda label=label: win._open_menu_tab(label), win)
+
+    fp = next((t for t in win._tabs if type(t).__name__ == "FootprintTab"), None)
+    if fp is not None:
+        win._tabwidget.setCurrentIndex(win._tabs.index(fp))
+        settle(win)
+
+        def nx(value):
+            fp.nx.setValue(value)
+            fp._debounce.flush()
+
+        for size in (1000, 3000):
+            measure(f"Footprint grid {size}", lambda size=size: nx(size), win)
+            measure(f"Footprint toggle range rings (grid {size})",
+                    lambda: fp.show_rings.toggle(), win)
+            measure(f"Footprint Highlight 50/80 % (grid {size})",
+                    lambda: fp.source_area.setValue(130 - fp.source_area.value()), win)
+        nx(1000)
+        settle(win)
 
     print("open tabs:", len(win._tabs), flush=True)
     tw = win._tabwidget

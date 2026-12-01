@@ -98,6 +98,40 @@ replaces. `HeatmapDateTime` `TimestampSanitizer` about 27 ms. `WaterfallPlot` 30
 
 ## Done
 
+### [x] D9. Flux footprint tab (L455, 2026-12-01, uncommitted)
+Measured with `gui_timing_pass.py "Select variables" "Flux footprint"`. Tab labels as arguments
+now open only those tabs, and with the footprint tab open the pass also times its redraws.
+Select variables opens first because the first menu tab carries P17, and `diive.flux` was
+imported first, as the app's background pre-import does (D8). Old and new code back to back:
+
+| Action | Freeze before | Freeze after |
+|---|---|---|
+| Open Flux footprint | 1.21 s | 0.34 s |
+| Display toggle (range rings), grid 1000 / 3000 | 0.44 / 0.61 s | 0.25 / 0.40 s |
+| Highlight 80 -> 50 %, grid 1000 / 3000 | 0.45 / 0.52 s | 0.26 / 0.33 s |
+| Grid 1000 -> 3000 (the model runs on the worker, ready 2.3-2.6 s) | 0.49 s | 0.29 s |
+
+- `FootprintPlot` leaves out the mesh cells whose four corners are all transparent
+  (`_drop_transparent`: below `vmin` with the default colour map, or missing). Matplotlib splits
+  each gouraud cell into four triangles, and about 80 % of the cells of a single-footprint map
+  are invisible. Mesh draw 184 -> 44 ms at grid 1000, in the library as well. Pixel-identical in
+  all 14 compared images: both example cases at dpi 100 and 300, grid 3000, the unrotated frame,
+  a colour map with an opaque colour below `vmin`, two maps on given axes, and the GUI canvas.
+- The open rendered the figure three times. The hero band stayed empty until the first result
+  and then grew, so the canvas shrank after the draw and rendered again on the resize and on the
+  settle. The band now holds placeholder slots from the start and is rebuilt only when its
+  numbers change, so the open renders once. Old panels are removed with `delaxes` before
+  `reset_layout`, as in the Overview.
+- Settling the Qt layout before the draw, as the Overview does, made it worse here: the rebuilt
+  metric slots show through a queued call, so the settle saw the band without them and every
+  render resized the canvas twice.
+- Without the pre-import (the plain pass) the open freezes about 1.2 s before and after: the
+  tab's `codegen` import loads `diive.flux` on the GUI thread. In the app that import already
+  ran in the background.
+- Left per render: about 80 ms constrained layout (tick and text extents, as P18), 45-60 ms mesh,
+  15 ms text, and at grid 3000 about 33 ms to crop the 3001×4501 field to the map. The first open
+  also parses mathtext once per session (the colour bar label).
+
 ### [x] D8. Round P3-P16 (2026-10-25)
 Seven agents on disjoint files, A/B measured back to back while other work ran.
 - **P16 canvas relayout** (`mpl_canvas.py`, `app.py`): a resize back to the size of the last
@@ -215,6 +249,12 @@ Would change the artist type for library users and hover. The fast path was reac
 
 ### [-] Fixed legend location, or 'best' from a subsample
 Loses the exact placement and the re-placement on zoom. D7 keeps matplotlib's exact search.
+
+### [-] Thinning the footprint mesh to the display resolution
+The L455 review measured 0.42 -> 0.18 s for the mesh at 200 cells per axis. After D9 the mesh
+takes about 45 ms, so thinning would save at most about 30 ms per render and change pixels. The
+right resolution also depends on the output dpi, which `plot()` does not know (`savefig` at
+300 dpi needs about three times the cells of the screen).
 
 ### [-] Killing the worker process to cancel a stale Seasonal trend job
 A restart costs about 2 s and a warm robust fit about 3.7 s, so at most about 2 s could be saved,

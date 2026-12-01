@@ -1,5 +1,6 @@
 """Tests for FootprintPlot, the map of a flux footprint or footprint climatology."""
 import unittest
+from unittest import mock
 
 import matplotlib
 
@@ -216,6 +217,40 @@ class TestFootprintPlot(unittest.TestCase):
                 sub = info.get_window_extent(renderer)
                 self.assertGreater(title.y0, sub.y1)
                 self.assertGreater(sub.y0, ax.get_window_extent(renderer).y1)
+
+    def test_mesh_leaves_out_only_transparent_cells(self):
+        # Cells drawn fully transparent are left out of the mesh (L455). The image must
+        # stay the same pixel for pixel, also with a colour map that has an opaque
+        # colour below vmin (then no cell may be left out).
+        def render(result, cmap, drop):
+            fig = Figure(figsize=(5, 5), dpi=80)
+            ax = fig.add_subplot()
+            p = FootprintPlot(result)
+            if drop:
+                p.plot(ax=ax, cmap=cmap)
+            else:
+                with mock.patch.object(FootprintPlot, '_drop_transparent',
+                                       staticmethod(lambda xg, yg, fg, cmap, norm: (xg, yg, fg))):
+                    p.plot(ax=ax, cmap=cmap)
+            FigureCanvasAgg(fig).draw()
+            mesh = [c for c in ax.collections if isinstance(c, QuadMesh)][0]
+            return np.asarray(fig.canvas.buffer_rgba()).copy(), mesh
+
+        for result in (self.single, self.clim):
+            for cmap in (None, 'viridis'):
+                with self.subTest(clim=result is self.clim, cmap=cmap):
+                    img, mesh = render(result, cmap, drop=True)
+                    img_all, mesh_all = render(result, cmap, drop=False)
+                    np.testing.assert_array_equal(img, img_all)
+                    n, n_all = mesh.get_coordinates().size, mesh_all.get_coordinates().size
+                    if cmap is not None:
+                        self.assertEqual(n, n_all)
+                    elif result is self.single:  # the climatology covers most of its map
+                        self.assertLess(n, n_all / 2)
+                    else:
+                        self.assertLessEqual(n, n_all)
+                    # The peak value stays in the mesh
+                    self.assertEqual(np.nanmax(mesh.get_array()), np.nanmax(mesh_all.get_array()))
 
     def test_invalid_input(self):
         with self.assertRaises(TypeError):

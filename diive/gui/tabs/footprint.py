@@ -51,6 +51,11 @@ from diive.gui.widgets.worker import LatestRunner
 
 _C_MUTED = "#6B7780"
 
+#: Hero band before the first result and after a failed run: the same slots as a
+#: result, so the band keeps its height.
+_HERO_PLACEHOLDER = [(name, "—", "") for name in
+                     ("PEAK", "80 % CONTOUR", "80 % ALONG WIND", "zm / L")]
+
 #: Roughness combo label -> which input it enables.
 _ROUGHNESS = {"Roughness length z0": "z0", "Mean wind speed": "umean"}
 
@@ -102,6 +107,8 @@ class FootprintTab(DiiveTab):
         self.status.setWordWrap(True)
         rl.addWidget(self.status)
         self.hero = HeroBand("FFP", "#EDE7F6", "#4527A0")
+        self._hero_metrics = None
+        self._set_hero(_HERO_PLACEHOLDER)
         rl.addWidget(self.hero)
         self.canvas = MplCanvas()
         rl.addWidget(self.canvas, stretch=1)
@@ -377,9 +384,20 @@ class FootprintTab(DiiveTab):
             return str(exc), params, source_area
         return FootprintPlot(fp, source_area=source_area / 100.), params, source_area
 
+    def _set_hero(self, metrics) -> None:
+        """Show ``metrics`` in the hero band, rebuilt only when they changed.
+
+        The band always holds metric slots (placeholders without a result), so its
+        height stays the same. A band that grew with the first result shrank the
+        canvas after the draw and rendered the figure twice more (L455).
+        """
+        if metrics != self._hero_metrics:
+            self.hero.set_metrics(metrics)
+            self._hero_metrics = metrics
+
     def _on_failed(self, message: str) -> None:
         self._plot = None
-        self.hero.clear()
+        self._set_hero(_HERO_PLACEHOLDER)
         self.status.setText(f"No footprint: {message}")
         self.canvas.show_message("No footprint for these values.\n" + message)
 
@@ -422,7 +440,7 @@ class FootprintTab(DiiveTab):
                             "footprint reaches this source area"))
         metrics.append(("zm / L", f"{p['zm'] / p['ol']:.3g}",
                         "Stability parameter: negative unstable, positive stable"))
-        self.hero.set_metrics(metrics)
+        self._set_hero(metrics)
         missing = [r for r, fr in zip(plot.result.rs or [], plot.result.fr or []) if fr is None]
         note = ""
         if missing:
@@ -431,6 +449,10 @@ class FootprintTab(DiiveTab):
         self.status.setText(plot.info_text().replace("   ·   ", ", ") + "." + note)
 
         fig = self.canvas.fig
+        # Figure.clear() in reset_layout clears every old panel before removing it.
+        # Removed axes need no clearing.
+        for ax in list(fig.axes):
+            fig.delaxes(ax)
         self.canvas.reset_layout()
         with_profile = self.show_profile.isChecked()
         if with_profile:

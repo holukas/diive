@@ -203,6 +203,34 @@ class FootprintPlot:
         return self.x[sl], self.y[sl], self.f[sl]
 
     @staticmethod
+    def _drop_transparent(xg, yg, fg, cmap, norm):
+        """Leave out the mesh cells that would be drawn fully transparent.
+
+        A gouraud cell is invisible when all four corners get alpha 0 (below
+        ``vmin`` with the default colour map) or are missing. Most of the map is such
+        cells, and each costs four triangles. The mesh is cropped to the rows and
+        columns of the visible cells, and a corner whose cells are all invisible is
+        set to NaN, which drops those cells (matplotlib leaves out every cell with a
+        missing corner). Every visible cell keeps its four corners, so the image
+        stays the same pixel for pixel.
+        """
+        hidden = ~np.isfinite(fg)
+        hidden |= cmap(norm(np.ma.masked_invalid(fg)))[..., 3] == 0
+        cell = ~(hidden[:-1, :-1] & hidden[:-1, 1:] & hidden[1:, :-1] & hidden[1:, 1:])
+        if not cell.any():
+            return xg, yg, fg
+        # Corners of at least one visible cell
+        need = np.zeros(fg.shape, dtype=bool)
+        need[:-1, :-1] |= cell
+        need[:-1, 1:] |= cell
+        need[1:, :-1] |= cell
+        need[1:, 1:] |= cell
+        rows = np.where(need.any(axis=1))[0]
+        cols = np.where(need.any(axis=0))[0]
+        sl = (slice(rows[0], rows[-1] + 1), slice(cols[0], cols[-1] + 1))
+        return xg[sl], yg[sl], np.where(need[sl], fg[sl], np.nan)
+
+    @staticmethod
     def _nice_step(span: float, n: int = 4) -> float:
         """Round step (1, 2, 2.5 or 5 times a power of ten) for about n intervals."""
         raw = span / n
@@ -313,10 +341,11 @@ class FootprintPlot:
             vmax = float(np.nanmax(self.f))
         if vmin is None:
             vmin = levels_sorted[0] / 3. if levels_sorted else vmax * 1e-3
+        norm = mcolors.LogNorm(vmin=vmin, vmax=vmax)
         xg, yg, fg = self._field_in_extent(extent)
         fg = np.where(fg > 0, fg, np.nan)
-        mesh = ax.pcolormesh(xg, yg, fg, cmap=cmap,
-                             norm=mcolors.LogNorm(vmin=vmin, vmax=vmax),
+        xg, yg, fg = self._drop_transparent(xg, yg, fg, cmap, norm)
+        mesh = ax.pcolormesh(xg, yg, fg, cmap=cmap, norm=norm,
                              shading='gouraud', rasterized=True, zorder=1)
 
         style.apply(ax, default_title='Footprint climatology' if self.is_climatology
