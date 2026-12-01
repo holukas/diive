@@ -501,11 +501,12 @@ def test_surfacexyz_gone_role_takes_its_default(window, monkeypatch):
 
     _delete_column(window, monkeypatch, "Tair_f")
 
-    # The gone Y role takes the default of the first load (second numeric
-    # column), X and Z stay.
+    # The gone Y role takes the first numeric column that X and Z do not
+    # hold (L426), X and Z stay.
     numeric = [str(c) for c in
                window._data.select_dtypes(include="number").columns]
-    assert tab.picker.picks() == {"x": "VPD_f", "y": numeric[1],
+    free = next(c for c in numeric if c not in ("VPD_f", "GPP_DT_CUT_84"))
+    assert tab.picker.picks() == {"x": "VPD_f", "y": free,
                                   "z": "GPP_DT_CUT_84"}
     assert tab.nbins.value() == 12
     assert tab._grid_height is not None
