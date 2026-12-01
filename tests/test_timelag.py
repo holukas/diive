@@ -152,6 +152,61 @@ class TestTimeLagAnalysis(unittest.TestCase):
                               histogram_end_seconds=10).analyze_gas('CO2')
         self.assertEqual(list(res['histogram_results']['BIN_START_INCL']), [0.40, 0.45, 0.50, 0.55])
 
+    def test_any_lag_column_via_column_argument(self):
+        """Lags from other software need not be named '*_TLAG_ACTUAL'.
+
+        column= takes any label, also a non-string one. A gas name selects only
+        '{gas}_TLAG_ACTUAL': without it, EddyPro's 'CO2' concentration column
+        must not be analysed as lags.
+        """
+        from diive.flux.lowres.timelag_analysis import TimeLagAnalysis
+
+        df = self._tlag_df([0.30, 0.35, 0.40, 0.45, 0.50, 0.55])
+        df['my_lag'] = df['CO2_TLAG_ACTUAL'] + 1.0
+        df[5] = df['CO2_TLAG_ACTUAL'] + 2.0
+        df['CO2'] = 400.0
+
+        res = TimeLagAnalysis(df=df).analyze_gas(column='my_lag')
+        self.assertIn(res['peak'], [1.30, 1.35, 1.40, 1.45, 1.50, 1.55])
+        self.assertEqual(res['gas'], 'my_lag')
+        res = TimeLagAnalysis(df=df).analyze_gas(column=5)
+        self.assertIn(res['peak'], [2.30, 2.35, 2.40, 2.45, 2.50, 2.55])
+
+        res = TimeLagAnalysis(df=df).analyze_gas('CO2')
+        self.assertIn(res['peak'], [0.30, 0.35, 0.40, 0.45, 0.50, 0.55])
+
+        no_lag = df.drop(columns='CO2_TLAG_ACTUAL')
+        with self.assertRaises(ValueError) as ctx:
+            TimeLagAnalysis(df=no_lag).analyze_gas('CO2')
+        self.assertIn('Column CO2_TLAG_ACTUAL not found', str(ctx.exception))
+        self.assertEqual(TimeLagAnalysis(df=no_lag).analyze_all_gases(gases=['CO2']), {})
+
+        with self.assertRaises(ValueError):
+            TimeLagAnalysis(df=df).analyze_gas('CO2', column='my_lag')
+        with self.assertRaises(ValueError):
+            TimeLagAnalysis(df=df).analyze_gas()
+
+    def test_overview_time_series_follows_histogram_range(self):
+        """The lag-over-time panel must show lags outside 0-10 s.
+
+        It was fixed to 0-10 s, which hid negative lags and lags in ms.
+        """
+        from matplotlib.figure import Figure
+        from diive.flux.lowres.timelag_analysis import TimeLagAnalysis
+
+        df = self._tlag_df([0.30, 0.35, 0.40, 0.45, 0.50, 0.55])
+        df['neg'] = -df['CO2_TLAG_ACTUAL']
+
+        fig = TimeLagAnalysis(df=df, histogram_start_seconds=-2, histogram_end_seconds=3) \
+            .plot_gas(column='neg', fig=Figure(), show=False)
+        self.assertEqual(fig.axes[1].get_ylim(), (-2, 3))
+
+        # Range outside the lags: all bins are kept, so the panel spans them
+        fig = TimeLagAnalysis(df=df).plot_gas(column='neg', fig=Figure(), show=False)
+        lo, hi = fig.axes[1].get_ylim()
+        self.assertAlmostEqual(lo, -0.55)
+        self.assertAlmostEqual(hi, -0.25)
+
 
 if __name__ == '__main__':
     unittest.main()

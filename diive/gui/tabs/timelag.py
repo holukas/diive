@@ -4,21 +4,23 @@ GUI.TABS.TIMELAG: TIME-LAG ANALYSIS (EC concentration ↔ wind pairing)
 
 "What is the optimal time lag for each gas?" Eddy-covariance gas analysers sit
 downstream of the sonic anemometer, so a gas signal arrives a fraction of a
-second after the wind. This tab analyses the distribution of measured lags
-(`*_TLAG_ACTUAL` columns), detects the peak lag and its range via gradient-based
-edge detection, and formats an EddyPro-ready search window.
+second after the wind. This tab analyses the distribution of measured lags (any
+column holding a time lag in seconds, one value per averaging period), detects
+the peak lag and its range via gradient-based edge detection, and formats an
+EddyPro-ready search window. Lag columns of the EddyPro FLUXNET output
+(`*_TLAG_ACTUAL`) are listed first and preselected.
 
 All computation + plotting is the library's `dv.flux.TimeLagAnalysis`; this tab
-only collects parameters, picks the gas, and embeds the 4-panel figure in its
-canvas (strict GUI<->library separation). Needs Level-0 data with TLAG columns
-(e.g. `load_exampledata_parquet_tlag_vars_level0`) — the **Load example TLAG
-data** button loads that bundled dataset locally so the feature is usable even
-when the active dataset has no lag columns.
+only collects parameters, picks the lag column, and embeds the 4-panel figure in
+its canvas (strict GUI<->library separation). The **Load example TLAG data**
+button loads the bundled lag dataset (`load_exampledata_parquet_tlag_vars_level0`)
+locally so the feature is usable even when the active dataset has no lag column.
 
 Part of the diive library: https://github.com/holukas/diive
 """
 from __future__ import annotations
 
+import pandas as pd
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
@@ -41,8 +43,14 @@ from diive.gui.tabs.base import DiiveTab
 from diive.gui.widgets.mpl_canvas import MplCanvas
 from diive.gui.widgets.tab_chrome import build_titlebar
 
-#: Suffix marking the measured-lag columns the analysis consumes.
+#: Suffix of the found-lag columns in the EddyPro FLUXNET output (CO2_TLAG_ACTUAL).
 _TLAG_SUFFIX = "_TLAG_ACTUAL"
+
+_LAG_TOOLTIP = (
+    "Column holding the time lag in seconds, one value per averaging period "
+    "(the lag found by covariance maximisation). Any column name works. "
+    "Lag columns of the EddyPro FLUXNET output (*_TLAG_ACTUAL, e.g. "
+    "CO2_TLAG_ACTUAL) are listed first and preselected.")
 
 _EXPLANATION = (
     "<b>Time-lag analysis.</b> A gas analyser is downstream of the sonic "
@@ -62,7 +70,7 @@ class TimeLagAnalysisTab(DiiveTab):
 
     def build(self) -> QWidget:
         self._df = None          # active dataset (app-pushed or example)
-        self._gases: list[str] = []
+        self._shown = None       # (column, series) of the result on screen
 
         root = QWidget()
         root_lay = QVBoxLayout(root)
@@ -79,7 +87,7 @@ class TimeLagAnalysisTab(DiiveTab):
         inner = QWidget()
         col = QVBoxLayout(inner)
         col.addWidget(self._build_explanation())
-        col.addWidget(self._gas_group())
+        col.addWidget(self._lag_group())
         col.addWidget(self._params_group())
         self.run_btn = QPushButton("Analyze && plot")
         self.run_btn.clicked.connect(self._analyze)
@@ -121,12 +129,16 @@ class TimeLagAnalysisTab(DiiveTab):
             f" border-radius: 6px; padding: 8px 10px; color: #37474F; }}")
         return lbl
 
-    def _gas_group(self) -> QGroupBox:
-        box = QGroupBox("Gas")
+    def _lag_group(self) -> QGroupBox:
+        box = QGroupBox("Data")
         form = QFormLayout(box)
-        self.gas = QComboBox()
-        self.gas.setToolTip("Gas channel to analyse (from *_TLAG_ACTUAL columns).")
-        form.addRow("Channel", self.gas)
+        self.lag_col = QComboBox()
+        self.lag_col.setPlaceholderText("Select the time lag column")
+        self.lag_col.setToolTip(_LAG_TOOLTIP)
+        self.lag_col.currentIndexChanged.connect(self._update_availability)
+        label = QLabel("Time lag (s)")
+        label.setToolTip(_LAG_TOOLTIP)
+        form.addRow(label, self.lag_col)
         return box
 
     def _params_group(self) -> QGroupBox:
@@ -196,33 +208,73 @@ class TimeLagAnalysisTab(DiiveTab):
 
     # --- data flow -----------------------------------------------------
     @staticmethod
-    def _detect_gases(df) -> list[str]:
-        return [str(c)[:-len(_TLAG_SUFFIX)] for c in df.columns
-                if str(c).endswith(_TLAG_SUFFIX)]
+    def _lag_candidates(df) -> list[str]:
+        """Numeric columns, EddyPro FLUXNET lag columns (*_TLAG_ACTUAL) first."""
+        numeric = [c for c in df.columns
+                   if pd.api.types.is_numeric_dtype(df[c])
+                   and not pd.api.types.is_bool_dtype(df[c])]
+        eddypro = [c for c in numeric if str(c).endswith(_TLAG_SUFFIX)]
+        return eddypro + [c for c in numeric if c not in eddypro]
 
     def on_data_loaded(self, df, created: set | None = None) -> None:
         self._df = df
-        self._refresh_gases()
+        self._refresh_columns()
+        # Keep a shown result only while it still matches the selected data.
+        col = self._selected_column()
+        if self._shown is not None and (
+                col is None or col != self._shown[0]
+                or not self._df[col].equals(self._shown[1])):
+            self._clear_result()
         self._update_availability()
 
-    def _refresh_gases(self) -> None:
-        gases = self._detect_gases(self._df) if self._df is not None else []
-        self._gases = gases
-        current = self.gas.currentText()
-        self.gas.blockSignals(True)
-        self.gas.clear()
-        self.gas.addItems(gases)
-        if current in gases:
-            self.gas.setCurrentText(current)
-        self.gas.blockSignals(False)
+    def _refresh_columns(self) -> None:
+        cols = self._lag_candidates(self._df) if self._df is not None else []
+        names = [str(c) for c in cols]
+        current = self.lag_col.currentText()
+        self.lag_col.blockSignals(True)
+        self.lag_col.clear()
+        self.lag_col.addItems(names)
+        if current and current in names:
+            self.lag_col.setCurrentText(current)
+        elif names and names[0].endswith(_TLAG_SUFFIX):
+            self.lag_col.setCurrentIndex(0)
+        else:
+            # No EddyPro lag column: the user has to pick the lag column.
+            self.lag_col.setCurrentIndex(-1)
+        self.lag_col.blockSignals(False)
+
+    def _selected_column(self):
+        """The dataset's own label of the selected column, or None."""
+        i = self.lag_col.currentIndex()
+        if i < 0 or self._df is None:
+            return None
+        return self._lag_candidates(self._df)[i]
+
+    def _clear_result(self) -> None:
+        """Remove a figure and readout that no longer match the selection."""
+        self._shown = None
+        self.canvas.fig.clear()
+        self.canvas.draw()
 
     def _update_availability(self) -> None:
-        has = bool(self._gases)
-        self.run_btn.setEnabled(has)
-        if not has:
+        col = self._selected_column()
+        if self._shown is not None and col != self._shown[0]:
+            self._clear_result()
+        self.run_btn.setEnabled(col is not None)
+        if self._shown is not None:
+            return  # the readout of the shown result stays
+        if self.lag_col.count() == 0:
             self.results.setPlainText(
-                "No *_TLAG_ACTUAL columns in the active dataset.\n"
+                "No numeric columns in the active dataset.\n"
                 "Click 'Load example TLAG data' to explore the feature.")
+        elif col is None:
+            self.results.setPlainText(
+                "No EddyPro time lag column (*_TLAG_ACTUAL) found.\n"
+                "Select the column holding the time lag in seconds, or click "
+                "'Load example TLAG data' to explore the feature.")
+        else:
+            self.results.setPlainText(
+                f"Time lag column: {col}\nClick 'Analyze & plot' to run.")
 
     def _load_example(self) -> None:
         try:
@@ -233,36 +285,39 @@ class TimeLagAnalysisTab(DiiveTab):
         except Exception as err:
             self.results.setPlainText(f"Could not load example data:\n{err}")
             return
-        self._refresh_gases()
+        self._refresh_columns()
+        self._clear_result()
         self._update_availability()
-        if self._gases:
+        if self.lag_col.currentIndex() >= 0:
             self._analyze()
 
     # --- analysis (library work) ---------------------------------------
     def _analyze(self) -> None:
-        gas = self.gas.currentText()
-        if not gas or self._df is None:
+        col = self._selected_column()
+        if col is None:
             return
-        # Fresh instance each run so parameter edits aren't masked by its cache.
-        analysis = dv.flux.TimeLagAnalysis(
-            df=self._df,
-            ignore_fringe_bins=[self.fringe_low.value(), self.fringe_high.value()],
-            lag_window_min=self.lag_window_min.value(),
-            lag_window_max=self.lag_window_max.value(),
-            histogram_start_seconds=self.hist_start.value(),
-            histogram_end_seconds=self.hist_end.value(),
-            gradient_threshold=self.gradient_threshold.value(),
-            zoom_margin=[self.zoom_before.value(), self.zoom_after.value()],
-        )
         try:
-            res = analysis.analyze_gas(gas)
+            # Fresh instance each run so parameter edits aren't masked by its cache.
+            analysis = dv.flux.TimeLagAnalysis(
+                df=self._df,
+                ignore_fringe_bins=[self.fringe_low.value(), self.fringe_high.value()],
+                lag_window_min=self.lag_window_min.value(),
+                lag_window_max=self.lag_window_max.value(),
+                histogram_start_seconds=self.hist_start.value(),
+                histogram_end_seconds=self.hist_end.value(),
+                gradient_threshold=self.gradient_threshold.value(),
+                zoom_margin=[self.zoom_before.value(), self.zoom_after.value()],
+            )
+            res = analysis.analyze_gas(column=col)
             self.canvas.fig.set_layout_engine("none")
-            analysis.plot_gas(gas, fig=self.canvas.fig, show=False)
+            analysis.plot_gas(column=col, fig=self.canvas.fig, show=False)
         except Exception as err:
-            self.results.setPlainText(f"Analysis failed for {gas}:\n{err}")
+            self._clear_result()
+            self.results.setPlainText(f"Analysis failed for {col}:\n{err}")
             return
+        self._shown = (col, res['series'])
         self.results.setPlainText(
-            f"{gas}  ·  {res['first_date']} – {res['last_date']}\n"
+            f"{col}  ·  {res['first_date']} – {res['last_date']}\n"
             f"Peak lag:       {res['peak']:.3f} s\n"
             f"Detected range: {res['peak_min']:.3f} – {res['peak_max']:.3f} s\n"
             f"EddyPro input:  {res['eddypro_min']:.3f} – {res['eddypro_max']:.3f} s")
@@ -270,7 +325,9 @@ class TimeLagAnalysisTab(DiiveTab):
 
     # --- project save/restore ------------------------------------------
     def _controls(self) -> dict:
-        return {"gas": self.gas, "fringe_low": self.fringe_low,
+        # New key, not "gas": older projects saved a gas name ("CO2"), which in
+        # EddyPro data would now select the concentration column of that name.
+        return {"lag_col": self.lag_col, "fringe_low": self.fringe_low,
                 "fringe_high": self.fringe_high,
                 "lag_window_min": self.lag_window_min,
                 "lag_window_max": self.lag_window_max,

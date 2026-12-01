@@ -1289,13 +1289,17 @@ the method choice load with *ONEFlux: moving point only*, the method they ran.
 Find the **optimal time lag for each gas** in raw eddy-covariance data. The gas
 analyser sits downstream of the sonic anemometer, so each gas signal arrives a
 fraction of a second after the wind. This tab builds a histogram of the measured
-lags for a gas (from the `*_TLAG_ACTUAL` columns), detects the **peak** lag and the
+lags for a gas, detects the **peak** lag and the
 **range** around it with gradient-based edge detection, and formats an
 **EddyPro-ready search window** to use as the covariance-maximisation window for
 that gas. An explanation is shown above the plot, and a four-panel figure is drawn
 on the right with a results readout below it.
 
-- Pick the **gas channel** from the detected `*_TLAG_ACTUAL` columns.
+- Pick the **time lag** column: the lag in seconds that covariance maximisation
+  found in each averaging period, for example from a first EddyPro run with a wide
+  search window. Any numeric column can be picked. Lag columns of the EddyPro
+  FLUXNET output (`*_TLAG_ACTUAL`, e.g. `CO2_TLAG_ACTUAL`) are listed first and
+  preselected. Without one, nothing is preselected.
 - **Parameters:** fringe bins to ignore (edge bins accumulate non-physical lags),
   the reference acceptable lag **window min/max** (s), histogram start and end bins,
   the **gradient threshold** (edge-detection sensitivity; lower is stricter and
@@ -1304,9 +1308,9 @@ on the right with a results readout below it.
   (teal), the EddyPro window expanded by one 0.05 s step (orange), and your
   reference window (purple).
 
-> Needs Level-0 data with `*_TLAG_ACTUAL` columns. If the active dataset has none,
-> click **Load example TLAG data** to load a bundled dataset locally so you can try
-> the feature.
+> Needs one time lag per averaging period, in seconds. If the active dataset has no
+> lag column, click **Load example TLAG data** to load a bundled dataset locally so
+> you can try the feature.
 
 ### Flux footprint
 

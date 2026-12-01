@@ -134,7 +134,8 @@ class TimeLagAnalysis:
     Parameters
     ----------
     df : pd.DataFrame
-        Dataframe with TLAG columns (e.g., 'CO2_TLAG_ACTUAL') and datetime index
+        Dataframe with a datetime index and one or more time lag columns in
+        seconds, e.g. 'CO2_TLAG_ACTUAL' from the EddyPro FLUXNET output
     ignore_fringe_bins : list, optional
         [i, j]: number of leading and trailing histogram bins to exclude.
         Default: None, which means [5, 10]
@@ -169,9 +170,10 @@ class TimeLagAnalysis:
         Parameters
         ----------
         df : pd.DataFrame
-            Input dataframe with TLAG columns (e.g., 'CO2_TLAG_ACTUAL', 'H2O_TLAG_ACTUAL')
-            and a datetime index. Expected to contain columns matching pattern
-            '\*_TLAG_ACTUAL' for analysis.
+            Input dataframe with a datetime index and one or more time lag columns
+            in seconds, one value per averaging period. Columns named
+            '\*_TLAG_ACTUAL' (EddyPro FLUXNET output, e.g. 'CO2_TLAG_ACTUAL') are
+            found by gas name, any other column by its own name.
         ignore_fringe_bins : list, optional
             How many bins to drop from each end of the histogram, as
             [leading, trailing] counts — not bin indices. The outermost bins tend to
@@ -213,12 +215,26 @@ class TimeLagAnalysis:
         self.zoom_margin = zoom_margin or [0.5, 1.5]
 
         # Extract and prepare time lag data
-        tlag_cols = [c for c in df.columns if "TLAG" in c]
-        self.tlag_actual_cols = [c for c in tlag_cols if c.endswith("_ACTUAL")]
+        # str(): other lag columns (passed as column=) may have non-string labels
+        tlag_cols = [c for c in df.columns if "TLAG" in str(c)]
+        self.tlag_actual_cols = [c for c in tlag_cols if str(c).endswith("_ACTUAL")]
         self.tlag_actual = df[self.tlag_actual_cols].copy()
 
         # Cache analysis results to avoid recomputation
         self._analysis_cache = {}
+
+    def _lag_column(self, gas, column):
+        """Label of the lag column: '{gas}_TLAG_ACTUAL', or *column* as given.
+
+        A gas name never falls back to a column named like the gas: EddyPro data
+        hold the concentration as 'CO2', which would be analysed as lags.
+        """
+        if (gas is None) == (column is None):
+            raise ValueError("Pass either a gas name (gas=) or a lag column (column=)")
+        col = f'{gas}_TLAG_ACTUAL' if column is None else column
+        if col not in self.df.columns:
+            raise ValueError(f"Column {col} not found in data")
+        return col
 
     def _extract_gas_from_column(self, col):
         """Extract gas name from column name (e.g., 'CO2_TLAG_ACTUAL' -> 'CO2')."""
@@ -403,13 +419,13 @@ class TimeLagAnalysis:
 
         return min_lag, max_lag
 
-    def analyze_gas(self, gas):
+    def analyze_gas(self, gas=None, column=None):
         r"""
         Analyze time lags for a specific gas species.
 
         Performs complete lag analysis workflow:
 
-        1. Extracts time lag series for specified gas (\*_TLAG_ACTUAL column)
+        1. Extracts the time lag series (the gas's \*_TLAG_ACTUAL column, or *column*)
         2. Creates histogram using unique value binning
         3. Excludes specified fringe bins (non-physical accumulations)
         4. Filters histogram to display range (histogram_start_seconds to
@@ -423,15 +439,19 @@ class TimeLagAnalysis:
 
         Parameters
         ----------
-        gas : str
-            Gas name extracted from column prefix. Expected to match a column
-            named '{gas}_TLAG_ACTUAL' (e.g., 'CO2', 'H2O'). Case-sensitive.
+        gas : str, optional
+            Gas name, analysed from the column '{gas}_TLAG_ACTUAL' of the EddyPro
+            FLUXNET output (e.g. 'CO2', 'H2O'). Case-sensitive.
+        column : optional
+            Label of any column holding time lags in seconds, one value per
+            averaging period, e.g. 'co2_time_lag' from the EddyPro full output.
+            Pass either *gas* or *column*.
 
         Returns
         -------
         dict
             Complete analysis results with keys:
-            - 'gas' : str – Gas name
+            - 'gas' : str – Gas name, or the column label if *column* was given
             - 'series' : pd.Series – Full time lag series for gas
             - 'histogram_results' : pd.DataFrame – Histogram bins, counts
             - 'peakbins' : array – Peak bin values from Histogram class
@@ -443,7 +463,8 @@ class TimeLagAnalysis:
         Raises
         ------
         ValueError
-            If column '{gas}_TLAG_ACTUAL' not found in input dataframe, or if
+            If not exactly one of *gas* and *column* is given, if the lag column
+            is not found in the input dataframe, or if
             the lag values hold fewer than two distinct values. The peak range
             needs at least two histogram bins, one per distinct value.
 
@@ -452,14 +473,12 @@ class TimeLagAnalysis:
         Results are cached in self._analysis_cache. Subsequent calls with same gas
         return cached result without recomputation.
         """
-        if gas in self._analysis_cache:
-            return self._analysis_cache[gas]
+        key = (gas, column)
+        if key in self._analysis_cache:
+            return self._analysis_cache[key]
 
-        gascol = f'{gas}_TLAG_ACTUAL'
-        if gascol not in self.tlag_actual.columns:
-            raise ValueError(f"Column {gascol} not found in data")
-
-        series = self.tlag_actual[gascol].copy()
+        gascol = self._lag_column(gas, column)
+        series = self.df[gascol].copy()
 
         # The peak range is found from the gradient across bins, which needs at
         # least two bins. method='uniques' yields one bin per distinct lag.
@@ -516,7 +535,7 @@ class TimeLagAnalysis:
         )
 
         analysis = {
-            'gas': gas,
+            'gas': gas if column is None else column,
             'series': series,
             'histogram_results': results,
             'peakbins': peakbins,
@@ -529,11 +548,12 @@ class TimeLagAnalysis:
             'last_date': self.df.index[-1].date(),
         }
 
-        self._analysis_cache[gas] = analysis
+        self._analysis_cache[key] = analysis
         return analysis
 
     @_styled
-    def plot_gas(self, gas, outdir=None, figsize=(18, 9), show=True, fig=None):
+    def plot_gas(self, gas=None, outdir=None, figsize=(18, 9), show=True, fig=None,
+                 column=None):
         """
         Create comprehensive visualization of time lag analysis for a gas species.
 
@@ -558,11 +578,12 @@ class TimeLagAnalysis:
 
         Parameters
         ----------
-        gas : str
-            Gas name (e.g., 'CO2', 'H2O'). Must match column prefix in data.
+        gas : str, optional
+            Gas name (e.g., 'CO2', 'H2O'), as in :meth:`analyze_gas`.
         outdir : str, optional
             Output directory for saving figure. If provided, saves as
-            '{outdir}/02_{gas}_TLAG_ACTUAL_{first_date}_{last_date}.png' at 150 dpi.
+            '{outdir}/02_{column}_{first_date}_{last_date}.png' at 150 dpi,
+            where column is the analysed lag column.
             If None, figure not saved. Default: None
         figsize : tuple
             Figure size as (width, height) in inches. Default: (18, 9)
@@ -575,6 +596,9 @@ class TimeLagAnalysis:
             4-panel layout is built on it instead of a new pyplot figure — this
             is how the desktop GUI embeds the plot in its own canvas. The
             `figsize` argument is then ignored. Default: None (new figure).
+        column : optional
+            Label of any lag column in seconds, as in :meth:`analyze_gas`.
+            Pass either *gas* or *column*.
 
         Returns
         -------
@@ -605,7 +629,7 @@ class TimeLagAnalysis:
             for gas in ['CO2', 'H2O']:
                 analysis.plot_gas(gas, outdir='output/', show=False)
         """
-        analysis = self.analyze_gas(gas)
+        analysis = self.analyze_gas(gas, column=column)
 
         series = analysis['series']
         results = analysis['histogram_results']
@@ -616,11 +640,18 @@ class TimeLagAnalysis:
         eddypro_max = analysis['eddypro_max']
         first_date = analysis['first_date']
         last_date = analysis['last_date']
-        gascol = f'{gas}_TLAG_ACTUAL'
+        gascol = self._lag_column(gas, column)
 
         hist_bins = results['BIN_START_INCL'].copy()
         hist_counts = results['COUNTS'].copy()
         bin_width = 0.05
+        # Overview time series spans the histogram range. analyze_gas keeps all
+        # bins when that range holds fewer than two, so then span the bins.
+        if (hist_bins.min() >= self.histogram_start_seconds
+                and hist_bins.max() <= self.histogram_end_seconds):
+            lag_lo, lag_hi = self.histogram_start_seconds, self.histogram_end_seconds
+        else:
+            lag_lo, lag_hi = hist_bins.min(), hist_bins.max() + bin_width
         bar_args = dict(width=bin_width, align='edge')
         zoom_min = peak - self.zoom_margin[0]
         zoom_max = peak + self.zoom_margin[1]
@@ -641,7 +672,7 @@ class TimeLagAnalysis:
         overview_nbins_y = self._check_tick_overlap(overview_nbins_y, max_count, 'count')
 
         # Time series y-axis (lag range)
-        overview_lag_range = 10 - 0
+        overview_lag_range = lag_hi - lag_lo
         overview_nbins_y_ts = max(5, int(overview_lag_range / 0.5))
         overview_nbins_y_ts = self._check_tick_overlap(overview_nbins_y_ts, overview_lag_range, 'numeric')
 
@@ -724,7 +755,7 @@ class TimeLagAnalysis:
 
         default_format(ax=ax2, ax_xlabel_txt="Date", ax_ylabel_txt="Lag (s)")
         ax2.set_title("Overview — Time Series")
-        ax2.set_ylim([0, 10])
+        ax2.set_ylim([lag_lo, lag_hi])
         with warnings.catch_warnings():
             warnings.filterwarnings('ignore', message="'set_params\\(\\)' not defined for locator")
             ax2.locator_params(axis='x', nbins=nbins_x_ts)

@@ -134,6 +134,9 @@ one month of half-hourly measurements at a grassland site, with the source-area 
   `run_level33_ustar_detection(thresholds=...)`.
 - **Exported columns:** `merged_df()` summarises the added columns per level instead of listing all
   of them.
+- **Time lag analysis with any lag column:** `TimeLagAnalysis.analyze_gas()` and `plot_gas()` take
+  `column=` for lag columns with other names, and the GUI tab lets you pick any time lag column in
+  seconds, with EddyPro FLUXNET `*_TLAG_ACTUAL` columns listed first and preselected.
 - **Examples:** the USTAR examples use `UstarThresholdDetection` and compare its four modes.
 - **Dependencies:** numba is a direct dependency, below 0.63 on Intel Macs.
 
@@ -146,6 +149,8 @@ one month of half-hourly measurements at a grassland site, with the source-area 
 
 ### Fixed
 
+- **Time lag plot:** the lag time series spans the histogram range instead of a fixed 0 to 10 s, so
+  negative lags show up.
 - **Flux chain with START or END timestamps:** `init_flux_data` moves a `TIMESTAMP_START` or
   `TIMESTAMP_END` index to `TIMESTAMP_MIDDLE`, so Level 3.2 no longer fails and day and night are no
   longer half a time step off.

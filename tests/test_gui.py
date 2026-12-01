@@ -2180,6 +2180,60 @@ def test_overview_select_draws_the_figure_once_when_the_hero_resizes(window, mon
     assert len(draws) == 1
 
 
+def test_timelag_tab_takes_any_lag_column(app):
+    import numpy as np
+    from diive.gui.tabs.timelag import TimeLagAnalysisTab
+    ix = pd.date_range("2023-01-01", periods=480, freq="30min", name="TIMESTAMP_MIDDLE")
+    rng = np.random.default_rng(42)
+    lags = rng.choice([0.30, 0.35, 0.40, 0.45, 0.50, 0.55], size=480)
+    tab = TimeLagAnalysisTab()
+    tab.widget()
+
+    # No EddyPro lag column: nothing is preselected, the user must pick one.
+    tab.on_data_loaded(pd.DataFrame({"CO2": 400.0, "my_lag": lags + 1.0}, index=ix))
+    assert tab.lag_col.currentIndex() == -1 and not tab.run_btn.isEnabled()
+    assert "No EddyPro time lag column" in tab.results.toPlainText()
+    tab.lag_col.setCurrentText("my_lag")
+    assert tab.run_btn.isEnabled()
+    assert tab.results.toPlainText().startswith("Time lag column: my_lag")
+    tab.run_btn.click()
+    assert tab.results.toPlainText().startswith("my_lag  ·  2023-01-01")
+    assert "Peak lag:       1." in tab.results.toPlainText()  # lags 1.30-1.55
+    assert len(tab.canvas.fig.axes) == 4
+
+    # EddyPro FLUXNET lag columns come first and are preselected. The figure of
+    # the other dataset goes, and the readout names the preselected column.
+    tab.on_data_loaded(pd.DataFrame({"CO2": 400.0, "CO2_TLAG_ACTUAL": lags}, index=ix))
+    assert tab.lag_col.currentText() == "CO2_TLAG_ACTUAL" and tab.run_btn.isEnabled()
+    assert [tab.lag_col.itemText(i) for i in range(tab.lag_col.count())] == \
+        ["CO2_TLAG_ACTUAL", "CO2"]
+    assert tab.canvas.fig.axes == []
+    assert tab.results.toPlainText().startswith("Time lag column: CO2_TLAG_ACTUAL")
+
+    # The picked column is analysed, not its '{name}_TLAG_ACTUAL' namesake. A
+    # failed run (constant values) leaves no figure of an earlier run behind.
+    tab.run_btn.click()
+    assert len(tab.canvas.fig.axes) == 4
+    tab.lag_col.setCurrentText("CO2")
+    tab.run_btn.click()
+    assert tab.results.toPlainText().startswith("Analysis failed for CO2")
+    assert tab.canvas.fig.axes == []
+
+    # Same data pushed again (e.g. a column added elsewhere): the result stays.
+    tab.lag_col.setCurrentText("CO2_TLAG_ACTUAL")
+    tab.run_btn.click()
+    df = pd.DataFrame({"CO2": 400.0, "CO2_TLAG_ACTUAL": lags, "new": 1.0}, index=ix)
+    tab.on_data_loaded(df)
+    assert len(tab.canvas.fig.axes) == 4
+
+    # Non-string column labels work.
+    tab.on_data_loaded(pd.DataFrame({5: lags}, index=ix))
+    tab.lag_col.setCurrentText("5")
+    tab.run_btn.click()
+    assert tab.results.toPlainText().startswith("5  ·  ")
+    assert len(tab.canvas.fig.axes) == 4
+
+
 def test_combine_cmap_redraws_only_for_known_names(app):
     import numpy as np
     from diive.gui.tabs.combine_variables import CombineVariablesTab
