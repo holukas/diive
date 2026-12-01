@@ -151,6 +151,11 @@ one month of half-hourly measurements at a grassland site, with the source-area 
 - **`detector_class` and `detector_kwargs`:** in `run_level33_ustar_detection`, use
   `detection_mode` and `detection_kwargs`.
 
+### Removed
+
+- **Workbench notebooks:** the old test and site notebooks in `notebooks/Workbench` are no longer in
+  the repository.
+
 ### Fixed
 
 - **Time lag plot:** the lag time series spans the histogram range instead of a fixed 0 to 10 s, so

@@ -66,11 +66,6 @@ access and JupyterLab. See the working group setup in [docs/installation.rst](..
 - [FormatMeteoForFluxnetUpload.ipynb](FormatMeteoForFluxnetUpload.ipynb) — Format meteorological
   data for FLUXNET database submission
 
-### Workbench (Testing & Experimental)
-
-Additional notebooks for testing and site-specific analysis are available in the `Workbench/` subdirectory. These are
-development and scratch notebooks, not part of the standard workflow.
-
 ---
 
 ## Quick Links
