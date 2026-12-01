@@ -142,6 +142,8 @@ one month of half-hourly measurements at a grassland site, with the source-area 
   `column=` for lag columns with other names, and the GUI tab lets you pick any time lag column in
   seconds, with EddyPro FLUXNET `*_TLAG_ACTUAL` columns listed first and preselected.
 - **Examples:** the USTAR examples use `UstarThresholdDetection` and compare its four modes.
+- **Notebook:** `FluxPostProcessingChain.ipynb` runs a full year with storage screening, the
+  negative-night test, USTAR detection, both partitioning methods and the uncertainty.
 - **Dependencies:** numba is a direct dependency, below 0.63 on Intel Macs.
 
 ### Deprecated

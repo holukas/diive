@@ -39,10 +39,10 @@ access and JupyterLab. See the working group setup in [docs/installation.rst](..
 ### Flux Workflows
 
 - [FluxPostProcessingChain.ipynb](FluxPostProcessingChain.ipynb) — Post-processing of Level-1 fluxes:
-  quality flag extension (L2), storage correction (L3.1), outlier removal (L3.2), USTAR threshold (L3.3), gap-filling
-  (L4.1) with random forest, XGBoost and MDS (with its three modes), NEE partitioning into GPP and RECO (L4.2), then
-  model reporting, result plots and export. Runs on the bundled example data. Rewritten for the composable per-level
-  API in v0.91.0
+  quality flag extension (L2), storage term with screening (L3.1), outlier removal including negative nighttime
+  values (L3.2), USTAR threshold detection and filtering (L3.3), gap-filling (L4.1) with random forest, XGBoost and MDS
+  (with its three modes), nighttime and daytime NEE partitioning into GPP and RECO (L4.2), then model reporting,
+  result plots, uncertainty and export. Runs on one year of the bundled example data. Updated for v0.93.0
 
 ### Database (InfluxDB)
 
