@@ -4,6 +4,9 @@ STORAGE TERM CORRECTION
 
 Add gas storage term to flux measurements (single-point profile approximation).
 
+See examples/flux/postprocessingchain/postprocessingchain_composable.py for a working example
+with storage term screening.
+
 Part of the diive library: https://github.com/holukas/diive
 """
 

@@ -13,9 +13,10 @@ Contents
 sensor offsets against a replicate, wind direction offsets, the nighttime zero offset of a
 radiation sensor, and setting values to a threshold or to missing.
 
-**Outlier detection** (``outlier_detection/``, 9 examples) — flag records that cannot be right:
+**Outlier detection** (``outlier_detection/``, 10 examples) — flag records that cannot be right:
 absolute limits, Hampel, local standard deviation, z-score variants, local outlier factor,
-trimming and manual removal, plus chaining several methods with ``StepwiseOutlierDetection``.
+trimming, manual removal and nighttime fluxes clearly below zero, plus chaining several methods
+with ``StepwiseOutlierDetection``.
 
 **Quality control** (``qaqc/``, 3 examples) — aggregate the individual test flags into one overall
 quality flag with ``FlagQCF``, read the EddyPro quality flags, and detect timestamp shifts by

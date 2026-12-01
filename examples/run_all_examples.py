@@ -98,6 +98,7 @@ EXAMPLE_FILES = [
     'preprocessing/outlier_detection/outlier_localsd.py',
     'preprocessing/outlier_detection/outlier_lof.py',
     'preprocessing/outlier_detection/outlier_manualremoval.py',
+    'preprocessing/outlier_detection/outlier_negative_nights.py',
     'preprocessing/outlier_detection/outlier_stepwise.py',
     'preprocessing/outlier_detection/outlier_trim.py',
     'preprocessing/outlier_detection/outlier_zscore.py',

@@ -28,6 +28,8 @@ Quality flags (overall_flag):
   - flag=2: nighttime record below ``-z * uncertainty`` (removed)
   - NaN: record missing in the input, so no test could be performed
 
+See examples/preprocessing/outlier_detection/outlier_negative_nights.py for a working example.
+
 Part of the diive library: https://github.com/holukas/diive
 """
 import numpy as np

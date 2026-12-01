@@ -1,7 +1,7 @@
 Outlier Detection Methods Examples
 ==================================
 
-Examples demonstrating 9 outlier detection methods for quality control, anomaly identification, and data cleaning.
+Examples demonstrating 10 outlier detection methods for quality control, anomaly identification, and data cleaning.
 
 Methods by Complexity
 ---------------------
@@ -18,6 +18,8 @@ Methods by Complexity
 - **outlier_zscore.py** — Z-score thresholding (global, rolling, day/night, increments)
 - **outlier_localsd.py** — Local standard deviation with adaptive windows
 - **outlier_incremental.py** — Detect spikes via abrupt changes between records
+- **outlier_negative_nights.py** — Remove nighttime fluxes and whole nights clearly below zero,
+  judged against their random uncertainty (NegativeNighttime, NegativeNights)
 
 **Advanced (machine learning, multi-method):**
 
@@ -139,6 +141,7 @@ Running Examples
    uv run python examples/preprocessing/outlier_detection/outlier_zscore.py
    uv run python examples/preprocessing/outlier_detection/outlier_localsd.py
    uv run python examples/preprocessing/outlier_detection/outlier_incremental.py
+   uv run python examples/preprocessing/outlier_detection/outlier_negative_nights.py
 
    # Advanced (machine learning, multi-method)
    uv run python examples/preprocessing/outlier_detection/outlier_lof.py

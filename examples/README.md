@@ -2,7 +2,7 @@
 
 Executable examples demonstrating how to use diive for time series processing, gap-filling, quality control, and visualization.
 
-**116 examples across 10 organized folders by functional domain.**
+**117 examples across 10 organized folders by functional domain.**
 
 ## Structure
 
@@ -106,7 +106,7 @@ examples/
 │   ├── io_read_multiple_files_with_multidatafilereader.py
 │   ├── io_read_single_file_with_readfiletype.py
 │   └── io_extract.py
-└── preprocessing/         # Data quality & corrections (19 examples)
+└── preprocessing/         # Data quality & corrections (20 examples)
     ├── corrections/       # Offset & bias corrections (7 examples)
     │   ├── correction_relativehumidity_offset.py
     │   ├── correction_radiation_offset.py
@@ -115,7 +115,7 @@ examples/
     │   ├── correction_set_exact_values_to_missing.py
     │   ├── correction_setto_value.py
     │   └── correction_setto_threshold.py
-    ├── outlier_detection/ # 9 detection methods (9 examples)
+    ├── outlier_detection/ # 10 detection methods (10 examples)
     │   ├── outlier_hampel.py
     │   ├── outlier_zscore.py
     │   ├── outlier_localsd.py
@@ -142,7 +142,7 @@ uv run python examples/gapfilling/gapfill_randomforest.py
 uv run python examples/run_all_examples.py
 ```
 
-This runs all 116 examples in parallel with up to 12 workers and reports run times and errors.
+This runs all 117 examples in parallel with up to 12 workers and reports run times and errors.
 
 ## Finding Examples
 
@@ -164,7 +164,7 @@ Browse by topic:
 - **[gapfilling/README.rst](gapfilling/README.rst)** — Linear, Random Forest, XGBoost, MDS methods
 - **[io/README.rst](io/README.rst)** — Parquet file I/O, EddyPro CSV reading, binary value extraction
 - **[preprocessing/corrections/README.rst](preprocessing/corrections/README.rst)** — Offset corrections, value clipping
-- **[preprocessing/outlier_detection/README.rst](preprocessing/outlier_detection/README.rst)** — 9 outlier detection methods
+- **[preprocessing/outlier_detection/README.rst](preprocessing/outlier_detection/README.rst)** — 10 outlier detection methods
 - **[preprocessing/qaqc/README.rst](preprocessing/qaqc/README.rst)** — Quality flags, EddyPro integration
 
 ## Example Coverage
@@ -180,8 +180,8 @@ Browse by topic:
 | **Flux** | 19 | Time lag analysis, flux variable naming, post-processing chain (4), NEE partitioning into GPP/RECO (5), HQ filtering, USTAR detection (3), self-heating (2), uncertainty, flux footprint |
 | **Gapfilling** | 13 | Linear interpolation (2), Random Forest (4 variants), XGBoost (3 variants), MDS (2), SW_IN physics+XGBoost, comparison |
 | **IO** | 5 | Parquet file I/O, EddyPro CSV reading, binary value extraction |
-| **Preprocessing** | 19 | Corrections (7), outlier detection (9), QA/QC (3) |
-| **TOTAL** | **116** | |
+| **Preprocessing** | 20 | Corrections (7), outlier detection (10), QA/QC (3) |
+| **TOTAL** | **117** | |
 
 ## Running Options
 

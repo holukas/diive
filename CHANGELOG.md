@@ -94,8 +94,9 @@ one month of half-hourly measurements at a grassland site, with the source-area 
   optionally with the REF.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with a
   month below `min_month_coverage` (default 50 %).
-- **Examples:** new examples calculate the flux footprint, fill wet nights, and show how much data
-  constant u* thresholds remove.
+- **Examples:** new examples calculate the flux footprint, fill wet nights, show how much data
+  constant u* thresholds remove, and remove negative nighttime NEE. The composable chain example
+  screens the storage term.
 
 ### Changed
 

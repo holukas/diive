@@ -137,10 +137,39 @@ data.levels.level2_qcf.showplot_qcf_heatmaps()
 # ``gapfill_storage_term=True`` fills missing storage with a rolling median so
 # storage gaps don't propagate. For H / LE without a storage profile, pass
 # ``set_storage_to_zero=True`` to keep the chain's L3.1 ordering happy.
+#
+# ``screen_storage_term=True`` removes spikes from the storage term before it is
+# added. A spike in the storage term would make a good flux record an outlier,
+# and Level 3.2 would then remove that flux record. Each spike is replaced,
+# together with one record on either side, by the mean of that block, so the
+# storage sum stays the same. ``storage_screening`` changes the settings, e.g.
+# ``{'n_sigma': 7}``.
+#
+# If the data hold the CO2 concentration that the storage term is calculated
+# from, pass it as ``concentration_col``. The storage values after each gap in
+# the concentration are then discarded until the analyser has recovered, and
+# filled. The example data have no such column.
 
-data = run_level31(data, gapfill_storage_term=True, set_storage_to_zero=False)
+data = run_level31(data, gapfill_storage_term=True, set_storage_to_zero=False,
+                   screen_storage_term=True)
 print(f"After L3.1: {data.filteredseries.dropna().count()} valid records "
       f"(col: {data.filteredseries.name})")
+
+# %%
+# Check the storage term screening
+# ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+#
+# ``plot_screening`` compares the storage term with and without screening. The
+# mean daily cycle should keep its shape: if the screened line flattens the
+# morning dip, the screening removed real signal. Real spikes occur at all
+# hours and with both signs. The cumulative sums show the effect of the
+# screening on the sum of the flux. ``gain`` converts the 30-min CO2 storage
+# term from umol m-2 s-1 to gC m-2. ``screening_summary`` returns the same
+# numbers as a dict.
+
+storage = data.levels.level31
+storage.plot_screening(gain=12.011e-6 * 1800, units='gC m-2')
+print(storage.screening_summary(gain=12.011e-6 * 1800))
 
 # %%
 # Step 4: Level-3.2 — outlier removal
