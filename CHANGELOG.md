@@ -353,6 +353,10 @@ one month of half-hourly measurements at a grassland site, with the source-area 
 - **Reading several files:** a file with a single record no longer stops the read. It takes the
   time resolution of its filetype.
 - **GUI, 3D surface tabs:** adding a column in another tab no longer resets the selected variables.
+- **GUI, flux chain tab:** "Add to dataset" no longer clears the chain results and resets the
+  picked columns. Adding columns in another tab keeps them as well. A changed input column or
+  another dataset still clears the results. "Add L3.1" no longer asks to replace the storage term
+  column of the dataset.
 - **Daytime partitioning (REddyProc):** no longer stops with a division by zero when the E0
   smoothing starts on a flat likelihood, which happened on short records. It continues as
   REddyProc does.

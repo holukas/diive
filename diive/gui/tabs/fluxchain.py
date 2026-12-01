@@ -165,6 +165,12 @@ _SITE_CHANGED = (
     "Input to use the new site coordinates and UTC offset. Until then, its results "
     "cannot be added to the dataset.")
 
+#: Status when a data push changed the run's input (another dataset, another
+#: date range, or a changed or removed column).
+_DATA_CHANGED = (
+    "The dataset changed, so the chain results were cleared. Run the chain again "
+    "from Input.")
+
 #: L2 tests offered as checkboxes -> (label, default-on). Each maps to a
 #: run_level2 keyword; the settings dict is built in `_level2_settings`.
 _L2_TESTS = [
@@ -1786,39 +1792,58 @@ class FluxChainTab(DiiveTab):
         self._update_run_label()
 
     # --- data ---
+    def _only_columns_added(self, df) -> bool:
+        """True when ``df`` has the index of the previous push and all of its
+        columns with the same values, as after this tab's own "Add to dataset".
+
+        Results are kept only across such pushes, so the columns the run was
+        initialized from are then still in the dataset, unchanged (L438)."""
+        old = self._df
+        if old is None or not df.index.equals(old.index):
+            return False
+        if len(old.columns.difference(df.columns)):
+            return False
+        return df[old.columns].equals(old)
+
+    @staticmethod
+    def _reseed_combo(combo, items: list[str], auto: str = "") -> None:
+        """Refill a column combo. Keep the pick while its column is still in
+        ``items``, else select ``auto``."""
+        prev = combo.currentText()
+        combo.clear()
+        combo.addItems(items)
+        combo.setCurrentText(prev if prev and prev in items else auto)
+
     def on_data_loaded(self, df, created: set | None = None) -> None:
+        keep_run = self._data is not None and self._only_columns_added(df)
         self._df = df
-        # New dataset: the chain output and the run progress no longer apply.
-        self._data = None
-        self._l41_data = None
-        self._reached = -1
+        if not keep_run:
+            # Another dataset or a changed input: the chain output and the run
+            # progress no longer apply.
+            if self._data is not None:
+                self.summary.setPlainText(_DATA_CHANGED)
+            self._data = None
+            self._l41_data = None
+            self._reached = -1
         cols = [str(c) for c in df.columns]
-        self.fluxcol.clear()
-        self.fluxcol.addItems(cols)
+        # The L2 test columns are re-seeded below from the flux column. Picks
+        # the user made there are restored afterwards.
+        flux_before = self.fluxcol.currentText()
+        l2_picks = {k: [c.currentText() for c in combos]
+                    for k, combos in self.l2_cols.items()}
         # Default to a common flux column if present.
-        for cand in ("FC", "LE", "H", "NEE", "FC_orig"):
-            if cand in cols:
-                self.fluxcol.setCurrentText(cand)
-                break
+        self._reseed_combo(self.fluxcol, cols, next(
+            (c for c in ("FC", "LE", "H", "NEE", "FC_orig") if c in cols), ""))
         # USTAR column (init_flux_data requires it) — default to 'USTAR' if present.
-        self.ustarcol.clear()
-        self.ustarcol.addItems(cols)
-        for cand in ("USTAR", "ustar", "u*"):
-            if cand in cols:
-                self.ustarcol.setCurrentText(cand)
-                break
-        self.signal_strength_col.clear()
-        self.signal_strength_col.addItems([""] + cols)
-        for c in cols:
-            if "SIGNAL_STRENGTH" in c.upper():
-                self.signal_strength_col.setCurrentText(c)
-                break
+        self._reseed_combo(self.ustarcol, cols, next(
+            (c for c in ("USTAR", "ustar", "u*") if c in cols), ""))
+        self._reseed_combo(self.signal_strength_col, [""] + cols, next(
+            (c for c in cols if "SIGNAL_STRENGTH" in c.upper()), ""))
         # Storage-term column ("" = auto-detect from FLUXNET/EddyPro naming).
-        self.strgcol.clear()
-        self.strgcol.addItems([""] + cols)
+        self._reseed_combo(self.strgcol, [""] + cols)
         # L4.1: feature picker + MDS driver combos. Auto-pick obvious drivers.
         # L3.3 detection shares the TA / SW_IN auto-pick rules.
-        self.l41_features.set_columns(cols, keep_selection=False)
+        self.l41_features.set_columns(cols, keep_selection=True)
         for combo, needle, avoid in (
             (self.mds_swin, "SW_IN", "POT"),
             (self.mds_ta, "TA", None),
@@ -1831,21 +1856,24 @@ class FluxChainTab(DiiveTab):
             (self._l42_cols["sw_in_f"], "SW_IN", "POT"),
             (self._l42_cols["vpd_f"], "VPD", None),
         ):
-            combo.clear()
-            combo.addItems(cols)
-            for c in cols:
-                up = c.upper()
-                if up.startswith("FLAG"):
-                    continue  # FLAG_VPD_..._ISFILLED etc. are not driver columns
-                # The needle must start a name part (TA_1_1_1, Tair_f), so TA does
-                # not match inside USTAR or FC_STAGE1 (L394).
-                if f"_{needle}" in f"_{up}" and (avoid is None or avoid not in up):
-                    combo.setCurrentText(c)
-                    break
+            # FLAG_VPD_..._ISFILLED etc. are not driver columns. The needle must
+            # start a name part (TA_1_1_1, Tair_f), so TA does not match inside
+            # USTAR or FC_STAGE1 (L394).
+            auto = next((c for c in cols
+                         if not c.upper().startswith("FLAG")
+                         and f"_{needle}" in f"_{c.upper()}"
+                         and (avoid is None or avoid not in c.upper())), "")
+            self._reseed_combo(combo, cols, auto)
         self._refresh_mds_qc_items()  # kept only if the column is still there
-        # New dataset: the previous run's reach no longer applies.
-        self.rail.set_reached_through(-1)
+        if not keep_run:
+            self.rail.set_reached_through(-1)
         self._populate_l2_cols()  # seed the per-test column pickers + availability
+        if self.fluxcol.currentText() == flux_before:
+            # Same flux column: keep the user's test columns that still exist.
+            for k, picks in l2_picks.items():
+                for combo, pick in zip(self.l2_cols.get(k, []), picks, strict=False):
+                    if pick and combo.findText(pick) >= 0:
+                        combo.setCurrentText(pick)
         self._refresh_levels_info()  # storage / USTAR / MDS availability markers
         self._refresh_rail()
         self._update_level_buttons()
@@ -2638,11 +2666,17 @@ class FluxChainTab(DiiveTab):
                          "L4.2_ref_dt_of", "L4.2_ref_nt_dv", "L4.2_ref_dt_dv")}
 
     def _level_output_columns(self, idx: int, data) -> list[str]:
-        """The fpc_df columns a level appended (flags / QCF / gap-filled)."""
+        """The fpc_df columns a level appended (flags / QCF / gap-filled).
+
+        Input columns are left out: L3.1 copies the storage term (e.g.
+        ``SC_SINGLE``) into fpc_df, and adding it back would ask to replace,
+        and could overwrite, the dataset's own column."""
         added = getattr(data, "added_columns", {}) or {}
+        inputs = set(data.full_df.columns)
         cols: list[str] = []
         for idstr in self._LEVEL_IDSTRS.get(idx, ()):
-            cols += [c for c in added.get(idstr, []) if c in data.fpc_df.columns]
+            cols += [c for c in added.get(idstr, [])
+                     if c in data.fpc_df.columns and c not in inputs]
         return cols
 
     def _level_filtered_series(self, idx: int, data) -> dict[str, pd.Series]:

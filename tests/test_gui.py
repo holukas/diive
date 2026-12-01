@@ -4737,10 +4737,80 @@ def test_flux_chain_tab_add_level_results(app, configured_site):
     assert any(str(c).endswith("_L3.1_QCF") for c in out.columns)
     assert any(str(c).startswith("FLAG_L3.1") for c in out.columns)
     assert fluxcol not in out.columns                     # never clobbers the source
+    assert not set(out.columns) & set(df.columns)         # no input column sent back
     prov = out.attrs[ATTRS_KEY]
     assert set(prov) == set(out.columns)
     assert all(prov[c]["origin"] == DERIVED for c in out.columns)
     assert all(prov[c]["parent"] == fluxcol for c in out.columns)
+
+
+def test_flux_chain_tab_add_keeps_run_and_picks(window, monkeypatch, configured_site):
+    # L438: the tab's own "Add to dataset" goes through MainWindow._add_features,
+    # which pushes the grown dataset back to the tab. That push only added
+    # columns, so the run and the user's column picks stay. A push that changes
+    # an input column, or another dataset, still drops the run.
+    from PySide6.QtWidgets import QMessageBox
+    from diive.configs.exampledata import load_exampledata_parquet_lae_level1_30MIN
+    # L3.1 also returns the input storage term SC_SINGLE. The Add leaves it
+    # out, so it asks nothing ("Replace variables" would be answered No here).
+    asked = _answer_question(monkeypatch, QMessageBox.StandardButton.No)
+    df = load_exampledata_parquet_lae_level1_30MIN().loc["2024-07":"2024-07"]
+    assert "SC_SINGLE" in df.columns
+    window._set_data(df, source="lae.parquet", persist_metadata=False)
+    window._open_menu_tab("Flux post-processing chain")
+    tab = window._menu_tab_list[-1]
+    assert tab._df is window._data  # pushed on open
+
+    # A manual pick that differs from the auto-pick.
+    auto = tab.mds_vpd.currentText()
+    pick = next(str(c) for c in df.columns if str(c) != auto)
+    tab.mds_vpd.setCurrentText(pick)
+    assert tab.mds_vpd.currentText() == pick
+
+    def run(idx):
+        plan = tab._level_plan(idx)
+        assert plan is not None
+        tab._level_worker(plan, tab._data, tab._df)
+        QApplication.processEvents()
+
+    for idx in (0, 1, 2):
+        run(idx)
+    assert tab._reached == 2
+    data = tab._data
+
+    tab._add_level(2)  # featuresCreated -> MainWindow._add_features -> push
+    QApplication.processEvents()
+    assert asked == []  # no input column was sent back
+    assert window._full_data["SC_SINGLE"].equals(df["SC_SINGLE"])
+    added = [c for c in window._full_data.columns if str(c).endswith("_L3.1_QCF")]
+    assert added, "the L3.1 columns did not reach the dataset"
+    assert all(c in tab._df.columns for c in added)  # the tab got the push
+    assert tab._data is data and tab._reached == 2  # the run is kept
+    assert tab._level_add_btns[2].isEnabled()
+    assert tab._level_run_btns[3].isEnabled()  # L3.2 can run on the kept L3.1
+    assert tab.rail._cards[2]._reached
+    assert tab.mds_vpd.currentText() == pick
+
+    # A push that changes an input column of the run drops the run, but keeps
+    # the picks whose column is still there.
+    flux = tab.fluxcol.currentText()
+    window._add_features(pd.DataFrame({flux: df[flux] * 2}), confirm_overwrite=False)
+    QApplication.processEvents()
+    assert tab._data is None and tab._reached == -1
+    assert not tab._level_add_btns[2].isEnabled()
+    assert not tab._level_run_btns[1].isEnabled()
+    assert "dataset changed" in tab.summary.toPlainText()
+    assert tab.mds_vpd.currentText() == pick
+
+    # Another dataset (here another month) resets the run as well.
+    run(0)
+    assert tab._reached == 0
+    window._set_data(load_exampledata_parquet_lae_level1_30MIN().loc["2024-08":"2024-08"],
+                     source="lae_aug.parquet", persist_metadata=False)
+    QApplication.processEvents()
+    assert tab._df is window._data
+    assert tab._data is None and tab._reached == -1
+    assert not tab._level_run_btns[1].isEnabled()
 
 
 def test_flux_chain_tab_level41(app, configured_site):
