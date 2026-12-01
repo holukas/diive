@@ -252,6 +252,28 @@ class TestFootprintPlot(unittest.TestCase):
                     # The peak value stays in the mesh
                     self.assertEqual(np.nanmax(mesh.get_array()), np.nanmax(mesh_all.get_array()))
 
+    def test_colorbar_follows_map_in_constrained_layout(self):
+        # A constrained-layout colour bar sits next to the grid cell. In a cell taller
+        # than the square map it stood apart from the map and hung below it (L455).
+        fig = Figure(figsize=(9, 8), layout='constrained')
+        gs = fig.add_gridspec(2, 2, width_ratios=(1.3, 1))
+        ax = fig.add_subplot(gs[:, 0])
+        right = fig.add_subplot(gs[0, 1])
+        fig.add_subplot(gs[1, 1])
+        p = FootprintPlot(self.single)
+        p.plot(ax=ax)
+        FigureCanvasAgg(fig).draw()
+        renderer = fig.canvas.get_renderer()
+        self.assertIn(p.colorbar.ax, ax.child_axes)
+        # Lower part of the map's height (the extend triangle lies below the bar's box)
+        cb, m = p.colorbar.ax.bbox, ax.bbox
+        self.assertTrue(m.y0 <= cb.y0 < m.y0 + 0.1 * m.height)
+        self.assertLess(cb.y1, m.y1)
+        self.assertGreater(cb.x0, m.x1)
+        # Layout makes room for the colour bar and its label
+        self.assertLess(p.colorbar.ax.get_tightbbox(renderer).x1,
+                        right.get_tightbbox(renderer).x0)
+
     def test_invalid_input(self):
         with self.assertRaises(TypeError):
             FootprintPlot(object())

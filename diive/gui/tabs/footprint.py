@@ -38,7 +38,7 @@ import math
 import os
 
 import pandas as pd
-from PySide6.QtCore import QDate, QObject, Qt, Signal
+from PySide6.QtCore import QDate, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -196,6 +196,13 @@ class FootprintTab(DiiveTab):
         rl.addWidget(self.hero)
         self.canvas = MplCanvas()
         rl.addWidget(self.canvas, stretch=1)
+        # Map beside or above the profile panels, by canvas shape (see _map_on_top_fits)
+        self._map_on_top = False
+        self._arrange_timer = QTimer(root)
+        self._arrange_timer.setSingleShot(True)
+        self._arrange_timer.setInterval(150)
+        self._arrange_timer.timeout.connect(self._rearrange)
+        self.canvas.mpl_connect("resize_event", self._on_canvas_resize)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
@@ -1085,20 +1092,55 @@ class FootprintTab(DiiveTab):
             fig.delaxes(ax)
         self.canvas.reset_layout()
         with_profile = self.show_profile.isChecked()
-        if with_profile:
-            gs = fig.add_gridspec(2, 2, width_ratios=(1.3, 1))
+        self._map_on_top = with_profile and self._map_on_top_fits()
+        if self._map_on_top:
+            gs = fig.add_gridspec(2, 2, height_ratios=(2, 1))
+            ax = fig.add_subplot(gs[0, :])
+            ax_prof = fig.add_subplot(gs[1, 0])
+            ax_cum = fig.add_subplot(gs[1, 1], sharex=ax_prof)
+        elif with_profile:
+            # The map is square, so its width sets its size; the profile panels do
+            # with less
+            gs = fig.add_gridspec(2, 2, width_ratios=(2, 1))
             ax = fig.add_subplot(gs[:, 0])
             ax_prof = fig.add_subplot(gs[0, 1])
             ax_cum = fig.add_subplot(gs[1, 1], sharex=ax_prof)
         else:
             ax = fig.add_subplot()
+        # No subtitle: the status line above shows the same numbers, and the subtitle,
+        # wider than the map in a narrow window, made constrained layout shrink the map
         plot.plot(ax=ax, show_rings=self.show_rings.isChecked(),
-                  show_contour_labels=self.show_labels.isChecked())
+                  show_contour_labels=self.show_labels.isChecked(), show_info=False)
         if with_profile:
             plot.plot_profile(ax_profile=ax_prof, ax_cumulative=ax_cum)
+            # Constrained layout counts only the middle of an x label, so the long label
+            # of the narrow profile column ran past the canvas edge. Right-aligned it
+            # extends into the free space on the left.
+            ax_cum.set_xlabel(ax_cum.get_xlabel(), loc="right")
+            if self._map_on_top:  # side by side, the profile needs its own distances
+                ax_prof.tick_params(labelbottom=True)
         self.canvas.draw()
         self.canvas.reset_history()
 
+    def _map_on_top_fits(self) -> bool:
+        """True when the canvas is too narrow for the profile panels beside the map.
+
+        Beside the map the square map gets two thirds of the width. On a canvas
+        about as tall as wide or taller, the map is larger above the profile panels.
+        """
+        w, h = self.canvas.fig.bbox.size
+        return w < 1.15 * h
+
+    def _on_canvas_resize(self, _event) -> None:
+        if (self._plot is not None and self.show_profile.isChecked() and not self._is_clim()
+                and self._map_on_top_fits() != self._map_on_top):
+            self._arrange_timer.start()  # once the size settles
+
+    def _rearrange(self) -> None:
+        """Render again when a resize changed which arrangement fits."""
+        if (self._plot is not None and self.show_profile.isChecked() and not self._is_clim()
+                and self._map_on_top_fits() != self._map_on_top):
+            self._render()
 
     # --- codegen -------------------------------------------------------
     def _python_code(self) -> str | None:

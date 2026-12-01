@@ -27,6 +27,7 @@ import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
+from matplotlib.layout_engine import ConstrainedLayoutEngine
 
 import diive.core.plotting.styles.LightTheme as theme
 from diive.core.plotting.styles._material_design_colors import (
@@ -398,7 +399,12 @@ class FootprintPlot:
             self._draw_north_arrow(ax, ann_fs)
 
         if show_colorbar:
-            if own_figure:
+            # Constrained layout places a colour bar next to the grid cell, not next to
+            # the map, which the equal aspect makes smaller than its cell. The bar then
+            # stood apart from the map and hung below it. An inset follows the map, and
+            # constrained layout makes room for it.
+            if own_figure or isinstance(ax.figure.get_layout_engine(),
+                                        ConstrainedLayoutEngine):
                 cb = ax.figure.colorbar(mesh, cax=ax.inset_axes([1.035, 0., 0.03, 0.5]),
                                         extend='min')
             else:

@@ -917,7 +917,8 @@ def test_footprint_tab(app):
     tab._debounce.flush()
     _wait_for_worker(tab)
     assert tab._plot is not None and not tab._plot.is_geographic
-    assert len(tab.canvas.fig.axes) == 2  # map and colour bar
+    assert tab.canvas.fig.axes == [tab._plot.ax]  # the colour bar is an inset of the map
+    assert tab._plot.colorbar.ax in tab._plot.ax.child_axes
     assert tab._plot_params["z0"] is None and tab._plot_params["umean"] == 3.0
 
     # Copy Python reproduces the run; state round-trips into a new tab.
@@ -969,6 +970,32 @@ def test_footprint_tab(app):
     assert tab._plot.ax_profile is not None  # redrawn with the profile panel
     w.close()
     ow.close()
+
+
+def test_footprint_tab_arrangement_follows_canvas_shape(app):
+    """L455: a narrow canvas shows the map above the profile panels, a wide one beside
+    them, and a resize switches. The map has no subtitle (the status line has it)."""
+    from diive.gui.registry import MENU_TAB_CLASSES
+
+    tab = MENU_TAB_CLASSES["Flux footprint"]()
+    w = tab.widget()
+    w.resize(1000, 900)  # the narrowest main window
+    w.show()
+    _wait_for_worker(tab)
+    _pump()
+    p = tab._plot
+    assert tab._map_on_top
+    assert p.ax.bbox.y0 > p.ax_profile.bbox.y1 and p.ax.bbox.y0 > p.ax_cumulative.bbox.y1
+    assert p.ax.bbox.width > 300  # was about 50 px before
+    assert p.info_text() not in [t.get_text() for t in p.ax.texts]
+
+    w.resize(1700, 900)
+    _pump()
+    tab._arrange_timer.timeout.emit()  # as when the size has settled
+    p = tab._plot
+    assert not tab._map_on_top
+    assert p.ax.bbox.x1 < p.ax_profile.bbox.x0
+    w.close()
 
 
 def test_footprint_tab_estimates_h(app):
