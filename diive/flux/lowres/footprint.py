@@ -27,32 +27,73 @@ the records in their order, so every cell gets the same sum as in the reference.
 numerics live in ``diive.core.funcs.ffp_kernel``, which the workers import without the
 rest of ``diive.flux``.
 
-Deliberate deviations. Only the first two change results of valid input:
+Deliberate deviations. Only the first three change results of valid input:
 
 - ``ffp_climatology`` with ``nx`` and ``ny`` but without ``domain`` or ``dx`` computes the
   cell height from ``ny``. The reference computes it from ``nx``, so for ``nx != ny`` it
   integrated the contour levels with the wrong cell area and missed contour lines.
+- ``ffp_climatology`` with a ``dx`` (or ``dy``) that does not divide the domain (given or
+  the default 2 km) integrates the contour levels with the spacing of the grid it builds,
+  ``(xmax - xmin) / nx``. The reference integrates with the given ``dx``, so its contours
+  held more than ``r`` (domain +-300 m, ``dx`` 7 m: 1.7 % more).
 - An ``rs`` list counts as percent only when a value is above 1. The reference also took
   a list of fractions that contains 1.0 as percent and divided every value by 100. Now
   1.0 (100 %) is dropped like any value above 90 %.
 
 - Invalid input raises ``ValueError`` in ``ffp_footprint`` (the reference prints a
   message and continues with the invalid values). ``ffp_climatology`` skips invalid
-  records as the reference does, and also records with a missing (NaN) input or with
-  ``log(zm / z0) - psi_f <= 0``, where the reference stops with an exception. Records with
-  ``ol = 0`` or ``umean <= 0`` are invalid (the reference stops or returns a meaningless
-  footprint).
+  records as the reference does, and also records that the reference does not catch:
+
+  - A missing (NaN) input. In the reference a missing ``h`` or ``wind_dir`` gives a
+    zero footprint that still counts in ``n``, a missing ``ustar`` or ``sigmav`` fills
+    the upwind half of the domain with NaN, and a missing ``ol`` reuses the stability of
+    the record before (or stops at the first record).
+  - An infinite ``zm``, ``z0``, ``umean``, ``sigmav`` or ``ustar``, which in the
+    reference fills cells with NaN or adds a zero footprint. An infinite ``h`` or ``ol``
+    is valid.
+  - ``zm = h``, where the reference adds a zero footprint (``ffp_footprint`` raises
+    ``ValueError`` instead of ``ZeroDivisionError``).
+  - ``log(zm / z0) - psi_f <= 0``, where the reference stops with an exception.
+  - ``ol = 0`` or ``umean <= 0``, where the reference stops or returns a meaningless
+    footprint.
+
+  When no record is valid, the error names the most common reason.
+
 - ``rs`` values above 90 % are dropped with a warning in both functions (the reference
-  ``FFP`` stops instead).
+  ``FFP`` stops instead). An empty ``rs`` or a value that is missing or not above 0
+  raises ``ValueError``.
+- Grid arguments: ``nx`` and ``ny`` may be whole floats (``500.0``) and ``domain`` a
+  tuple or array, which the reference ignores without a message (it then uses its
+  default grid). A grid value that is not positive, not finite or reversed raises
+  ``ValueError``.
+- ``smooth_data=False`` (or 0) turns smoothing off. The reference smooths unless it is
+  None.
+- ``ffp_footprint`` with both ``z0`` and ``umean`` uses ``z0`` and checks it. The
+  reference also uses ``z0`` but skips its checks.
 - Cropping keeps the orientation of the uncropped output and keeps the index ranges
   inside the grid. The reference ``FFP`` returns cropped arrays transposed, and both
   reference functions stop when the cropped range reaches the edge of the grid.
+- A rotated single footprint with a contour line at the edge of the grid skips that
+  line. The reference stops with a ``TypeError``.
 - Contour lines come from contourpy with the settings of ``matplotlib.pyplot.contour``
   (same vertices), without creating a pyplot figure.
+
+Kept as in the reference:
+
+- The range of the model: ``zm`` above ``12.5 z0`` (roughness sublayer) and below ``h``.
+  Kljun et al. (2015, Eq. 27) give the stricter ``20 z0 < zm < 0.8 h`` as the range in
+  which the model was tested.
+- For ``abs(ol)`` above 5000 m the crosswind spread uses the neutral limit of the
+  reference (``ol = -1E6``), so ``sigma_y`` jumps there. For zm 20 m, h 1500 m and
+  z0 0.15 m the 80 % contour reaches 129 m to the side of the wind axis at
+  ``ol = 4999`` m and 71 m at 5001 m, and its reach along the wind does not change. The formula of the paper (after Eq. 13) is
+  continuous in ``ol``. Few records lie there, and the parity with the reference is
+  kept.
 """
 
 import numbers
 import os
+from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -152,9 +193,10 @@ def ffp_footprint(zm: float, h: float, ol: float, sigmav: float, ustar: float, *
         wind_dir: Wind direction (degrees, 0-360) to rotate the footprint into.
             None keeps the footprint along the positive x axis.
         rs: Source-area fraction(s) for contour lines, as fractions (0.8) or percent
-            (80), at most 90 %. A list counts as percent when one of its values is
-            above 1. A single value above 90 % becomes 90 %, list values above 90 % are
-            dropped. None gives no contour lines.
+            (80), above 0 and at most 90 %. A list counts as percent when one of its
+            values is above 1. A single value in (0.9, 1] or (90, 100] becomes 90 %,
+            other values above 90 % are dropped with a warning. None gives no contour
+            lines.
         rslayer: If True, also calculate the footprint when ``zm`` lies in the
             roughness sublayer (``zm <= 12.5 * z0``), where the model gives only a
             rough estimate.
@@ -167,7 +209,8 @@ def ffp_footprint(zm: float, h: float, ol: float, sigmav: float, ustar: float, *
         FFPFootprint
 
     Raises:
-        ValueError: If an input is missing or outside the range of the model.
+        ValueError: If an input is missing, not finite or outside the range of the
+            model, or ``rs`` is empty or holds a value that is not above 0.
 
     Example:
         See ``examples/flux/lowres/flux_footprint.py``.
@@ -294,29 +337,37 @@ def ffp_climatology(zm, h, ol, sigmav, ustar, wind_dir, *, z0=None, umean=None,
         domain: Domain ``[xmin, xmax, ymin, ymax]`` (m). Takes precedence over
             ``nx``/``ny``.
         dx: Cell size in x (m). ``dy`` defaults to ``dx``. Takes precedence over
-            ``nx``/``ny`` when ``domain`` is given.
+            ``nx``/``ny`` when ``domain`` is given. A ``dx`` that does not divide the
+            domain gives ``int(width / dx)`` cells of the width divided by that number.
         dy: Cell size in y (m).
-        nx: Number of cells in x. ``ny`` defaults to ``nx``.
+        nx: Number of cells in x, a whole number. ``ny`` defaults to ``nx``.
         ny: Number of cells in y.
         rs: Source-area fraction(s) for contour lines, as in ``ffp_footprint``.
         rslayer: If True, keep records with ``zm`` in the roughness sublayer.
         smooth_data: Smooth the climatology twice with a 3x3 kernel.
         crop: Crop the grid to the largest contour line in ``rs`` (80 % if ``rs`` is
             None).
-        n_jobs: Number of worker processes, -1 for all cores. Runs with fewer than
-            50 records per worker use fewer workers. The result does not depend on it.
+        n_jobs: Number of worker processes. Negative values count back from all
+            cores as in joblib: -1 all cores, -2 all but one. Runs with fewer than 50
+            records per worker, or fewer blocks of cells than workers, use fewer
+            workers. The result does not depend on it.
         verbose: Verbosity of progress lines and warnings.
 
     Without ``domain``, ``dx`` and ``nx`` the grid is 2 km x 2 km with 2 m cells.
     Without ``domain`` but with ``dx`` and ``nx`` it is centred on the tower. With
     only one of them the domain is 2 km x 2 km.
 
+    A climatology that is zero in every cell (no footprint reaches the domain, for
+    example a domain that leaves out the tower) comes with a warning.
+
     Returns:
         FFPClimatology
 
     Raises:
-        ValueError: If no record gives a valid footprint, or the inputs have
-            different lengths.
+        ValueError: If no record gives a valid footprint (the message names the most
+            common reason), the inputs have different lengths, ``n_jobs`` is 0, or a
+            grid value is not positive, not finite or reversed (``xmax <= xmin``), or
+            ``dx`` is larger than the domain.
 
     Example:
         See ``examples/flux/lowres/flux_footprint.py``.
@@ -341,6 +392,8 @@ def ffp_climatology(zm, h, ol, sigmav, ustar, wind_dir, *, z0=None, umean=None,
     else:
         raise ValueError("Either z0 or umean is needed.")
 
+    if not isinstance(n_jobs, numbers.Integral) or n_jobs == 0:
+        raise ValueError("n_jobs must be a whole number other than 0 (-1 for all cores).")
     rs = _normalize_rs(rs, verbose)
     xmin, xmax, ymin, ymax, dx, dy, nx, ny = _resolve_domain(domain, dx, dy, nx, ny)
 
@@ -359,6 +412,7 @@ def ffp_climatology(zm, h, ol, sigmav, ustar, wind_dir, *, z0=None, umean=None,
 
     valid = np.zeros(ts_len, dtype=bool)
     records = []
+    reasons = Counter()  # why records were skipped
     for i in range(ts_len):
         # Python floats, as the reference receives them from lists
         rec = dict(ustar=float(ustars[i]), sigmav=float(sigmavs[i]), h=float(hs[i]),
@@ -367,9 +421,11 @@ def ffp_climatology(zm, h, ol, sigmav, ustar, wind_dir, *, z0=None, umean=None,
                    umean=None if umeans is None else float(umeans[i]))
         try:
             _check_inputs(**rec, rslayer=rslayer, verbose=0, wind_dir_required=True)
-        except ValueError:
+        except ValueError as exc:
+            reasons[str(exc)] += 1
             continue
         if rec['z0'] is not None and not (np.log(rec['zm'] / rec['z0']) - _psi_f(rec['zm'], rec['ol'])) > 0:
+            reasons["log(zm / z0) - psi_f must be positive."] += 1
             continue
         valid[i] = True
         wind_dir_rad = rec['wind_dir'] * np.pi / 180.
@@ -383,21 +439,19 @@ def ffp_climatology(zm, h, ol, sigmav, ustar, wind_dir, *, z0=None, umean=None,
 
     n = int(valid.sum())
     if n == 0:
-        raise ValueError("No valid footprint was calculated.")
+        raise ValueError("No valid footprint was calculated. " + _skip_reason(reasons, ts_len))
     if n < ts_len:
-        warn(f"{ts_len - n} of {ts_len} records skipped (missing or invalid input).",
-             verbose=verbose)
+        warn(f"{ts_len - n} of {ts_len} records skipped (missing or invalid input). "
+             + _skip_reason(reasons, ts_len - n), verbose=verbose)
 
     # Each task is one block of cells and adds the records in their order, so every
     # cell sums its footprints as the reference does. Many small tasks keep fast and
     # slow cores busy until the end.
-    if n_jobs == -1:
-        n_workers = os.cpu_count() or 1
-    else:
-        n_workers = max(1, n_jobs)
-    n_workers = max(1, min(n_workers, n // _MIN_RECORDS_PER_WORKER))
     blocks = [(b0, theta_sorted[b0:b0 + _CHUNK], rho_sorted[b0:b0 + _CHUNK])
               for b0 in range(0, theta_sorted.size, _CHUNK)]
+    # Negative n_jobs as in joblib: -1 all cores, -2 all but one
+    n_workers = n_jobs if n_jobs > 0 else (os.cpu_count() or 1) + 1 + n_jobs
+    n_workers = max(1, min(n_workers, n // _MIN_RECORDS_PER_WORKER, len(blocks)))
     progress = Progress(f"Footprint climatology, {n} records", len(blocks), verbose=verbose)
     if n_workers == 1:
         results = (climatology_block(block, records, z0s is not None) for block in blocks)
@@ -416,6 +470,10 @@ def ffp_climatology(zm, h, ol, sigmav, ustar, wind_dir, *, z0=None, umean=None,
     fclim_2d = fclim_2d.reshape(x_2d.shape)
 
     fclim_2d = fclim_2d / n
+    if not (fclim_2d > 0).any():
+        warn("The climatology is zero in every cell: no footprint reaches the domain. "
+             "Check that the domain holds the tower and is large enough for zm.",
+             verbose=verbose)
     if smooth_data:
         from scipy.signal import convolve2d
         skernel = np.array([[0.05, 0.1, 0.05], [0.1, 0.4, 0.1], [0.05, 0.1, 0.05]])
@@ -465,8 +523,9 @@ FFP_COLUMN_NAMES = {
 def ffp_input_columns(columns) -> dict:
     """Guess the input columns of the footprint climatology from their names.
 
-    Matches the names in ``FFP_COLUMN_NAMES`` exactly, then ignoring case. Used to
-    seed column pickers, for example in the GUI.
+    Matches the names in ``FFP_COLUMN_NAMES`` exactly, then ignoring case for names
+    longer than two characters (so a BLH column ``h`` is not taken for ``H``, ``l`` for
+    ``L`` or ``ws`` for ``WS``). Used to seed column pickers, for example in the GUI.
 
     Args:
         columns: Column names of the data.
@@ -482,7 +541,8 @@ def ffp_input_columns(columns) -> dict:
     for key, names in FFP_COLUMN_NAMES.items():
         found = next((n for n in names if n in cols), '')
         if not found:
-            found = next((lower[n.lower()] for n in names if n.lower() in lower), '')
+            found = next((lower[n.lower()] for n in names
+                          if len(n) > 2 and n.lower() in lower), '')
         out[key] = found
     out['sigmav_is_variance'] = out['sigmav'].lower() == 'v_var'
     return out
@@ -518,6 +578,11 @@ def _check_inputs(ustar, sigmav, h, ol, wind_dir, zm, z0, umean, rslayer, verbos
         raise ValueError("wind_dir is missing.")
     if (z0 is None or np.isnan(z0)) and (umean is None or np.isnan(umean)):
         raise ValueError("Either z0 or umean is needed.")
+    # An infinite h or ol is a valid limit, these give NaN or zero footprints
+    for name, v in (('zm', zm), ('z0', z0), ('umean', umean), ('sigmav', sigmav),
+                    ('ustar', ustar)):
+        if v is not None and np.isinf(v):
+            raise ValueError(f"{name} must be finite.")
     if zm <= 0.:
         raise ValueError("zm (measurement height) must be larger than zero.")
     if z0 is not None and z0 <= 0.:
@@ -526,7 +591,7 @@ def _check_inputs(ustar, sigmav, h, ol, wind_dir, zm, z0, umean, rslayer, verbos
         raise ValueError("umean (mean wind speed) must be larger than zero.")
     if h <= 10.:
         raise ValueError("h (boundary-layer height) must be larger than 10 m.")
-    if zm > h:
+    if zm >= h:  # the reference accepts zm = h, which gives a zero footprint
         raise ValueError("zm (measurement height) must be smaller than h (boundary-layer height).")
     if z0 is not None and zm <= 12.5 * z0:
         if not rslayer:
@@ -555,6 +620,9 @@ def _normalize_rs(rs, verbose):
             rs = 0.9
         rs = [rs]
     rs = list(rs)
+    if not rs or not all(np.isfinite(r) and r > 0 for r in rs):
+        raise ValueError("rs must hold source areas above 0 (fractions or percent), "
+                         "or be None for no contour lines.")
     # Percent only if a value is above 1: a list of fractions may hold 1.0 (100 %),
     # which the reference took as a list in percent and divided every value by 100
     if np.max(rs) > 1:
@@ -574,24 +642,58 @@ def _per_record(values, ts_len, name):
     return values
 
 
+def _skip_reason(reasons: Counter, n_skipped: int) -> str:
+    """The most common reason why records were skipped, as a sentence."""
+    if not reasons:
+        return "No records were given."
+    reason, count = reasons.most_common(1)[0]
+    return f"Most common reason ({count} of {n_skipped} records): {reason}"
+
+
+def _cell_count(n, name):
+    """Number of cells as int (whole floats too), None stays None."""
+    if n is None:
+        return None
+    if not (isinstance(n, numbers.Integral)
+            or (isinstance(n, numbers.Real) and float(n).is_integer())) or n < 1:
+        raise ValueError(f"{name} must be a whole number of cells, at least 1.")
+    return int(n)
+
+
+def _cell_size(d, name):
+    """Cell size as given, None stays None."""
+    if d is None:
+        return None
+    if not isinstance(d, numbers.Real) or not np.isfinite(d) or d <= 0:
+        raise ValueError(f"{name} must be a cell size above 0.")
+    return d
+
+
+def _grid_spacing(lo, hi, n, d):
+    """Spacing of the n cells of the grid from lo to hi, d if d divides the range (L473)."""
+    return d if n * d == hi - lo else (hi - lo) / n
+
+
 def _resolve_domain(domain, dx, dy, nx, ny):
     """Domain bounds, cell sizes and cell counts, with the reference's precedence."""
-    if isinstance(dx, numbers.Number) and dy is None:
+    dx, dy = _cell_size(dx, 'dx'), _cell_size(dy, 'dy')
+    nx, ny = _cell_count(nx, 'nx'), _cell_count(ny, 'ny')
+    if dx is not None and dy is None:
         dy = dx
-    if isinstance(dy, numbers.Number) and dx is None:
+    if dy is not None and dx is None:
         dx = dy
-    if not all(isinstance(v, numbers.Number) for v in (dx, dy)):
-        dx = dy = None
-    if isinstance(nx, numbers.Integral) and ny is None:
+    if nx is not None and ny is None:
         ny = nx
-    if isinstance(ny, numbers.Integral) and nx is None:
+    if ny is not None and nx is None:
         nx = ny
-    if not all(isinstance(v, numbers.Integral) for v in (nx, ny)):
-        nx = ny = None
     if domain is not None:
         domain = list(domain)
         if len(domain) != 4:
             raise ValueError("domain must be [xmin, xmax, ymin, ymax].")
+        if not np.all(np.isfinite(np.asarray(domain, dtype=float))) \
+                or not (domain[0] < domain[1] and domain[2] < domain[3]):
+            raise ValueError("domain must be finite [xmin, xmax, ymin, ymax] with "
+                             "xmin < xmax and ymin < ymax.")
 
     if dx is None and nx is None and domain is None:
         domain = [-1000., 1000., -1000., 1000.]
@@ -601,6 +703,11 @@ def _resolve_domain(domain, dx, dy, nx, ny):
         if dx is not None:
             nx = int((domain[1] - domain[0]) / dx)
             ny = int((domain[3] - domain[2]) / dy)
+            if nx < 1 or ny < 1:
+                raise ValueError("dx and dy must not be larger than the domain.")
+            # The contour levels need the spacing of the grid that linspace builds
+            dx = _grid_spacing(domain[0], domain[1], nx, dx)
+            dy = _grid_spacing(domain[2], domain[3], ny, dy)
         else:
             if nx is None:
                 nx = ny = 1000
@@ -612,6 +719,10 @@ def _resolve_domain(domain, dx, dy, nx, ny):
         domain = [-1000, 1000, -1000, 1000]
         nx = int((domain[1] - domain[0]) / dx)
         ny = int((domain[3] - domain[2]) / dy)
+        if nx < 1 or ny < 1:
+            raise ValueError("dx and dy must not be larger than the domain.")
+        dx = _grid_spacing(domain[0], domain[1], nx, dx)
+        dy = _grid_spacing(domain[2], domain[3], ny, dy)
     else:
         domain = [-1000, 1000, -1000, 1000]
         dx = (domain[1] - domain[0]) / float(nx)

@@ -280,6 +280,32 @@ class TestFootprintPlot(unittest.TestCase):
         with self.assertRaises(ValueError):
             FootprintPlot(self.clim).plot_profile()
 
+    def test_field_without_positive_value(self):
+        # L475: a zero climatology (domain without the tower) raised "Invalid vmin or
+        # vmax" from LogNorm in plot()
+        series = {**SERIES, 'wind_dir': [225.] * 7}
+        zero = ffp_climatology(**series, z0=0.2, domain=[100., 600., 100., 600.], nx=100,
+                               verbose=0)
+        with self.assertRaisesRegex(ValueError, 'no positive value'):
+            FootprintPlot(zero)
+
+    def test_extent(self):
+        # L484: a reversed or empty extent failed in _nice_step, and an extent far from
+        # the tower drew thousands of rings outside the map
+        p = FootprintPlot(self.single)
+        for extent in ((100., 0., 0., 100.), (0., 0., 0., 100.), (0., np.nan, 0., 100.)):
+            with self.subTest(extent=extent):
+                with self.assertRaises(ValueError):
+                    p.plot(ax=Figure().add_subplot(), extent=extent)
+        ax = Figure().add_subplot()
+        far = (1e5, 1e5 + 100., 1e5, 1e5 + 100.)
+        p.plot(ax=ax, extent=far, show_contour_labels=False)
+        rings = [ln for ln in ax.lines if len(ln.get_xdata()) == 361]
+        self.assertLessEqual(len(rings), 10)
+        for ln in rings:  # every ring crosses the map
+            r = np.hypot(ln.get_xdata()[0], ln.get_ydata()[0])
+            self.assertTrue(np.hypot(*far[::2]) <= r <= np.hypot(*far[1::2]))
+
 
 if __name__ == '__main__':
     unittest.main()

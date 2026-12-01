@@ -199,6 +199,113 @@ class TestFootprintClimatology(unittest.TestCase):
             ffp_climatology(**SERIES, nx=200, verbose=0)
 
 
+class TestReviewFixes(unittest.TestCase):
+    """Footprint review 2026-12 (L469-L488 in devnotes/CODE_REVIEW_FINDINGS.md)."""
+    KW = dict(zm=20., h=1500., ol=-50., sigmav=0.6, ustar=0.4, z0=0.15)
+
+    def test_non_finite_inputs(self):
+        # L469: an infinite ustar, sigmav, umean, zm or z0 is invalid, not a NaN field
+        for change in (dict(ustar=np.inf), dict(sigmav=np.inf), dict(zm=np.inf),
+                       dict(z0=np.inf), dict(z0=None, umean=np.inf),
+                       dict(z0=None, umean=3., ustar=np.inf)):
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(ValueError, 'finite'):
+                    ffp_footprint(**{**self.KW, **change}, verbose=0)
+        # An infinite h or ol is a valid limit
+        for change in (dict(h=np.inf), dict(ol=np.inf), dict(ol=-np.inf)):
+            self.assertTrue(np.isfinite(ffp_footprint(**{**self.KW, **change}, verbose=0).x_ci_max))
+        for name in ('ustar', 'sigmav'):
+            with self.subTest(name=name):
+                series = {**SERIES, name: [np.inf] + SERIES[name][1:]}
+                res = ffp_climatology(**series, umean=UMEAN, nx=200, rs=None, verbose=0)
+                ref = ffp_climatology(**{k: v[1:] for k, v in SERIES.items()}, umean=UMEAN[1:],
+                                      nx=200, rs=None, verbose=0)
+                self.assertEqual(res.n, 5)
+                self.assertFalse(res.valid[0])
+                np.testing.assert_array_equal(res.fclim_2d, ref.fclim_2d)
+
+    def test_zm_equal_h_and_invalid_rs(self):
+        # L474: zm = h gave ZeroDivisionError, and in a climatology a zero footprint
+        with self.assertRaises(ValueError):
+            ffp_footprint(**{**self.KW, 'h': 20.}, verbose=0)
+        series = {**SERIES, 'h': [20.] + SERIES['h'][1:]}
+        self.assertEqual(ffp_climatology(**series, z0=0.2, nx=200, rs=None, verbose=0).n, 5)
+        for rs in ([], [np.nan, 0.5], [-0.1, 0.5], [0], 0.):
+            with self.subTest(rs=rs):
+                with self.assertRaises(ValueError):
+                    ffp_footprint(**self.KW, rs=rs, verbose=0)
+
+    def test_dx_that_does_not_divide_the_domain(self):
+        # L473: 600 m / 7 m gives 85 cells of 7.06 m. The contour levels used 7 m, so
+        # each contour held 1.7 % more than r. Now the same as with nx=85.
+        kw = dict(**SERIES, z0=0.2, domain=[-300., 300., -300., 300.], verbose=0)
+        res = ffp_climatology(**kw, dx=7.)
+        ref = ffp_climatology(**kw, nx=85)
+        np.testing.assert_array_equal(res.fclim_2d, ref.fclim_2d)
+        self.assertEqual(res.fr, ref.fr)
+
+    def test_grid_arguments(self):
+        # L482: a whole float nx was ignored (default 1001 x 1001 grid), invalid grids
+        # failed deep inside numpy or contourpy
+        res = ffp_climatology(**SERIES, z0=0.2, nx=200., rs=None, verbose=0)
+        self.assertEqual(res.fclim_2d.shape, (201, 201))
+        for grid in (dict(nx=0), dict(nx=-5), dict(nx=20.5), dict(dx=0.), dict(dx=-2.),
+                     dict(dx=np.nan), dict(domain=[-100., np.nan, -100., 100.]),
+                     dict(domain=[100., -100., -100., 100.]),
+                     dict(domain=[-100., 100., -100., 100.], dx=5000.)):
+            with self.subTest(**grid):
+                with self.assertRaises(ValueError):
+                    ffp_climatology(**SERIES, z0=0.2, rs=None, verbose=0, **grid)
+
+    def test_n_jobs(self):
+        # L483: n_jobs=-2 ran on one worker, as did 0. Negative counts back from all
+        # cores as in joblib, and no more workers than blocks of cells.
+        from unittest import mock
+        import joblib
+        used = []
+
+        def parallel(n_jobs, **_):
+            used.append(n_jobs)
+            return lambda tasks: (f(*a, **k) for f, a, k in tasks)
+
+        rng = np.random.default_rng(3)
+        n = 300
+        kw = dict(zm=20., h=np.full(n, 1000.), ol=rng.uniform(-500., -20., n),
+                  sigmav=np.full(n, 0.6), ustar=np.full(n, 0.4),
+                  wind_dir=rng.uniform(0., 360., n), z0=0.2, nx=200, rs=None, verbose=0)
+        with mock.patch('os.cpu_count', return_value=8), \
+                mock.patch.object(joblib, 'Parallel', parallel):
+            for n_jobs in (-2, -1, 3):
+                ffp_climatology(**kw, n_jobs=n_jobs)
+        self.assertEqual(used, [5, 5, 3])  # -2: 7 cores, but 201 x 201 cells are 5 blocks
+        with self.assertRaises(ValueError):
+            ffp_climatology(**kw, n_jobs=0)
+
+    def test_all_records_rejected_names_the_reason(self):
+        # L487: only "No valid footprint was calculated." before
+        # Record 3 (h = 9 m) fails an earlier check
+        with self.assertRaisesRegex(ValueError, r'Most common reason \(7 of 8 records\).*'
+                                                r'roughness sublayer'):
+            ffp_climatology(**SERIES, z0=5., nx=200, verbose=0)
+
+    def test_zero_climatology_warns(self):
+        # L475: a domain without the tower (wind from the south-west) gave a zero field
+        # with only the contour warning
+        from unittest import mock
+        series = {**SERIES, 'wind_dir': [225.] * 8}
+        with mock.patch('diive.flux.lowres.footprint.warn') as warn:
+            res = ffp_climatology(**series, z0=0.2, domain=[100., 600., 100., 600.], nx=100,
+                                  verbose=0)
+        self.assertFalse((res.fclim_2d > 0).any())
+        self.assertTrue(any('zero in every cell' in c.args[0] for c in warn.call_args_list))
+
+    def test_input_columns_short_names(self):
+        # L485: 'h' (a BLH column) was taken for H, 'l' for L and 'ws' for WS
+        from diive.flux.lowres.footprint import ffp_input_columns
+        cols = ffp_input_columns(['h', 'l', 'ws', 'ustar', 'mo_length'])
+        self.assertEqual((cols['heat_flux'], cols['ol'], cols['umean'], cols['ustar']),
+                         ('', 'mo_length', '', 'ustar'))
+
 class TestFootprintCodegen(unittest.TestCase):
 
     def run_code(self, code: str, **namespace) -> dict:

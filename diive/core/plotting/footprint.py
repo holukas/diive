@@ -116,6 +116,10 @@ class FootprintPlot:
             self.n = 1
         else:
             raise TypeError("`result` must be an FFPFootprint or FFPClimatology.")
+        if not (self.f > 0).any():
+            raise ValueError("The footprint has no positive value, so there is nothing to "
+                             "draw. In a climatology no footprint reaches the domain: check "
+                             "that the domain holds the tower and is large enough for zm.")
         self.result = result
         self.x = np.asarray(result.x_2d, dtype=float)
         self.y = np.asarray(result.y_2d, dtype=float)
@@ -267,6 +271,10 @@ class FootprintPlot:
              annotation_fontsize: float = None):
         """Draw the footprint map (Phase 2 of the two-phase design).
 
+        The map is drawn onto ``ax`` as it is. A second call on the same axes adds a
+        second layer (lines, labels, legend entries and a colour bar), so clear the
+        axes, or use new ones, to draw again.
+
         Args:
             ax: Matplotlib axes for the map. If None, a new figure is created, and for
                 a single footprint with ``show_profile`` also the side panel.
@@ -280,8 +288,9 @@ class FootprintPlot:
             vmin: Lowest footprint value with colour (m-2). Smaller values are
                 transparent. Default: a third of the value of the outermost contour line.
             vmax: Highest footprint value of the colour scale (default: the maximum).
-            extent: Map limits ``(xmin, xmax, ymin, ymax)`` in m. Default: the largest
-                contour line and the tower, padded.
+            extent: Map limits ``(xmin, xmax, ymin, ymax)`` in m, finite, with
+                ``xmin < xmax`` and ``ymin < ymax``. Default: the largest contour line
+                and the tower, padded.
             contour_color: Colour of the contour lines.
             contour_linewidth: Line width of the contour lines.
             highlight_color: Colour of the source-area line reported in the subtitle
@@ -304,7 +313,17 @@ class FootprintPlot:
 
         Returns:
             The map axes.
+
+        Raises:
+            ValueError: If ``extent`` is not four finite values with ``xmin < xmax``
+                and ``ymin < ymax``.
         """
+        if extent is not None:
+            extent = tuple(float(v) for v in extent)
+            if len(extent) != 4 or not np.all(np.isfinite(extent)) \
+                    or not (extent[0] < extent[1] and extent[2] < extent[3]):
+                raise ValueError("extent must be four finite values (xmin, xmax, ymin, "
+                                 "ymax) with xmin < xmax and ymin < ymax.")
         style = format_style or FormatStyle(show_grid=False)
         ticks_fs = style.ticks_fontsize if style.ticks_fontsize is not None else theme.FONTSIZE_TICKS
         cb_labelsize = cb_labelsize if cb_labelsize is not None else ticks_fs * 0.8
@@ -537,10 +556,13 @@ class FootprintPlot:
         return self.source_area_r is not None and bool(np.isclose(r, self.source_area_r))
 
     def _draw_rings(self, ax, extent, fs):
-        """Dashed range rings around the tower with their distance."""
+        """Dashed range rings around the tower with their distance, only those in the extent."""
         xmin, xmax, ymin, ymax = extent
         corners = np.hypot([xmin, xmin, xmax, xmax], [ymin, ymax, ymin, ymax])
         rmax = corners.max()
+        # Nearest point of the extent to the tower: an extent far from the tower drew
+        # thousands of rings outside it (L484)
+        rmin = np.hypot(max(xmin, 0., -xmax), max(ymin, 0., -ymax))
         step = self._nice_step(min(xmax - xmin, ymax - ymin) / 2, n=3)
         theta = np.linspace(0, 2 * np.pi, 361)
         # Label each ring as far from the footprint direction as the map allows
@@ -548,7 +570,7 @@ class FootprintPlot:
         cand = np.deg2rad(np.arange(0, 360, 5))
         cand = cand[np.argsort(-np.abs(np.angle(np.exp(1j * (cand - peak_ang)))), kind='stable')]
         mx, my = 0.06 * (xmax - xmin), 0.04 * (ymax - ymin)
-        for k in range(1, int(rmax / step) + 1):
+        for k in range(max(1, int(np.ceil(rmin / step))), int(rmax / step) + 1):
             rr = k * step
             ax.plot(rr * np.cos(theta), rr * np.sin(theta), color=_SOFT_INK, lw=0.7,
                     ls=(0, (1, 3)), zorder=2)
