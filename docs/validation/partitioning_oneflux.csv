@@ -1,0 +1,7 @@
+Method,Site and year,Records,Agreement with ONEFlux,diive (s),ONEFlux (s),ONEFlux time / diive time
+Nighttime,CH-Dav 2016,17568 half-hourly,"Identical in all records (RECO, GPP, RREF, E0)",0.062,0.440,7.1
+Nighttime,CH-Lae 2018,17520 half-hourly,"Identical in all records (RECO, GPP, RREF, E0)",0.056,0.399,7.1
+Nighttime,US-Ha1 2024,8784 hourly,"Identical in all records (RECO, GPP, RREF, E0)",0.059,0.292,5.0
+Daytime,CH-Dav 2016,17568 half-hourly,"Parameters identical in all 143 windows. GPP and RECO: max. difference 2.9e-6",2.31,11.58,5.0
+Daytime,CH-Lae 2018,17520 half-hourly,"Parameters identical in all 95 windows. GPP and RECO: max. difference 5.0e-6",1.93,10.87,5.6
+Daytime,US-Ha1 2024,8784 hourly,"Parameters identical in all 157 windows. GPP and RECO: max. difference 4.8e-6",1.90,11.05,5.8

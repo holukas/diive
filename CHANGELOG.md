@@ -97,6 +97,8 @@ one month of half-hourly measurements at a grassland site, with the source-area 
 - **Examples:** new examples calculate the flux footprint, fill wet nights, show how much data
   constant u* thresholds remove, and remove negative nighttime NEE. The composable chain example
   screens the storage term.
+- **Validation page:** the new documentation page "Validation against reference codes" shows how
+  closely the ONEFlux partitioning ports agree with ONEFlux, and how long each one takes.
 
 ### Changed
 

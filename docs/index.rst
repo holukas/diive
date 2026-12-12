@@ -22,6 +22,7 @@ Quick Links
 - :doc:`getting_started` — Quick start tutorial
 - :doc:`examples` — Example gallery (117 examples)
 - :doc:`flux_postprocessing` — Flux post-processing chain: methods
+- :doc:`validation` — Validation against reference codes
 - :doc:`api_reference` — API reference
 
 .. toctree::
@@ -32,6 +33,7 @@ Quick Links
    getting_started
    examples
    flux_postprocessing
+   validation
    api_reference
    contributing
    faq
