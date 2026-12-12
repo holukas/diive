@@ -116,6 +116,12 @@ environment), R, Rtools or WSL: ask before each.
    JSON) and use it in the harnesses below.
 2. ONEFlux partitioning, NT and DT: CH-DAV 2016, CH-LAE 2018, US-Ha1 2024 (hourly), sequential,
    1 thread and default threads. About 3 min each.
+   **Done 2026-12-12** (diive 0.93.0 at 253d7e42, `refs/benchmark/bench_oneflux_partitioning.py`,
+   `refs/benchmark/results/20261212_1437_oneflux_partitioning.json`). Warm medians of 5 calls:
+   nighttime diive 0.06 s, ONEFlux 0.29-0.44 s (4.8-7.3x). Daytime diive 1.9-2.3 s, ONEFlux
+   10.9-11.6 s (5.0-5.8x). Thread count changes nothing (both sides within 2 %). Cold call adds
+   about 0.05 s on the diive nighttime side only. Agreement as before: nighttime bitwise, daytime
+   max 5.0e-6 (float32 CSV printing). The README's older 6.7 s / 28.5 s came from a loaded machine.
 3. REddyProc partitioning, NT and DT: CH-DAV 2016, CH-LAE 2018, `--reps 5 --blas-threads 1`. A
    few minutes each.
 4. MDS against `gf_mds`: add the C core timer, `run_parity.py --all` with repeats. About 3 min
