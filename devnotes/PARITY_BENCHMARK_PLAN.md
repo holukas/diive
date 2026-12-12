@@ -124,6 +124,14 @@ environment), R, Rtools or WSL: ask before each.
    max 5.0e-6 (float32 CSV printing). The README's older 6.7 s / 28.5 s came from a loaded machine.
 3. REddyProc partitioning, NT and DT: CH-DAV 2016, CH-LAE 2018, `--reps 5 --blas-threads 1`. A
    few minutes each.
+   **Done 2026-12-12** (diive 0.93.0 at 06f72eb4, `refs/benchmark/bench_reddyproc_partitioning.py`,
+   `refs/benchmark/results/20261212_1825_reddyproc_partitioning.json`, 6 calls, 1 thread and
+   default threads). Warm medians of 5 calls: nighttime diive 0.11-0.12 s, REddyProc 0.35 s
+   (2.9-3.1x). Daytime diive 2.6-3.4 s, REddyProc 4.3-7.2 s (1.6-2.1x). Thread count changes
+   diive by 5 % or less (the daytime port limits BLAS to 1 thread itself), R not at all. Cold call
+   adds nothing worth noting on either side. Agreement as before: nighttime max 7.1e-15, daytime
+   same windows accepted, parameters within 0.003 %, GPP/RECO max 1.5e-5. The older README
+   numbers (REddyProc DT 8.2-9.1 s, diive 3.3-7.0 s) came from a loaded machine.
 4. MDS against `gf_mds`: add the C core timer, `run_parity.py --all` with repeats. About 3 min
    plus repeats.
 5. MDS against REddyProc: `mode='reddyproc'` timed, CH-DAV 2016 and CH-LAE 2018, natural. About
