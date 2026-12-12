@@ -22,6 +22,10 @@ from the half-hourly fluxes to the final data product, and it does much more tha
 steps that we time here. Its code is open source. The open code lets us check diive against
 ONEFlux record by record. We thank the ONEFlux team for this.
 
+REddyProc is an R package for the gap-filling and partitioning of eddy covariance data. Many
+research groups use it, also through its online tool. Its code is open source too, and we thank
+the REddyProc team in the same way.
+
 We measure the times as follows:
 
 - All times come from one computer: Intel Core i7-13700F (16 cores, 24 threads), 32 GB RAM,
@@ -33,8 +37,8 @@ We measure the times as follows:
 - Each side makes 6 calls in one process. The first call can be slower, for example because
   Python loads modules or compiles code at that time. The tables show the median of the other
   5 calls.
-- Both sides use one thread. With the default number of threads, the times change by less than
-  2 %.
+- Both sides use one thread. With the default number of threads, the times change by 5 % or
+  less.
 
 The last column divides the time of the reference code by the time of diive. A value above 1
 means that diive is faster. A value below 1 means that the reference code is faster. The tables
@@ -74,10 +78,49 @@ all runs that ONEFlux completes, every daytime fit is identical. In 3 runs, a ga
 has gaps. In this case ONEFlux does not partition the daytime data of that year. diive
 partitions the records that have all drivers.
 
+### REddyProc
+
+The diive ports are `NighttimePartitioningReddyProc` (Reichstein et al. 2005) and
+`DaytimePartitioningReddyProc` (Lasslop et al. 2010). In the flux post-processing chain they run
+with `PartitioningNEE(mode='reddyproc')` and write the columns `*_NT_RP` and `*_DT_RP`.
+
+The reference is REddyProc 1.3.4 (Wutzler et al. 2018) in R 4.5.3: `sMRFluxPartition` for the
+nighttime method and `sGLFluxPartition` for the daytime method. The daytime method runs without
+the bootstrap of the parameter uncertainty (`nBootUncertainty = 0`). In the daytime method, both
+sides use the same NEE uncertainty: the values from the MDS gap-filling of REddyProc.
+
+The test data are the same as for ONEFlux (CH-Dav 2016 and CH-Lae 2018). The R time includes
+only the partitioning call. Data preparation in R is outside the timer.
+
+Versions: diive 0.93.0, REddyProc 1.3.4, R 4.5.3, Python 3.12. Measured on 12 December 2026.
+
+```{csv-table} diive and REddyProc partitioning: agreement and time for one year of data
+:file: validation/partitioning_reddyproc.csv
+:header-rows: 1
+```
+
+GPP and RECO are in µmol m-2 s-1. The diive ports copy the numerical routines that REddyProc
+uses in R, for example the fit with `nls` and the optimizer `optim`. Thus diive does the same
+calculation steps in the same sequence. The small differences that remain come from the
+arithmetic of R on Windows. R calculates some exponential functions and sums with 80-bit
+precision, and Python uses 64-bit precision. In the nighttime method, this changes only the last
+bit of some values.
+
+The table shows 2 of 33 checked runs. All runs together use 8 sites, data with extra gaps, and
+other test cases. In all runs, the nighttime GPP and RECO differ by less than 1e-14. In 3 runs
+(DE-Hai 2024, GF-Guy 2023 and GF-Guy 2024), REddyProc and diive both stop the nighttime method,
+because fewer than 3 periods give a valid E0. In 30 runs, the daytime GPP and RECO differ by at most 0.022 in a single half-hour, and the annual sums
+differ by at most 0.005 %.
+
+In 3 runs (AU-GWW 2023, FI-Hyy 2023 and FI-Hyy 2024), the daytime differences are larger. Some
+windows of these years have only 10 to 17 records, and the fit in such a window is very
+sensitive. The last-bit difference can then change the fitted parameters of such a window, or
+decide whether the window is accepted or rejected. Single half-hours then differ by up to 3.2, and the annual RECO by up to 2.1 %.
+
 ## More methods
 
-Tables for the other ports will follow: MDS gap-filling (ONEFlux and REddyProc), partitioning
-(REddyProc), USTAR threshold detection (ONEFlux and REddyProc), the selection of the reference
+Tables for the other ports will follow: MDS gap-filling (ONEFlux and REddyProc), USTAR threshold
+detection (ONEFlux and REddyProc), the selection of the reference
 USTAR scenario (ONEFlux), and the flux footprint (Kljun et al. 2015).
 
 Some methods in diive have no reference code with the same rules, so this page does not list
@@ -97,3 +140,7 @@ https://doi.org/10.1038/s41597-020-0534-3
 Reichstein, M., Falge, E., Baldocchi, D., et al. (2005). On the separation of net ecosystem
 exchange into assimilation and ecosystem respiration: review and improved algorithm. Global
 Change Biology, 11(9), 1424-1439. https://doi.org/10.1111/j.1365-2486.2005.001002.x
+
+Wutzler, T., Lucas-Moffat, A., Migliavacca, M., Knauer, J., Sickel, K., Šigut, L., Menzer, O., &
+Reichstein, M. (2018). Basic and extensible post-processing of eddy covariance flux data with
+REddyProc. Biogeosciences, 15(16), 5015-5030. https://doi.org/10.5194/bg-15-5015-2018

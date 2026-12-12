@@ -1,0 +1,5 @@
+Method,Site and year,Records,Agreement with REddyProc,diive (s),REddyProc (s),REddyProc time / diive time
+Nighttime,CH-Dav 2016,17568 half-hourly,"Same E0 windows selected. GPP and RECO: max. difference 3.6e-15",0.113,0.349,3.1
+Nighttime,CH-Lae 2018,17520 half-hourly,"Same E0 windows selected. GPP and RECO: max. difference 7.1e-15",0.120,0.349,2.9
+Daytime,CH-Dav 2016,17568 half-hourly,"Same 126 windows accepted. Parameters differ by max. 0.002 %. GPP and RECO: max. difference 1.5e-5",3.40,7.20,2.1
+Daytime,CH-Lae 2018,17520 half-hourly,"Same 112 windows accepted. Parameters differ by max. 0.003 %. GPP and RECO: max. difference 1.1e-5",2.64,4.34,1.6

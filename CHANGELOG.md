@@ -98,7 +98,8 @@ one month of half-hourly measurements at a grassland site, with the source-area 
   constant u* thresholds remove, and remove negative nighttime NEE. The composable chain example
   screens the storage term.
 - **Validation page:** the new documentation page "Validation against reference codes" shows how
-  closely the ONEFlux partitioning ports agree with ONEFlux, and how long each one takes.
+  closely the ONEFlux and REddyProc partitioning ports agree with ONEFlux and REddyProc, and how
+  long each one takes.
 
 ### Changed
 
