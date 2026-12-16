@@ -79,6 +79,11 @@ site, with source-area contour lines.*
 
 ### Changed
 
+- **Meteo screening resampling (changes results):** the default of `mincounts_perc` is 0.5 in
+  `StepwiseMeteoScreeningDb.resample()` (was 0.25), in the meteo screening tab of the GUI (was 0.9)
+  and in the generated code. With 1-min data a half-hour needs at least 15 records. The screening
+  notebook `DatabaseInfluxStepwiseMeteoScreening` is version 21: shorter text, the raw bucket as a
+  setting, all tests and corrections commented out.
 - **USTAR detection in the chain (changes results):** `run_level33_ustar_detection` and `run_chain`
   detect thresholds per year as ONEFlux does, not with the moving point method on 3-year blocks.
 - **Moving point method (changes results):** `UstarMovingPointDetection` gives the same thresholds

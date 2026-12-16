@@ -185,7 +185,7 @@ class MeteoScreeningTab(ScreeningTabBase):
         self._mincounts = QDoubleSpinBox()
         self._mincounts.setRange(0.0, 1.0)
         self._mincounts.setSingleStep(0.05)
-        self._mincounts.setValue(0.9)
+        self._mincounts.setValue(0.5)
         self._mincounts.setToolTip(
             "Minimum fraction of each target period that the kept records must "
             "cover (each record counts the time it covers), else the resampled "

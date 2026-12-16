@@ -59,7 +59,7 @@ def meteoscreening_to_code(steps: list[dict], *, field: str, site: str,
                            download: dict | None = None,
                            corrections: list[dict] | None = None,
                            to_freqstr: str = "30min", agg: str = "mean",
-                           mincounts_perc: float = .25) -> str:
+                           mincounts_perc: float = .5) -> str:
     """Render a ``StepwiseMeteoScreeningDb`` screening of one field as a runnable script.
 
     The script gets ``data_detailed`` (from ``InfluxIO.download`` or a marked
@@ -138,7 +138,7 @@ def meteoscreening_to_code(steps: list[dict], *, field: str, site: str,
         ])
         <BLANKLINE>
         # Resample; the result has TIMESTAMP_END and the database tags
-        mscr.resample(to_freqstr='30min', agg='mean', mincounts_perc=0.25)
+        mscr.resample(to_freqstr='30min', agg='mean', mincounts_perc=0.5)
         resampled = mscr.resampled_detailed['TA_T1_2_1']
         <BLANKLINE>
     """

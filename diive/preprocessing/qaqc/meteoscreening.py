@@ -1843,7 +1843,7 @@ class StepwiseMeteoScreeningDb:
     def resample(self,
                  to_freqstr: str = '30min',
                  agg: Literal['mean', 'sum'] = 'mean',
-                 mincounts_perc: float = .25):
+                 mincounts_perc: float = .5):
 
         """Resample the screened series to the target frequency (default 30min,
         but any lower resolution, e.g. '10min', '1h', '1D').

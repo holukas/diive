@@ -50,7 +50,7 @@ P = pd.Timedelta("30min")
 LAT, LON, UTC = 47.29, 7.73, 1
 ABSLIM_SPIKE = 80.0   # caught by absolute limits
 HAMPEL_SPIKE = 8.0    # added to the value; caught by Hampel with differencing
-MINCOUNTS = 0.9       # the tab's default
+MINCOUNTS = 0.5       # the tab's default
 
 #: The chain every scenario runs: absolute limits for the 80-degree spikes, then
 #: Hampel with double differencing for the +8 spikes. n_sigma=24 sits between the
