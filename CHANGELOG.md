@@ -165,6 +165,8 @@ site, with source-area contour lines.*
 - **GUI, flux chain tab:** "Add to dataset" and columns from other tabs keep the chain results.
 - **GUI, 3D surface tabs:** added or removed columns keep the selected variables.
 - **GUI, Spectrogram hover:** the tooltip shows the value under the cursor.
+- **GUI, hover at 125 %, 150 % or 175 % display scaling:** the hover tooltip no longer leaves white
+  lines on the plots.
 - **Windows app, several cores:** the footprint climatology and USTAR detection run on several cores
   and no longer open a second window.
 
