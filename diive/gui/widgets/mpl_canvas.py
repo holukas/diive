@@ -13,6 +13,8 @@ Part of the diive library: https://github.com/holukas/diive
 """
 from __future__ import annotations
 
+import math
+
 import matplotlib as mpl
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_qtagg import (
@@ -172,7 +174,44 @@ class _ResizeDeferringCanvas(FigureCanvasQTAgg):
             # now: the Agg buffer does not match the widget size, and copying
             # it would paint a blank or misplaced image.
             self._draw_pending = True
-        super().paintEvent(event)
+        if float(self.device_pixel_ratio).is_integer():
+            super().paintEvent(event)
+        else:
+            self._paint_on_device_pixels(event)
+
+    def _paint_on_device_pixels(self, event) -> None:
+        """Copy the Agg buffer into the dirty area on whole device pixels.
+
+        matplotlib's `paintEvent` maps the dirty rectangle to the buffer with
+        `rect * dpr`. At a fractional scale (125 %, 150 %, 175 %) the edges then
+        fall between device pixels: the copy is cut short and drawn half a pixel
+        off, so a partial repaint (the hover's blit) leaves white rows from the
+        erase and shifted pixels behind (L490). Here the area is widened to
+        whole device pixels and the copy is drawn exactly onto them."""
+        self._draw_idle()  # only renders if a draw is pending
+        renderer = getattr(self, "renderer", None)
+        if renderer is None:
+            return
+        dpr = self.device_pixel_ratio
+        width, height = int(renderer.width), int(renderer.height)
+        rect = event.rect()
+        x0 = max(0, math.floor(rect.left() * dpr))
+        y0 = max(0, math.floor(rect.top() * dpr))
+        x1 = min(width, math.ceil((rect.left() + rect.width()) * dpr))
+        y1 = min(height, math.ceil((rect.top() + rect.height()) * dpr))
+        painter = QPainter(self)
+        try:
+            if x1 > x0 and y1 > y0:
+                buffer = QImage(renderer.buffer_rgba(), width, height, 4 * width,
+                                QImage.Format.Format_RGBA8888)
+                image = buffer.copy(x0, y0, x1 - x0, y1 - y0)
+                image.setDevicePixelRatio(dpr)
+                target = QRectF(x0 / dpr, y0 / dpr, (x1 - x0) / dpr, (y1 - y0) / dpr)
+                painter.eraseRect(target)
+                painter.drawImage(target, image)
+            self._draw_rect_callback(painter)  # the zoom rubber band
+        finally:
+            painter.end()
 
 
 class _SaveDpiToolbar(NavigationToolbar2QT):

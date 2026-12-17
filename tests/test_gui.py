@@ -1919,6 +1919,85 @@ def test_hover_value_lookup(app, example_year):
     assert canvas3.hover._scatter_value(ax3, coll, ev_far) is None
 
 
+_HOVER_PAINT_PROBE = r"""
+import numpy as np
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from diive.gui.widgets.mpl_canvas import MplCanvas
+
+canvas = MplCanvas(show_toolbar=False)
+canvas.resize(700, 500)
+canvas.show()
+ax = canvas.new_axes(1)[0]
+ax.set_facecolor("black")
+ax.plot(np.arange(2000), np.sin(np.arange(2000) / 30), color="yellow")
+canvas.draw()
+for _ in range(5):
+    app.processEvents()
+fc = canvas._canvas
+
+def screen():
+    # The window's backing store: what Qt shows, in device pixels.
+    img = fc.window().backingStore().paintDevice().convertToFormat(
+        fc.window().backingStore().paintDevice().Format.Format_RGBA8888)
+    a = np.frombuffer(img.constBits(), np.uint8)
+    a = a.reshape(img.height(), img.bytesPerLine() // 4, 4)[:, :img.width()]
+    origin = fc.mapTo(fc.window(), fc.rect().topLeft())
+    dpr = fc.device_pixel_ratio
+    x0, y0 = round(origin.x() * dpr), round(origin.y() * dpr)
+    w, h = int(fc.renderer.width), int(fc.renderer.height)
+    return a[y0:y0 + h, x0:x0 + w].copy()
+
+before = screen()
+rng = np.random.default_rng(1)
+bb = ax.bbox
+dpr = fc.device_pixel_ratio
+outside_changed = 0
+for _ in range(40):
+    x = rng.uniform(bb.x0 + 20, bb.x1 - 20)
+    y = rng.uniform(bb.y0 + 20, bb.y1 - 20)
+    pos = QPointF(x / dpr, fc.height() - y / dpr)
+    app.sendEvent(fc, QMouseEvent(QEvent.Type.MouseMove, pos, fc.mapToGlobal(pos),
+                                  Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                                  Qt.KeyboardModifier.NoModifier))
+    app.processEvents()
+    # Outside the drawn tooltip and marker nothing may change.
+    box = canvas.hover._drawn
+    changed = np.any(screen() != before, axis=2)
+    if box is not None:
+        h = changed.shape[0]
+        changed[max(0, int(h - box.y1) - 1):int(h - box.y0) + 2,
+                max(0, int(box.x0) - 1):int(box.x1) + 2] = False
+    outside_changed += int(changed.sum())
+app.sendEvent(fc, QEvent(QEvent.Type.Leave))
+app.processEvents()
+assert not canvas.hover._visible
+print(dpr, outside_changed, int(np.any(screen() != before, axis=2).sum()))
+"""
+
+
+@pytest.mark.parametrize("scale", ["1", "1.25", "1.5"])
+def test_hover_leaves_no_trace_at_fractional_display_scaling(scale):
+    # At 125 % or 150 % display scaling the hover's partial repaints left
+    # white rows and shifted pixels over the plots (L490). Run in a fresh
+    # interpreter: the scale factor is fixed when the QApplication starts.
+    import pathlib
+    import subprocess
+
+    root = pathlib.Path(__file__).resolve().parent.parent
+    env = dict(os.environ, PYTHONPATH=str(root), QT_QPA_PLATFORM="offscreen",
+               QT_SCALE_FACTOR=scale)
+    out = subprocess.run([sys.executable, "-c", _HOVER_PAINT_PROBE], env=env,
+                         cwd=root, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    dpr, outside_changed, changed_after_leave = out.stdout.split()[-3:]
+    assert float(dpr) == float(scale)
+    assert int(outside_changed) == 0  # pixels away from the tooltip unchanged
+    assert int(changed_after_leave) == 0  # leaving restores every pixel
+
+
 def test_hover_scatter_picks_the_nearest_point_from_a_per_draw_cache(app, example_year):
     # The scatter lookup searches pixel positions cached per draw and sorted by
     # x. It must answer exactly what a search over every point answers, and a
