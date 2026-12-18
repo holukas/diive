@@ -957,11 +957,8 @@ class TestPlotfuncsHelpers(unittest.TestCase):
     def test_adjust_color_lightness_accepts_every_colour_form(self):
         import numpy as np
         from diive.core.plotting.styles.LightTheme import adjust_color_lightness
-        # The name lookup raises for anything that is not a named colour, and
-        # callers pass three different forms. A hex string raises KeyError; an
-        # RGBA tuple or numpy array is not hashable at all and raises TypeError.
-        # RidgeLinePlot passes colormap output, i.e. the array form, so all
-        # three have to fall through to "use the value as given".
+        # Callers pass a name, a hex string, an RGBA tuple or a numpy array.
+        # RidgeLinePlot passes colormap output, i.e. the array form.
         forms = {
             'named': 'red',
             'hex': '#ff0000',
