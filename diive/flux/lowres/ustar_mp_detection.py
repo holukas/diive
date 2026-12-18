@@ -14,6 +14,11 @@ percentile check off, calendar-quarter seasons ``1,2,3;4,5,6;7,8,9;10,11,12``.
 The loops run as numba kernels in ``_ustar_mp_kernels``.
 """
 
+# Third-party code: this module contains code ported from
+# - ONEFlux 1.3.7 (Copyright (c) 2014-2018, The Regents of the University of
+#   California, through Lawrence Berkeley National Laboratory, BSD-3-Clause-LBNL).
+# The license texts are in NOTICE.md in the diive repository.
+
 from typing import Dict, List, Optional
 
 import numpy as np

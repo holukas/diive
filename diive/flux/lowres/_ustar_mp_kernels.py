@@ -26,6 +26,12 @@ then compile without a cache (about 8 s on first use in each process) instead of
 failing the import.
 """
 
+# Third-party code: this module contains code ported from
+# - ONEFlux 1.3.7 (Copyright (c) 2014-2018, The Regents of the University of
+#   California, through Lawrence Berkeley National Laboratory, BSD-3-Clause-LBNL),
+# - the Microsoft Universal C Runtime qsort (Copyright (c) Microsoft Corporation, MIT).
+# The license texts are in NOTICE.md in the diive repository.
+
 import numba
 import numpy as np
 

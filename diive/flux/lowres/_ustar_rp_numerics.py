@@ -22,6 +22,12 @@ result as a short expansion of doubles with error-free transformations
 
 Part of the diive library: https://github.com/holukas/diive
 """
+
+# Third-party code: this module contains code ported from
+# - REddyProc 1.3.4 (Copyright Department for Biogeochemical Integration at
+#   MPI-BGC, Jena, Germany, GPL >= 2).
+# The license texts are in NOTICE.md in the diive repository.
+
 import math
 
 import numpy as np

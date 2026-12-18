@@ -7,6 +7,11 @@ Calculate potential shortwave-incoming radiation (SW_IN_POT).
 Part of the diive library: https://github.com/holukas/diive
 """
 
+# Third-party code: this module contains code ported from
+# - ONEFlux 1.3.7 (Copyright (c) 2014-2018, The Regents of the University of
+#   California, through Lawrence Berkeley National Laboratory, BSD-3-Clause-LBNL).
+# The license texts are in NOTICE.md in the diive repository.
+
 import hashlib
 import math
 import threading

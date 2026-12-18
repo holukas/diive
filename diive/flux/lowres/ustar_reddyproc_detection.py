@@ -7,6 +7,12 @@ Faithful port of the u* threshold estimation of REddyProc 1.3.4
 
 Part of the diive library: https://github.com/holukas/diive
 """
+
+# Third-party code: this module contains code ported from
+# - REddyProc 1.3.4 (Copyright Department for Biogeochemical Integration at
+#   MPI-BGC, Jena, Germany, GPL >= 2).
+# The license texts are in NOTICE.md in the diive repository.
+
 from __future__ import annotations
 
 import numpy as np

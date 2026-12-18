@@ -66,6 +66,12 @@ it. ``ure`` also gives the USTAR50 version and the mean, standard error and 7
 percentiles across the versions (``GPP_NT_VUT_MEAN``, ``_SE``, ``_05`` to
 ``_95``).
 """
+
+# Third-party code: this module contains code ported from
+# - ONEFlux 1.3.7 (Copyright (c) 2014-2018, The Regents of the University of
+#   California, through Lawrence Berkeley National Laboratory, BSD-3-Clause-LBNL).
+# The license texts are in NOTICE.md in the diive repository.
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field

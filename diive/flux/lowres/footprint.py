@@ -91,6 +91,10 @@ Kept as in the reference:
   kept.
 """
 
+# Third-party code: this module contains code ported from
+# - FFP v1.42 (Copyright (c) 2015 - 2025 Natascha Kljun, ISC-style license).
+# The license texts are in NOTICE.md in the diive repository.
+
 import numbers
 import os
 from collections import Counter

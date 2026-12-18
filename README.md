@@ -193,3 +193,5 @@ Replace `version` and `year` with the release you used.
 ## License
 
 `diive` is released under the [GNU General Public License v3.0](LICENSE).
+
+Some modules contain code ported from ONEFlux, REddyProc, the FFP footprint model of Kljun et al. (2015) and other projects. [NOTICE.md](NOTICE.md) gives their copyright notices and license texts.

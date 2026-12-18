@@ -12,6 +12,10 @@ without loading the rest of ``diive.flux``. The operations and their order follo
 reference code; changing either breaks the bitwise parity.
 """
 
+# Third-party code: this module contains code ported from
+# - FFP v1.42 (Copyright (c) 2015 - 2025 Natascha Kljun, ISC-style license).
+# The license texts are in NOTICE.md in the diive repository.
+
 import numpy as np
 
 # Model parameters (Kljun et al. 2015, Eqs. 14, 17, 19)

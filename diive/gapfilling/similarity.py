@@ -21,6 +21,14 @@ and the random-uncertainty step use this rule.
 
 Part of the diive library: https://github.com/holukas/diive
 """
+
+# Third-party code: this module contains code ported from
+# - ONEFlux 1.3.7 (Copyright (c) 2014-2018, The Regents of the University of
+#   California, through Lawrence Berkeley National Laboratory, BSD-3-Clause-LBNL),
+# - REddyProc 1.3.4 (Copyright Department for Biogeochemical Integration at
+#   MPI-BGC, Jena, Germany, GPL >= 2).
+# The license texts are in NOTICE.md in the diive repository.
+
 import numpy as np
 
 # ONEFlux meteorological-similarity tolerances (oneflux_steps/common/common.h).

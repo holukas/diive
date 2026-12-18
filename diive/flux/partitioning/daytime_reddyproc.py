@@ -116,6 +116,17 @@ Example: ``examples/flux/partitioning/partitioning_daytime_reddyproc.py``
 
 Part of the diive library: https://github.com/holukas/diive
 """
+
+# Third-party code: this module contains code ported from
+# - REddyProc 1.3.4 (Copyright Department for Biogeochemical Integration at
+#   MPI-BGC, Jena, Germany, GPL >= 2),
+# - mlegp (Copyright Garrett M. Dancik, GPL >= 2),
+# - SFMT 1.3 (Copyright (c) 2006,2007 Mutsuo Saito, Makoto Matsumoto and
+#   Hiroshima University, BSD-3-Clause),
+# - liblbfgs (Copyright (c) 1990 Jorge Nocedal, (c) 2007 Naoaki Okazaki, MIT),
+# - R (Copyright The R Core Team, GPL >= 2).
+# The license texts are in NOTICE.md in the diive repository.
+
 from __future__ import annotations
 
 import math

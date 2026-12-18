@@ -8,6 +8,11 @@ vapor pressure deficit, temperature conversions, and energy conversions.
 Part of the diive library: https://github.com/holukas/diive
 """
 
+# Third-party code: this module contains code ported from
+# - bigleaf (Copyright Juergen Knauer, Thomas Wutzler and contributors,
+#   GPL >= 2).
+# The license texts are in NOTICE.md in the diive repository.
+
 import numpy as np
 import pandas as pd
 from numpy import exp

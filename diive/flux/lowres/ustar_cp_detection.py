@@ -15,6 +15,11 @@ draws, a 10 % minimum success rate and only the 2-parameter model.
 Part of the diive library: https://github.com/holukas/diive
 """
 
+# Third-party code: this module contains code ported from
+# - ONEFlux 1.3.7 (Copyright (c) 2014-2018, The Regents of the University of
+#   California, through Lawrence Berkeley National Laboratory, BSD-3-Clause-LBNL).
+# The license texts are in NOTICE.md in the diive repository.
+
 from typing import Optional, Union
 
 import numpy as np

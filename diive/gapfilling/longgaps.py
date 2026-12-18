@@ -23,6 +23,12 @@ period holds one such record.
 :func:`oneflux_long_gap_periods` the aggregation step of
 ``generate_agg_timestamp_mask``.
 """
+
+# Third-party code: this module contains code ported from
+# - ONEFlux 1.3.7 (Copyright (c) 2014-2018, The Regents of the University of
+#   California, through Lawrence Berkeley National Laboratory, BSD-3-Clause-LBNL).
+# The license texts are in NOTICE.md in the diive repository.
+
 from __future__ import annotations
 
 import numpy as np
