@@ -76,6 +76,10 @@ site, with source-area contour lines.*
 - **Validation page:** the new documentation page "Validation against reference codes" shows how
   closely the ONEFlux and REddyProc partitioning ports agree with ONEFlux and REddyProc, and how
   long each one takes.
+- **Third-party notices:** `NOTICE.md` gives the copyright notices and license texts of the code
+  that diive ports from ONEFlux, REddyProc, the Kljun et al. (2015) footprint model and other
+  projects. The Windows app includes it, and the license texts of all bundled packages in its
+  `licenses` folder.
 
 ### Changed
 
