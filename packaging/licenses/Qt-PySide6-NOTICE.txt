@@ -1,0 +1,24 @@
+Qt for Python (PySide6, Shiboken6) and Qt 6
+===========================================
+
+The diive GUI app uses Qt for Python (PySide6 and Shiboken6) and the Qt 6
+libraries, Copyright (C) The Qt Company Ltd. and other contributors.
+
+These libraries are used under the GNU Lesser General Public License,
+version 3 (LGPL-3.0). The license text is in LGPL-3.0.txt in this folder.
+LGPL-3.0 adds permissions to the GNU General Public License, version 3,
+which is in the LICENSE file at the top of the app folder.
+
+The app is a one-folder build. The Qt and PySide6 libraries are separate
+files in the "_internal/PySide6" and "_internal/shiboken6" folders. You can
+replace them with other compatible builds of the same libraries.
+
+The source code of Qt for Python and Qt is available from The Qt Company:
+
+  https://download.qt.io/official_releases/QtForPython/
+  https://code.qt.io/
+
+Qt itself contains third-party code under other licenses. The list is in
+the Qt documentation, "Licenses Used in Qt":
+
+  https://doc.qt.io/qt-6/licenses-used-in-qt.html

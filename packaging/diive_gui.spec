@@ -51,6 +51,12 @@ def _no_test_submodules(name):
 # (build_gui.ps1 does this automatically).
 datas += collect_data_files("diive", includes=["configs/**/*", "gui/MANUAL.html", "gui/_build_info.txt"])
 
+# The diive license and the notices of the third-party code that diive ports
+# (ONEFlux, REddyProc, FFP, ...). The BSD and MIT licenses of that code require
+# them in every binary distribution.
+datas += [(os.path.join(SPECPATH, "..", "LICENSE"), "."),
+          (os.path.join(SPECPATH, "..", "NOTICE.md"), ".")]
+
 # diive/__init__.py and diive/io/__init__.py import these on first attribute
 # access (PEP 562) to keep `import diive` fast. PyInstaller's static analysis
 # cannot follow a __getattr__, and the GUI reaches most of them attribute-style
@@ -181,6 +187,12 @@ excludes = [
     "jupyterlab",
     "notebook",
     "pytest",
+    # Documentation tools. Only matplotlib.sphinxext imports them, and the app
+    # never imports that. sphinxcontrib-* wheels also carry no license file.
+    "sphinx",
+    "sphinx_gallery",
+    "sphinxcontrib",
+    "alabaster",
     # Bundled test suites are filtered out at collection time instead — see
     # _no_test_submodules() above (handles every nesting level reliably).
 ]
@@ -199,6 +211,75 @@ a = Analysis(
     excludes=excludes,
     noarchive=False,
 )
+
+# --- License texts of every bundled distribution --------------------------
+# The BSD, MIT, Apache and LGPL licenses of the bundled packages require their
+# texts in every binary distribution. Only some packages keep a *.dist-info
+# folder in the app, so the spec copies the license files of each distribution
+# in the build into licenses/<distribution>/. The set of distributions comes
+# from this build's own modules and binaries, so it follows the dependencies.
+# Wheels without a usable license file get a text from packaging/licenses/.
+import importlib.metadata as _md
+import re as _re
+import sys as _sys
+
+_LICENSE_FILE = _re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|AUTHORS)", _re.IGNORECASE)
+_NOT_LICENSE_SUFFIX = {".py", ".pyc", ".pyi", ".pyd", ".dll", ".so", ".c", ".h", ".html"}
+_LICENSE_DIR = os.path.join(SPECPATH, "licenses")
+_QT_LICENSE = ["LGPL-3.0.txt", "Qt-PySide6-NOTICE.txt"]
+_LICENSE_FALLBACK = {  # normalised distribution name -> texts in packaging/licenses/
+    "xgboost": ["Apache-2.0.txt"],
+    "pyside6": _QT_LICENSE,
+    "pyside6-essentials": _QT_LICENSE,
+    "pyside6-addons": _QT_LICENSE,
+    "shiboken6": _QT_LICENSE,
+}
+# The PySide6 wheels carry only this file. The app uses Qt under LGPL-3.0.
+_LICENSE_SKIP = _re.compile(r"LicenseRef-Qt-Commercial", _re.IGNORECASE)
+
+
+def _norm(dist_name):
+    return _re.sub(r"[-_.]+", "-", dist_name).lower()
+
+
+def _bundled_distributions(*tocs):
+    """Names of the installed distributions that own a module or binary of the build."""
+    owners = _md.packages_distributions()
+    tops = {_re.split(r"[./\\]", entry[0])[0] for toc in tocs for entry in toc}
+    return sorted({dist for top in tops for dist in owners.get(top, [])}, key=str.lower)
+
+
+def _license_datas(dist_name):
+    """(dest, src, 'DATA') entries for the license files of one distribution."""
+    dist = _md.distribution(dist_name)
+    entries = []
+    for f in dist.files or []:
+        posix = f.as_posix()
+        # PEP 639 wheels keep all license files in *.dist-info/licenses/, also
+        # names such as numpy's dragon4_LICENSE.txt.
+        in_licenses_dir = ".dist-info/licenses/" in posix
+        if ((in_licenses_dir or _LICENSE_FILE.match(f.name)) and not _LICENSE_SKIP.search(f.name)
+                and os.path.splitext(f.name)[1].lower() not in _NOT_LICENSE_SUFFIX):
+            entries.append((f"licenses/{dist_name}/{posix}", str(f.locate()), "DATA"))
+    for text in _LICENSE_FALLBACK.get(_norm(dist_name), []):
+        entries.append((f"licenses/{dist_name}/{text}", os.path.join(_LICENSE_DIR, text), "DATA"))
+    return entries
+
+
+_without_license = []
+for _dist in _bundled_distributions(a.pure, a.binaries, a.datas):
+    if _norm(_dist) == "diive":
+        continue  # LICENSE and NOTICE.md are already at the top of the app folder
+    _entries = _license_datas(_dist)
+    if not _entries:
+        _without_license.append(_dist)
+    a.datas += _entries
+# Python itself, with the libraries of the Windows build (OpenSSL, libffi, SQLite, ...).
+a.datas += [("licenses/python/LICENSE.txt", os.path.join(_sys.base_prefix, "LICENSE.txt"), "DATA")]
+if _without_license:
+    print("WARNING: no license text for these bundled distributions: "
+          + ", ".join(_without_license)
+          + ". Add a text to packaging/licenses/ and an entry in _LICENSE_FALLBACK.")
 
 pyz = PYZ(a.pure)
 
