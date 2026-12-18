@@ -132,6 +132,11 @@ environment), R, Rtools or WSL: ask before each.
    adds nothing worth noting on either side. Agreement as before: nighttime max 7.1e-15, daytime
    same windows accepted, parameters within 0.003 %, GPP/RECO max 1.5e-5. The older README
    numbers (REddyProc DT 8.2-9.1 s, diive 3.3-7.0 s) came from a loaded machine.
+**Next (proposed 2026-12-12, not started):** step 5 before step 4. It needs only R. Add a repeat
+option to the MDS REddyProc harness (`run_reddyproc.R`, `run_diive.py`) and a timing script like
+the two partitioning ones. MDS may be the first row where diive is slower. Step 4 needs a C timer
+and a rebuild with Rtools.
+
 4. MDS against `gf_mds`: add the C core timer, `run_parity.py --all` with repeats. About 3 min
    plus repeats.
 5. MDS against REddyProc: `mode='reddyproc'` timed, CH-DAV 2016 and CH-LAE 2018, natural. About
