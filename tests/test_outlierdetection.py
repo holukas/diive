@@ -966,6 +966,46 @@ class TestStepwiseOutlierDetection(unittest.TestCase):
         sod.flag_outliers_zscore_test(thres_zscore=100, separate_day_night=True, repeat=False)
         self.assertGreater(n_default, int((sod.last_flag == 2).sum()))
 
+    def test_night_flag_replaces_potential_radiation(self):
+        """With ``night``, every day/night test uses it, not its own potential radiation."""
+        from diive.preprocessing.outlier_detection import StepwiseOutlierDetection
+        sod = self._sod()
+        # Same flag as potential radiation gives: identical results.
+        from diive.preprocessing.outlier_detection.common import create_daytime_nighttime_flags
+        _, potential, _, _ = create_daytime_nighttime_flags(
+            sod.series_hires_cleaned.index, lat=self.COORDS['site_lat'], lon=self.COORDS['site_lon'],
+            utc_offset=self.COORDS['utc_offset'])
+        given = StepwiseOutlierDetection(dfin=sod.dfin.assign(NIGHTTIME=potential), col='TA',
+                                         night='NIGHTTIME', **self.COORDS)
+        for detector in (sod, given):
+            detector.flag_outliers_zscore_test(thres_zscore=2, separate_day_night=True, repeat=False)
+        pd.testing.assert_series_equal(sod.last_flag, given.last_flag)
+        # All night: the strict nighttime limits apply to every record.
+        night = StepwiseOutlierDetection(dfin=sod.dfin.assign(NIGHTTIME=1), col='TA', night='NIGHTTIME',
+                                         **self.COORDS)
+        for test in ('abslim', 'hampel'):
+            if test == 'abslim':
+                night.flag_outliers_abslim_test(separate_day_night=True, minval_daytime=-1e9,
+                                                maxval_daytime=1e9, minval_nighttime=0,
+                                                maxval_nighttime=11)
+            else:
+                night.flag_outliers_hampel_test(window_length=48, n_sigma_daytime=1e9,
+                                                n_sigma_nighttime=1, separate_day_night=True,
+                                                repeat=False)
+            self.assertTrue(night.last_flag.eq(2).any(), test)
+        night.flag_outliers_abslim_test(separate_day_night=True, minval_daytime=-1e9,
+                                        maxval_daytime=1e9, minval_nighttime=0, maxval_nighttime=11)
+        values = night.series_hires_cleaned
+        self.assertTrue(night.last_flag[values > 11].eq(2).all())
+
+    def test_night_flag_must_cover_every_record(self):
+        from diive.preprocessing.outlier_detection import StepwiseOutlierDetection
+        sod = self._sod()
+        night = pd.Series(1.0, index=sod.dfin.index).iloc[:-5]
+        sod = StepwiseOutlierDetection(dfin=sod.dfin, col='TA', night=night, **self.COORDS)
+        with self.assertRaisesRegex(ValueError, "night has no value for 5"):
+            sod.flag_outliers_zscore_test(thres_zscore=2, separate_day_night=True, repeat=False)
+
     def test_overview_counts_each_removal_once(self):
         import matplotlib
         matplotlib.use('Agg')

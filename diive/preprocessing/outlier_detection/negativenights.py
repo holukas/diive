@@ -64,6 +64,7 @@ class NegativeNights(FlagBase):
                  lon: float,
                  utc_offset: int,
                  nighttime_threshold: float = 20,
+                 night: Series | None = None,
                  z: float = 2.0,
                  min_records: int = 6,
                  idstr: str = None,
@@ -86,6 +87,9 @@ class NegativeNights(FlagBase):
             lon: Longitude of the site.
             utc_offset: UTC offset of the timestamps in hours.
             nighttime_threshold: Potential radiation (W m-2) below which a record is nighttime.
+            night: Day/night flag (1 night, 0 day) used instead of potential radiation,
+                e.g. the ``NIGHTTIME`` column of the flux post-processing chain. ``lat``,
+                ``lon``, ``utc_offset`` and ``nighttime_threshold`` are then not used.
             z: Number of standard errors of the night median below zero beyond which the whole
                 night is removed.
             min_records: Fewest nighttime values a night needs to be tested.
@@ -116,7 +120,7 @@ class NegativeNights(FlagBase):
         self.last_upper_bound = None
         self.flag_daytime, _, self.is_daytime, self.is_nighttime = create_daytime_nighttime_flags(
             timestamp_index=self.series.index, lat=lat, lon=lon, utc_offset=utc_offset,
-            nighttime_threshold=nighttime_threshold)
+            nighttime_threshold=nighttime_threshold, night=night)
         self._nights = None
 
     @property

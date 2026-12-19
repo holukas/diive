@@ -77,6 +77,7 @@ class zScore(FlagBase):
                  lon: float = None,
                  utc_offset: int = None,
                  nighttime_threshold: float = 20,
+                 night: Series | None = None,
                  idstr: str = None,
                  thres_zscore: float = 4,
                  thres_zscore_daytime: float = None,
@@ -98,6 +99,9 @@ class zScore(FlagBase):
             utc_offset: UTC offset of timestamp_index (required if separate_day_night=True).
                 Example: 1 for UTC+01:00. Used to detect daytime/nighttime.
             nighttime_threshold: Potential radiation (W m-2) below which a record is nighttime.
+            night: Day/night flag (1 night, 0 day) used instead of potential radiation,
+                e.g. the ``NIGHTTIME`` column of the flux post-processing chain. ``lat``,
+                ``lon``, ``utc_offset`` and ``nighttime_threshold`` are then not used.
             idstr: Identifier, added as suffix to output variable names.
             thres_zscore: Z-score threshold for outlier detection (default 4).
                 Values with an absolute z-score above the threshold are flagged as outliers. Used for:
@@ -141,7 +145,7 @@ class zScore(FlagBase):
 
         if separate_day_night:
             # Day/night mode
-            if lat is None or lon is None or utc_offset is None:
+            if night is None and (lat is None or lon is None or utc_offset is None):
                 raise ValueError(
                     'lat, lon, and utc_offset are required when separate_day_night=True'
                 )
@@ -149,7 +153,7 @@ class zScore(FlagBase):
             # Detect daytime and nighttime
             self.flag_daytime, _, self.is_daytime, self.is_nighttime = (
                 create_daytime_nighttime_flags(timestamp_index=self.series.index, lat=lat, lon=lon, utc_offset=utc_offset,
-                                               nighttime_threshold=nighttime_threshold))
+                                               nighttime_threshold=nighttime_threshold, night=night))
 
     def calc(self, repeat: bool = True, progress_callback=None):
         """Calculate overall flag based on z-score thresholds.

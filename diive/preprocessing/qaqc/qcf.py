@@ -139,7 +139,8 @@ class FlagQCF:
                  swinpot_col: str = None,
                  idstr: str = None,
                  nighttime_threshold: float = 20,
-                 ustar_scenarios: list = None
+                 ustar_scenarios: list = None,
+                 night_col: str = None,
                  ):
         """Initialize QCF calculator.
 
@@ -160,13 +161,18 @@ class FlagQCF:
                 separation. If provided, enables separate acceptance thresholds for day/night.
             nighttime_threshold: Solar radiation threshold (W/m²) below which records
                 are considered nighttime. Default 20 W/m².
+            night_col: Column name of a day/night flag (1 night, 0 day), e.g. the ``NIGHTTIME``
+                column of the flux post-processing chain. It replaces ``swinpot_col`` and
+                ``nighttime_threshold`` for the day/night separation, so the QCF uses the
+                same night as the other steps. Give either ``swinpot_col`` or ``night_col``.
             ustar_scenarios: List of USTAR filtering scenario names (e.g., ['CUT_50', 'CUT_75']).
                 If provided, automatically excludes irrelevant USTAR flags for current scenario.
 
         Raises:
             ValueError: If ``ustar_scenarios`` is given and idstr does not name
                 exactly one of them.
-            KeyError: If target_col or swinpot_col column not found in DataFrame.
+            ValueError: If both ``swinpot_col`` and ``night_col`` are given.
+            KeyError: If target_col, swinpot_col or night_col column not found in DataFrame.
 
         Example:
             >>> import diive as dv, pandas as pd
@@ -178,6 +184,11 @@ class FlagQCF:
             raise KeyError(f"Column '{target_col}' not found in DataFrame")
         if swinpot_col and swinpot_col not in df.columns:
             raise KeyError(f"Column '{swinpot_col}' not found in DataFrame")
+        if night_col and night_col not in df.columns:
+            raise KeyError(f"Column '{night_col}' not found in DataFrame")
+        if swinpot_col and night_col:
+            raise ValueError("Give either swinpot_col or night_col for the day/night "
+                             "separation, not both.")
 
         self.df = df.copy()  # Original data
         self.series = df[target_col].copy()
@@ -207,7 +218,11 @@ class FlagQCF:
             self._is_record = pd.Series(True, index=df.index)
 
         # Detect daytime and nighttime
-        if self.swinpot_data is not None:
+        if night_col:
+            # float with NaN kept, as the flags from potential radiation
+            self.nighttime = df[night_col].astype(float).rename('NIGHTTIME')
+            self.daytime = (1 - self.nighttime).rename('DAYTIME')
+        elif self.swinpot_data is not None:
             self.daytime, self.nighttime = \
                 daytime_nighttime_flag_from_swinpot(swinpot=self.swinpot_data, nighttime_threshold=nighttime_threshold)
         else:
@@ -248,10 +263,11 @@ class FlagQCF:
                       target_col: str,
                       swinpot_col: str = None,
                       idstr: str = None,
-                      ustar_scenarios: list = None) -> list:
+                      ustar_scenarios: list = None,
+                      night_col: str = None) -> list:
         """The columns of *df* that FlagQCF reads, in the order of *df*.
 
-        These are the target, the potential radiation and the test flags that
+        These are the target, the potential radiation or day/night flag and the test flags that
         would be used. ``FlagQCF(df=df[FlagQCF.input_columns(df, ...)], ...)``
         gives the same flags and results as the full frame, while the instance
         keeps a copy of these columns only. ``get()`` then returns these columns
@@ -259,7 +275,7 @@ class FlagQCF:
 
         Args:
             df: Frame the flags would be taken from.
-            target_col, swinpot_col, idstr, ustar_scenarios: As for ``FlagQCF``.
+            target_col, swinpot_col, idstr, ustar_scenarios, night_col: As for ``FlagQCF``.
 
         Returns:
             Column names, a subset of ``df.columns``.
@@ -269,6 +285,8 @@ class FlagQCF:
         wanted.add(target_col)
         if swinpot_col:
             wanted.add(swinpot_col)
+        if night_col:
+            wanted.add(night_col)
         return [c for c in df.columns if c in wanted]
 
     @property

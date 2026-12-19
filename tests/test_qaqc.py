@@ -187,6 +187,39 @@ class TestFlagQCFDayNight(unittest.TestCase):
                          int(per_period['OVERALL']))
 
 
+class TestFlagQCFNightCol(unittest.TestCase):
+    """``night_col``: a given day/night flag replaces potential radiation."""
+
+    def test_same_flag_same_result(self):
+        from diive.qaqc import FlagQCF
+        df = _flag_frame(48 * 4, with_swinpot=True)
+        df['FLAG_FC_T1_TEST'] = 1.0
+        df['NIGHTTIME'] = (df['SW_IN_POT'] < 20).astype(int)
+        by_pot = FlagQCF(df=df, target_col='FC', swinpot_col='SW_IN_POT')
+        by_flag = FlagQCF(df=df, target_col='FC', night_col='NIGHTTIME')
+        for qcf in (by_pot, by_flag):
+            qcf.calculate(daytime_accept_qcf_below=1, nighttime_accept_qcf_below=2)
+        pd.testing.assert_series_equal(by_pot.flagqcf, by_flag.flagqcf)
+        pd.testing.assert_series_equal(by_pot.nighttime, by_flag.nighttime)
+        self.assertIn('NIGHTTIME', FlagQCF.input_columns(df, target_col='FC', night_col='NIGHTTIME'))
+
+    def test_given_flag_is_used(self):
+        from diive.qaqc import FlagQCF
+        df = _flag_frame(48 * 4, with_swinpot=True)
+        df['FLAG_FC_T1_TEST'] = 1.0
+        df['NIGHTTIME'] = 1  # all night: the lenient nighttime threshold keeps every QCF 1
+        qcf = FlagQCF(df=df, target_col='FC', night_col='NIGHTTIME')
+        qcf.calculate(daytime_accept_qcf_below=1, nighttime_accept_qcf_below=2)
+        self.assertEqual(set(qcf.flagqcf.astype(int)), {1})
+
+    def test_not_both(self):
+        from diive.qaqc import FlagQCF
+        df = _flag_frame(48, with_swinpot=True)
+        df['NIGHTTIME'] = 0
+        with self.assertRaises(ValueError):
+            FlagQCF(df=df, target_col='FC', swinpot_col='SW_IN_POT', night_col='NIGHTTIME')
+
+
 class TestFlagQCFReports(unittest.TestCase):
     """The three console reports, none of which had any coverage."""
 

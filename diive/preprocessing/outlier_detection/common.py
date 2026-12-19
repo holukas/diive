@@ -110,11 +110,25 @@ def window_to_records(window: int | str | None, series: Series, name: str = 'win
     return int(n_records)
 
 
-def create_daytime_nighttime_flags(timestamp_index, lat, lon, utc_offset, nighttime_threshold: float = 20):
+def create_daytime_nighttime_flags(timestamp_index, lat, lon, utc_offset, nighttime_threshold: float = 20,
+                                   night: Series | None = None):
     """Return daytime/nighttime flags (0/1 and boolean) from potential radiation for an index.
 
     A record is nighttime when its potential radiation is below ``nighttime_threshold`` (W m-2).
+
+    With ``night`` (1 night, 0 day, e.g. the ``NIGHTTIME`` column of the flux post-processing
+    chain), the flags are taken from it instead, and ``lat``, ``lon``, ``utc_offset`` and
+    ``nighttime_threshold`` are not used. It must cover every timestamp of the index.
     """
+    if night is not None:
+        night = night.reindex(timestamp_index)
+        if night.isna().any():
+            raise ValueError(f"night has no value for {int(night.isna().sum())} timestamp(s) of the "
+                             f"series. It must give 1 (night) or 0 (day) for every record.")
+        # float, as the flags from potential radiation
+        flag_nighttime = (night == 1).astype(float).rename('NIGHTTIME')
+        flag_daytime = (1 - flag_nighttime).rename('DAYTIME')
+        return flag_daytime, flag_nighttime, flag_daytime == 1, flag_nighttime == 1
     dnf = DaytimeNighttimeFlag(
         timestamp_index=timestamp_index,
         nighttime_threshold=nighttime_threshold,

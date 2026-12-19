@@ -85,6 +85,7 @@ class AbsoluteLimits(FlagBase):
                  lon: float = None,
                  utc_offset: int = None,
                  nighttime_threshold: float = 20,
+                 night: Series | None = None,
                  idstr: str = None,
                  showplot: bool = False,
                  verbose: bool = False,
@@ -115,6 +116,9 @@ class AbsoluteLimits(FlagBase):
             utc_offset: UTC offset of timestamp_index (required for day/night mode).
                 Example: 1 for UTC+01:00
             nighttime_threshold: Potential radiation (W m-2) below which a record is nighttime.
+            night: Day/night flag (1 night, 0 day) used instead of potential radiation,
+                e.g. the ``NIGHTTIME`` column of the flux post-processing chain. ``lat``,
+                ``lon``, ``utc_offset`` and ``nighttime_threshold`` are then not used.
             idstr: Identifier, added as suffix to output variable names.
             showplot: Show plot with removed data points.
             verbose: More text output to console if True.
@@ -160,7 +164,7 @@ class AbsoluteLimits(FlagBase):
                     f"Set minval and maxval to cover both periods, or give the "
                     f"per-period limits explicitly."
                 )
-            if lat is None or lon is None or utc_offset is None:
+            if night is None and (lat is None or lon is None or utc_offset is None):
                 raise ValueError(
                     "lat, lon, and utc_offset are required for daytime/nighttime "
                     "detection (separate_day_night=True)"
@@ -171,7 +175,7 @@ class AbsoluteLimits(FlagBase):
                 create_daytime_nighttime_flags(
                     timestamp_index=self.series.index,
                     lat=lat, lon=lon, utc_offset=utc_offset,
-                    nighttime_threshold=nighttime_threshold
+                    nighttime_threshold=nighttime_threshold, night=night
                 )
             )
         else:

@@ -138,6 +138,7 @@ class LocalOutlierFactor(FlagBase):
                  lon: float = None,
                  utc_offset: int = None,
                  nighttime_threshold: float = 20,
+                 night: Series | None = None,
                  showplot: bool = False,
                  verbose: bool = False,
                  n_jobs: int = 1,
@@ -165,6 +166,9 @@ class LocalOutlierFactor(FlagBase):
             lon: Longitude of location as float (e.g., 9.790639). Required if separate_day_night=True.
             utc_offset: UTC offset in hours for sun position calculations. Required if separate_day_night=True.
             nighttime_threshold: Potential radiation (W m-2) below which a record is nighttime.
+            night: Day/night flag (1 night, 0 day) used instead of potential radiation,
+                e.g. the ``NIGHTTIME`` column of the flux post-processing chain. ``lat``,
+                ``lon``, ``utc_offset`` and ``nighttime_threshold`` are then not used.
             showplot: Show plot with results from the outlier detection.
             verbose: Print more text output.
             n_jobs: The number of parallel jobs to run for neighbors search. None means 1
@@ -194,12 +198,12 @@ class LocalOutlierFactor(FlagBase):
         self.is_daytime = None
 
         if self.separate_day_night:
-            if lat is None or lon is None or utc_offset is None:
+            if night is None and (lat is None or lon is None or utc_offset is None):
                 raise ValueError("lat, lon, and utc_offset are required when separate_day_night=True")
             self.flag_daytime, flag_nighttime, self.is_daytime, self.is_nighttime = (
                 create_daytime_nighttime_flags(timestamp_index=self.series.index, lat=lat, lon=lon,
                                                utc_offset=utc_offset,
-                                               nighttime_threshold=nighttime_threshold))
+                                               nighttime_threshold=nighttime_threshold, night=night))
 
     def calc(self, repeat: bool = False, progress_callback=None):
         """Calculate overall flag, based on individual flags from multiple iterations.

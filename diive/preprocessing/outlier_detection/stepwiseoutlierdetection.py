@@ -76,11 +76,17 @@ class StepwiseOutlierDetection:
             idstr: str = None,
             output_middle_timestamp: bool = True,
             nighttime_threshold: float = 20,
+            night: Series | str | None = None,
     ):
         """Set up stepwise outlier detection. See the class docstring.
 
         ``nighttime_threshold`` is the potential radiation (W m-2) below which a record is
         nighttime, for every test that treats day and night separately.
+
+        ``night`` is a day/night flag (1 night, 0 day), a Series or a column of ``dfin``. When
+        given, every test that treats day and night separately uses it instead of potential
+        radiation, so all tests share one night. The flux post-processing chain passes its
+        ``NIGHTTIME`` column here.
         """
         self.dfin = dfin.copy()
         self.col = col
@@ -100,6 +106,9 @@ class StepwiseOutlierDetection:
         self._flags, \
             self._series_hires_cleaned, \
             self._series_hires_orig = self._setup()
+
+        # On the timestamps of the sanitized series, as the tests read it.
+        self.night = self._like_series(night, 'night') if night is not None else None
 
         # Returned variables
         self._last_flag = pd.DataFrame()  # Flag of most recent QC test
@@ -163,6 +172,8 @@ class StepwiseOutlierDetection:
         """
         if kwargs.get('lat') is not None:
             kwargs.setdefault('nighttime_threshold', self.nighttime_threshold)
+            if self.night is not None:
+                kwargs.setdefault('night', self.night)
         flagtest = cls(series=self._series_hires_cleaned.copy(), **kwargs)
         flagtest.calc(**calc_kwargs)
         self._record_last(flagtest)
