@@ -621,7 +621,8 @@ def run_level41_xgb_wetnight(
     each year (see
     :class:`~diive.gapfilling.wetnight.LongTermGapFillingXGBoostWetNightTS`). Use it for an
     open-path analyser, which cannot measure in rain and fog and whose machine-learning fill
-    of these nights is too low. Night is the night flag of the chain (``NIGHTTIME``).
+    of these nights is too low. Night is the night flag of the chain (``NIGHTTIME``, potential
+    radiation below ``nighttime_threshold``).
 
     The columns end in ``_gfXGWN``, so this can run next to :func:`run_level41_xgb`
     (``_gfXG``) for a comparison. Flag 3 marks the wet night gaps filled from the model.
@@ -651,10 +652,10 @@ def run_level41_xgb_wetnight(
             raise KeyError(f"{name}: column {v!r} not found in data.full_df.")
         return data.full_df[v]
 
-    if 'NIGHTTIME' not in data.fpc_df.columns:
-        raise KeyError("The night flag NIGHTTIME is missing in data.fpc_df.")
+    if data.meta.night_col not in data.fpc_df.columns:
+        raise KeyError(f"The night flag {data.meta.night_col} is missing in data.fpc_df.")
     factory = partial(LongTermGapFillingXGBoostWetNightTS, wet=_series(wet, 'wet'), ta=_series(ta, 'ta'),
-                      night=data.fpc_df['NIGHTTIME'] == 1, dry=_series(dry, 'dry'), min_records=min_records)
+                      night=data.fpc_df[data.meta.night_col] == 1, dry=_series(dry, 'dry'), min_records=min_records)
     return _run_level41_ml(
         data,
         model_factory=factory,

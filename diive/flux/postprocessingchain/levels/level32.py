@@ -23,7 +23,6 @@ from diive.flux.postprocessingchain.levels._rerun import (
     record_added_columns,
 )
 from diive.preprocessing.outlier_detection import StepwiseOutlierDetection
-from diive.preprocessing.outlier_detection.common import create_daytime_nighttime_flags
 
 
 def nighttime_uncertainty(
@@ -61,8 +60,8 @@ def nighttime_uncertainty(
       widen their own uncertainty and pass the test; in a month of nights they hardly move the
       median.
 
-    Nighttime is defined as in the negative-nighttime test: potential radiation below the
-    detector's ``nighttime_threshold``, so POOLED and the table judge the records the test judges.
+    Nighttime is the chain's ``NIGHTTIME`` flag, which the detector passes to the negative-nighttime
+    test, so POOLED and the table judge the records the test judges.
 
     PAS20 and POOLED are computed from the series the detector holds now, so call this after the
     other outlier tests have been accepted: outliers would otherwise widen them. Records without a value
@@ -125,12 +124,11 @@ def nighttime_uncertainty(
                         'PAS20': pas.randunc_series.reindex(series.index).where(has)})
     out['MAX'] = out[['FS', 'PAS20']].max(axis=1)
 
-    # The night of the negative-nighttime test (potential radiation), not the chain's NIGHTTIME,
-    # which uses measured SW_IN when it is given.
-    *_, night = create_daytime_nighttime_flags(
-        timestamp_index=series.index, lat=outlier_detector.site_lat, lon=outlier_detector.site_lon,
-        utc_offset=outlier_detector.utc_offset,
-        nighttime_threshold=outlier_detector.nighttime_threshold)
+    # The night of the negative-nighttime test: the chain's NIGHTTIME flag, held by the detector.
+    if outlier_detector.night is None:
+        raise ValueError("outlier_detector has no night flag. Build it with "
+                         "make_level32_detector(data).")
+    night = outlier_detector.night.reindex(series.index) == 1
     value = series[night.to_numpy() & has.to_numpy()]
     out['POOLED'] = _pooled_spread(value, pooled_days).reindex(series.index)
     table = _table()
@@ -184,8 +182,10 @@ def make_level32_detector(
     """
     Factory for a Level-3.2 ``StepwiseOutlierDetection`` wired to ``data``.
 
-    Uses the correct ``dfin``, ``col``, site coordinates and ``idstr='L3.2'``
-    so the user doesn't have to reproduce that wiring by hand.
+    Uses the correct ``dfin``, ``col``, site coordinates, ``idstr='L3.2'`` and
+    the chain's ``NIGHTTIME`` flag, so the user doesn't have to reproduce that
+    wiring by hand. Every test that treats day and night separately, and the
+    negative-nighttime tests, use ``NIGHTTIME``: the same night as the QCF.
 
     **Returns a tuple ``(data, sod)``.** The returned ``data`` is normally the
     same container the caller passed in, *except* in the re-run case below.
@@ -236,6 +236,7 @@ def make_level32_detector(
         utc_offset=data.meta.utc_offset,
         idstr='L3.2',
         nighttime_threshold=data.meta.nighttime_threshold,
+        night=data.meta.night_col,
     )
     return data, sod
 

@@ -971,7 +971,7 @@ def _comparison_frame(data, ustar_scenario: str, methods: tuple) -> DataFrame:
                              f"Methods that ran: {list(gf)}")
     measured = data.fpc_df[ngf[a][ustar_scenario]]
     df = DataFrame({'a': data.fpc_df[gf[a][ustar_scenario]], 'b': data.fpc_df[gf[b][ustar_scenario]],
-                    'measured': measured, 'night': data.fpc_df['NIGHTTIME'] == 1,
+                    'measured': measured, 'night': data.fpc_df[data.meta.night_col] == 1,
                     'gap_length': _gap_lengths(measured)})
     df['both'] = df['a'].notna() & df['b'].notna()
     df['gap'] = measured.isna() & df['both']
@@ -1391,7 +1391,7 @@ def _quality_classes(data, ustar_scenario: str | None, method: str | None = None
     return dict(scenario=scenario, name=_scenario_name(data, scenario), best=best, used=used,
                 qcf1=used.where(best.isna()),
                 rejected=rejected, filled=filled, method=method,
-                night=data.fpc_df['NIGHTTIME'] == 1, flux=data._flux_varname(scenario))
+                night=data.fpc_df[data.meta.night_col] == 1, flux=data._flux_varname(scenario))
 
 
 def _gapfilling_input(data) -> dict:
@@ -1407,7 +1407,7 @@ def _gapfilling_input(data) -> dict:
     passed = data.levels.filteredseries_level32_qcf
     passed = passed.notna() if passed is not None else measured
     return dict(used=used, best=data.levels.filteredseries_level33_hq, measured=measured,
-                passed=passed, night=data.fpc_df['NIGHTTIME'] == 1)
+                passed=passed, night=data.fpc_df[data.meta.night_col] == 1)
 
 
 def report_gapfilling_input(data, verbose: int | bool | None = None) -> DataFrame:

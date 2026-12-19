@@ -472,20 +472,24 @@ class TestFluxPostProcessingChainLevel2(unittest.TestCase):
         self.assertLessEqual(strict.filteredseries.dropna().count(),
                              lenient.filteredseries.dropna().count())
 
-    def test_measured_swin_drives_day_night_through_l33(self):
-        """With ``swin_col``, L2 to L3.3 run and their day/night split follows SW_IN (L442)."""
+    def test_one_night_flag_through_l33(self):
+        """NIGHTTIME is SW_IN_POT below the threshold, and every level's QCF and the L3.2 tests use it."""
         from diive.flux.postprocessingchain import (
             run_level2, run_level31, make_level32_detector, run_level32,
             run_level33_constant_ustar,
         )
 
-        data = self._init_data(swin_col='SW_IN_1_1_1')
-        self.assertEqual(data.meta.swinpot_col, 'SW_IN_1_1_1')
-        self.assertNotIn('SW_IN_POT', data.fpc_df.columns)
+        data = self._init_data(nighttime_threshold=50)
+        night = (data.fpc_df['SW_IN_POT'] < 50).astype(int)
+        self.assertTrue(data.fpc_df['NIGHTTIME'].astype(int).equals(night))
+        self.assertTrue(data.full_df['NIGHTTIME'].astype(int).equals(night))
+        self.assertTrue((data.fpc_df['DAYTIME'] == 1 - data.fpc_df['NIGHTTIME']).all())
+        self.assertEqual(data.meta.night_col, 'NIGHTTIME')
 
         d = run_level2(data, ssitc={'apply': True, 'setflag_timeperiod': None})
         d = run_level31(d, gapfill_storage_term=True)
         d, sod = make_level32_detector(d)
+        self.assertTrue(sod.night.astype(int).equals(night))
         sod.flag_outliers_abslim_test(
             separate_day_night=True,
             minval_daytime=-50, maxval_daytime=50, minval_nighttime=-50, maxval_nighttime=50,
@@ -496,19 +500,32 @@ class TestFluxPostProcessingChainLevel2(unittest.TestCase):
             d, thresholds=[0.05], threshold_labels=['CUT_50'], showplot=False)
         self.assertEqual(d.level_ids, ['L2', 'L3.1', 'L3.2', 'L3.3'])
 
-        # Night is measured SW_IN below the threshold (20 W m-2), in the chain's
-        # flag and in the QCF of every level.
-        swin = d.fpc_df['SW_IN_1_1_1'].dropna()
-        night = (swin < 20).astype(int)
-        for nighttime in (d.fpc_df['NIGHTTIME'], d.levels.level2_qcf.nighttime,
-                          d.levels.level32_qcf.nighttime,
+        for nighttime in (d.levels.level2_qcf.nighttime, d.levels.level32_qcf.nighttime,
                           d.levels.level33_qcf['CUT_50'].nighttime):
-            self.assertTrue(nighttime.reindex(swin.index).astype(int).equals(night))
+            self.assertTrue(nighttime.astype(int).equals(night))
+        self.assertIn('NIGHTTIME', d.merged_df(verbose=0).columns)
 
-        # The split differs from the default one from potential radiation.
-        default = self._init_data()
-        self.assertFalse(default.fpc_df['NIGHTTIME'].reindex(swin.index)
-                         .astype(int).equals(night))
+    def test_l32_tests_read_the_chain_night(self):
+        """A changed NIGHTTIME reaches the L3.2 day/night tests: they do not compute their own night."""
+        from dataclasses import replace
+        from diive.flux.postprocessingchain import run_level2, run_level31, make_level32_detector
+
+        d = run_level31(run_level2(self._init_data(), ssitc={'apply': True, 'setflag_timeperiod': None}),
+                        gapfill_storage_term=True)
+        d = replace(d, fpc_df=d.fpc_df.assign(NIGHTTIME=1))
+        d, sod = make_level32_detector(d)
+        sod.flag_outliers_abslim_test(
+            separate_day_night=True, minval_daytime=-1e9, maxval_daytime=1e9,
+            minval_nighttime=0, maxval_nighttime=0, showplot=False, verbose=False)
+        flag = sod.last_flag
+        measured = sod.series_hires_cleaned.notna() & (sod.series_hires_cleaned != 0)
+        # All records are night now, so the strict nighttime limits reject every nonzero value.
+        self.assertTrue((flag[measured] == 2).all())
+
+    def test_swin_col_removed(self):
+        """swin_col was removed: the chain's night always comes from SW_IN_POT."""
+        with self.assertRaisesRegex(TypeError, "swin_col' was removed"):
+            self._init_data(swin_col='SW_IN_1_1_1')
 
 
 class TestRerunCascade(unittest.TestCase):
@@ -1294,18 +1311,13 @@ class TestChainReports(unittest.TestCase):
         import numpy as np
         import pandas as pd
         from diive.flux.postprocessingchain import make_level32_detector, nighttime_uncertainty
-        from diive.preprocessing.outlier_detection.common import create_daytime_nighttime_flags
         args = dict(randunc_col='FC_RANDUNC_HF', ta='TA_1_1_1', vpd='VPD_kPa', swin='SW_IN_1_1_1',
                     verbose=0)
         data, sod = make_level32_detector(self.data)
         clean = nighttime_uncertainty(data, sod, **args)['POOLED']
-        # Night as in the negative-nighttime test: potential radiation, not the chain's NIGHTTIME
-        # from measured SW_IN (L424).
+        # Night as in the negative-nighttime test: the chain's NIGHTTIME flag (L424).
         series = sod.series_hires_cleaned
-        *_, night = create_daytime_nighttime_flags(
-            series.index, lat=sod.site_lat, lon=sod.site_lon, utc_offset=sod.utc_offset,
-            nighttime_threshold=sod.nighttime_threshold)
-        night = pd.Series(night.to_numpy(), index=series.index)
+        night = data.fpc_df['NIGHTTIME'].reindex(series.index) == 1
         self.assertFalse(clean[~night].notna().any())
         # 1.4826 x MAD of the night values within 15 days, at records across the year (L424).
         values = series[night & series.notna()]

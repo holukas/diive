@@ -73,14 +73,13 @@ def finalize_level(
     # frame each one held a copy of it, once per level and USTAR scenario
     # (1.2 GB per year with the 43 REF scenarios, #450).
     qcf_cols = FlagQCF.input_columns(
-        fpc_df, target_col=run_qcf_on_col, swinpot_col=data.meta.swinpot_col,
+        fpc_df, target_col=run_qcf_on_col, night_col=data.meta.night_col,
         idstr=idstr, ustar_scenarios=ustar_scenarios)
     qcf = FlagQCF(
         target_col=run_qcf_on_col,
         df=fpc_df[qcf_cols],
         idstr=idstr,
-        swinpot_col=data.meta.swinpot_col,
-        nighttime_threshold=data.meta.nighttime_threshold,
+        night_col=data.meta.night_col,
         ustar_scenarios=ustar_scenarios,
         outname=outname,
     )

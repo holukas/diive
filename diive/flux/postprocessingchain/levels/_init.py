@@ -3,7 +3,7 @@ LEVEL INIT: BUILD INITIAL FLUXLEVELDATA CONTAINER
 ==================================================
 
 Constructs a ``FluxLevelData`` from raw EddyPro data: adds potential
-radiation, day/night flags, and assembles the frozen ``FluxMeta`` record.
+radiation and the day/night flags, and assembles the frozen ``FluxMeta`` record.
 
 Part of the diive library: https://github.com/holukas/diive
 """
@@ -15,7 +15,7 @@ from pandas import DataFrame
 from diive.core.utils.console import detail, info, rule
 from diive.variables import daytime_nighttime_flag_from_swinpot
 from diive.variables.radiation import potrad
-from diive.flux.postprocessingchain.container import FluxLevelData, FluxMeta
+from diive.flux.postprocessingchain.container import NIGHTTIME_COL, FluxLevelData, FluxMeta
 from diive.flux.lowres.common import detect_fluxbasevar
 
 
@@ -29,14 +29,25 @@ def init_flux_data(
         daytime_accept_qcf_below: int = 1,
         nighttime_accept_qcf_below: int = 1,
         ustarcol: str = 'USTAR',
-        swin_col: str | None = None,
+        **legacy,
 ) -> FluxLevelData:
     """
     Build the initial FluxLevelData container from raw EddyPro data.
 
-    Adds potential radiation and day/night flags to the working dataframe,
-    assembles the frozen FluxMeta record, and returns a FluxLevelData ready
-    for the first level callable.
+    Adds potential radiation (``SW_IN_POT``) and the day/night flags
+    ``NIGHTTIME`` and ``DAYTIME`` to the working dataframe, assembles the frozen
+    FluxMeta record, and returns a FluxLevelData ready for the first level
+    callable.
+
+    ``NIGHTTIME`` is 1 where ``SW_IN_POT`` is below ``nighttime_threshold`` and
+    0 elsewhere (``DAYTIME`` is the opposite). ``SW_IN_POT`` is never missing,
+    so every record is day or night. ``NIGHTTIME`` is the one night of all diive
+    steps of the chain: the day/night QCF settings, the Level-3.2 tests for day
+    and night and for negative values at night, the wet-night gap-filling and
+    the reports. It is part of the output (``merged_df()``). A ``NIGHT`` column
+    of the input (EddyPro) is not used or changed. The published methods (USTAR
+    detection, MDS, partitioning) keep their own night, as in ONEFlux and
+    REddyProc.
 
     Args:
         df: Input DataFrame containing flux and meteorological data.
@@ -45,7 +56,7 @@ def init_flux_data(
         site_lon: Site longitude (decimal degrees).
         utc_offset: UTC offset in hours.
         nighttime_threshold: Potential radiation threshold (W m-2) below
-            which records are treated as nighttime. Defaults to 20.
+            which records are nighttime (``NIGHTTIME`` = 1). Defaults to 20.
         daytime_accept_qcf_below: QCF threshold for daytime data retention.
             Records with QCF **below** this value are kept; those at or above
             are set to NaN.  Allowed values:
@@ -66,27 +77,16 @@ def init_flux_data(
             applied to nighttime records.  Defaults to 1.  Set to 2 for the
             conventional FLUXNET treatment.
         ustarcol: Name of the friction velocity column. Defaults to 'USTAR'.
-        swin_col: Optional name of a measured shortwave-incoming radiation
-            column in ``df`` (W m-2) to use as the source for day / night
-            flag derivation. When ``None`` (default), the chain computes
-            potential shortwave radiation from ``site_lat`` / ``site_lon`` /
-            ``utc_offset`` via :func:`~diive.variables.radiation.potrad` and
-            writes it under the name ``SW_IN_POT`` — this is the
-            recommended choice because potential radiation is cloud- and
-            sensor-independent and gives reliable diurnal classification
-            even under heavy cloud cover. Override this only when you have
-            a deliberate reason (e.g. high-latitude topographic shadowing
-            that ``potrad`` cannot resolve, or a pre-validated site-specific
-            day / night source). The supplied column is then used directly
-            (no copy renamed to ``SW_IN_POT``) — ``data.meta.swinpot_col``
-            stores whichever column name actually drives the flags.
 
     Returns:
         FluxLevelData ready to be passed to run_level2().
 
     Raises:
         ValueError: If ``df.index`` has no frequency set and its time
-            resolution cannot be detected.
+            resolution cannot be detected, or if ``df`` already has a column
+            ``SW_IN_POT``, ``DAYTIME`` or ``NIGHTTIME``.
+        TypeError: For ``swin_col``, which was removed: the day/night flags
+            always come from ``SW_IN_POT``.
 
     Note:
         **Regular time grid:** the levels need a timestamp index without
@@ -111,9 +111,16 @@ def init_flux_data(
         gap-filling results use ``NEE`` as the base name.  For any other flux
         (e.g. ``'LE'``, ``'H'``, ``'FCH4'``), the original column name is kept.
     """
+    if 'swin_col' in legacy:
+        raise TypeError(
+            "init_flux_data(): 'swin_col' was removed. The chain's day/night flag NIGHTTIME "
+            "always comes from potential radiation (SW_IN_POT below nighttime_threshold), "
+            "so every step of the chain uses the same night and no record is without one.")
+    if legacy:
+        raise TypeError(f"init_flux_data() got an unexpected keyword argument "
+                        f"'{next(iter(legacy))}'")
+
     required = [fluxcol, ustarcol]
-    if swin_col is not None:
-        required.append(swin_col)
     missing = [c for c in required if c not in df.columns]
     if missing:
         raise KeyError(
@@ -124,17 +131,13 @@ def init_flux_data(
     # Reserved column names this function computes and writes into full_df.
     # full_df is the read-only driver source for downstream levels; silently
     # overwriting a user-supplied column with the same name would mean the
-    # user's data is replaced by ours without them noticing. ``SW_IN_POT`` is
-    # only reserved when we are about to compute potential radiation (i.e.
-    # the user did NOT supply their own ``swin_col``).
-    reserved = ('DAYTIME', 'NIGHTTIME')
-    if swin_col is None:
-        reserved = ('SW_IN_POT', *reserved)
+    # user's data is replaced by ours without them noticing.
+    reserved = ('SW_IN_POT', 'DAYTIME', NIGHTTIME_COL)
     conflicts = [c for c in reserved if c in df.columns]
     if conflicts:
         raise ValueError(
             f"Input df already contains reserved column(s) {conflicts}. "
-            f"init_flux_data() computes these from the day/night source and "
+            f"init_flux_data() computes these from the site coordinates and "
             f"writes them into full_df, which is treated as a read-only "
             f"driver source by later levels. Rename or drop these columns "
             f"before calling init_flux_data()."
@@ -213,42 +216,23 @@ def init_flux_data(
     # Working dataframe: flux + ustar only at this stage
     fpc_df = full_df[[fluxcol, ustarcol]].copy()
 
-    # Day/night source: by default we compute potential shortwave-incoming
-    # radiation from lat/lon/UTC offset (cloud- and sensor-independent). If
-    # the user supplied a measured ``swin_col`` we use that directly — they
-    # have a deliberate reason (e.g. topographic shadowing not captured by
-    # potrad). Either way the chain writes ``DAYTIME`` / ``NIGHTTIME`` flags
-    # derived from this source; ``meta.swinpot_col`` records whichever
-    # column actually drives them.
-    new_cols_to_mirror: list[str] = []
-    if swin_col is None:
-        swinpot = potrad(timestamp_index=fpc_df.index,
-                          lat=site_lat, lon=site_lon, utc_offset=utc_offset)
-        swinpot_col = str(swinpot.name)
-        fpc_df[swinpot_col] = swinpot
-        new_cols_to_mirror.append(swinpot_col)
-        info(f"Potential radiation calculated ({swinpot_col})")
-        daynight_source = swinpot
-    else:
-        swinpot_col = swin_col
-        # Already in full_df, but FlagQCF reads the day/night source from
-        # fpc_df, as it reads SW_IN_POT (L442).
-        fpc_df[swinpot_col] = full_df[swin_col].copy()
-        daynight_source = fpc_df[swinpot_col]
-        info(f"Using measured SW_IN column {swin_col!r} for day/night flags")
-
+    # One night for all diive steps of the chain: potential radiation below the
+    # threshold. Potential radiation is never missing, so every record is day or
+    # night. FlagQCF and the Level-3.2 tests read NIGHTTIME from fpc_df.
+    swinpot = potrad(timestamp_index=fpc_df.index,
+                     lat=site_lat, lon=site_lon, utc_offset=utc_offset)
+    swinpot_col = str(swinpot.name)
+    fpc_df[swinpot_col] = swinpot
+    info(f"Potential radiation calculated ({swinpot_col})")
     daytime_flag, nighttime_flag = daytime_nighttime_flag_from_swinpot(
-        swinpot=daynight_source,
-        nighttime_threshold=nighttime_threshold,
-        daytime_col='DAYTIME',
-        nighttime_col='NIGHTTIME')
-    daytime_flag_col = str(daytime_flag.name)
-    nighttime_flag_col = str(nighttime_flag.name)
-    info(f"Day/night flags: {daytime_flag_col}, {nighttime_flag_col}")
-
-    fpc_df[daytime_flag_col] = daytime_flag.copy()
-    fpc_df[nighttime_flag_col] = nighttime_flag.copy()
-    new_cols_to_mirror.extend([daytime_flag_col, nighttime_flag_col])
+        swinpot=swinpot, nighttime_threshold=nighttime_threshold,
+        daytime_col='DAYTIME', nighttime_col=NIGHTTIME_COL)
+    fpc_df[str(daytime_flag.name)] = daytime_flag
+    fpc_df[NIGHTTIME_COL] = nighttime_flag
+    n_night = int(nighttime_flag.sum())
+    info(f"Day/night flag {NIGHTTIME_COL}: 1 where {swinpot_col} < {nighttime_threshold} W m-2 "
+         f"({n_night:,} night, {len(fpc_df) - n_night:,} day records)")
+    new_cols_to_mirror = [swinpot_col, str(daytime_flag.name), NIGHTTIME_COL]
 
     # Mirror new columns back into full_df so they are available as ML
     # features in later levels. Reserved-name check above guarantees these

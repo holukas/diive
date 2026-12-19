@@ -17,6 +17,10 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
+# The chain's day/night flag (1 night, 0 day), made by init_flux_data from potential
+# radiation. Every diive step of the chain reads it; published methods keep their own night.
+NIGHTTIME_COL = 'NIGHTTIME'
+
 if TYPE_CHECKING:
     # Type-checking only: gap_stats() imports GapStats inside the function so
     # this module does not pull diive.analysis in at runtime.
@@ -562,6 +566,7 @@ class FluxMeta:
     daytime_accept_qcf_below: int
     nighttime_accept_qcf_below: int
     outname: str
+    night_col: str = NIGHTTIME_COL
 
 
 @dataclass
@@ -947,13 +952,11 @@ class FluxLevelData:
             f"Total records: {len(self.fpc_df)}",
         ]
 
-        # Try to pull daytime / nighttime masks from fpc_df
-        daytime_col = 'DAYTIME'
-        nighttime_col = 'NIGHTTIME'
-        has_dn = daytime_col in self.fpc_df.columns and nighttime_col in self.fpc_df.columns
+        # Day / night masks from the chain's NIGHTTIME flag
+        has_dn = m.night_col in self.fpc_df.columns
         if has_dn:
-            day_mask = self.fpc_df[daytime_col] == 1
-            night_mask = self.fpc_df[nighttime_col] == 1
+            night_mask = self.fpc_df[m.night_col] == 1
+            day_mask = self.fpc_df[m.night_col] == 0
             lines.append(f"  Daytime records:    {int(day_mask.sum())}")
             lines.append(f"  Nighttime records:  {int(night_mask.sum())}")
         lines.append("")
