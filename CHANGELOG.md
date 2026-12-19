@@ -123,6 +123,11 @@ site, with source-area contour lines.*
 - **Notebook:** `FluxPostProcessingChain.ipynb` runs a full year with storage screening, the
   negative-night test, USTAR detection, both partitioning methods and the uncertainty.
 - **Dependencies:** numba is a direct dependency, below 0.63 on Intel Macs.
+- **One night in the flux chain:** the QCF, the Level-3.2 tests, the wet-night gap-filling and the
+  reports all use the chain's flag `NIGHTTIME` (`SW_IN_POT` below `nighttime_threshold`), which is
+  exported with the results ([#460](https://github.com/holukas/diive/issues/460)).
+- **Given day/night flag:** `FlagQCF(night_col=...)` and `StepwiseOutlierDetection(night=...)`
+  take a day/night flag in place of potential radiation.
 
 ### Deprecated
 
@@ -135,14 +140,14 @@ site, with source-area contour lines.*
 
 - **Workbench notebooks:** the old test and site notebooks in `notebooks/Workbench` are no longer in
   the repository.
+- **`init_flux_data(swin_col=...)`:** the chain's night always comes from `SW_IN_POT`, so the QCF
+  and Level 3.2 use the same night ([#460](https://github.com/holukas/diive/issues/460)).
 
 ### Fixed
 
 - **Time lag plot:** the time series uses the histogram range, so negative lags are visible.
 - **START or END timestamps:** `init_flux_data` moves the index to `TIMESTAMP_MIDDLE`, so Level 3.2
   no longer fails and day and night are correct.
-- **Measured radiation for day and night:** `init_flux_data(swin_col=...)` no longer stops Level 2
-  with a KeyError.
 - **Memory of the flux chain:** Level 3.3 with the REF scenarios uses about 0.19 GB instead of 1.2 GB
   per year of half-hourly data ([#450](https://github.com/holukas/diive/issues/450)).
 - **Z-score increments at gaps (changes results):** `zScoreIncrements` now tests records next to a

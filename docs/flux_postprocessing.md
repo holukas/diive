@@ -19,6 +19,26 @@ The chain follows the levels of the Swiss FluxNet flux processing chain:
 Each step takes the chain container and returns a new one, so a step can be repeated without
 running the earlier ones again.
 
+(day-and-night)=
+## Day and night
+
+`init_flux_data` calculates the potential radiation `SW_IN_POT` from the site coordinates and adds
+the day/night flag `NIGHTTIME`: 1 where `SW_IN_POT` is below `nighttime_threshold` (20 W m-2), 0
+elsewhere (`DAYTIME` is the opposite). `SW_IN_POT` is never missing, so every record is day or
+night. All diive steps of the chain use this one flag:
+
+- the QCF of every level, with `daytime_accept_qcf_below` and `nighttime_accept_qcf_below`;
+- the Level-3.2 tests for day and night, and the tests for negative values at night;
+- the wet-night gap-filling (`run_level41_xgb_wetnight`);
+- the reports that split day and night.
+
+`NIGHTTIME` is part of the output (`merged_df()`). The `NIGHT` column of the EddyPro FLUXNET output
+uses another rule; the chain does not use or change it.
+
+The published methods keep their own night, with the measured `SW_IN`, so that their results stay
+the same as in ONEFlux and REddyProc: the USTAR detection, the MDS gap-filling and the
+partitioning. Their thresholds are in their docstrings.
+
 (storage-term)=
 ## Level 3.1: storage term
 
@@ -137,7 +157,8 @@ above. Random noise around a small respiration still pushes some records below z
 value is plausible if it lies within a few times the noise of zero. Removing every negative value
 would cut off one side of the noise and raise the nighttime flux. `flag_outliers_negative_night_test`
 therefore removes only nighttime values below `-z` times an uncertainty. Daytime values are not
-tested, because by day both signs are real, and high nighttime values are real respiration.
+tested, because by day both signs are real, and high nighttime values are real respiration. Night is
+the chain's `NIGHTTIME` flag, as for the QCF.
 
 `nighttime_uncertainty` gives four uncertainties to choose from:
 
@@ -282,7 +303,7 @@ respiration, which a temperature response fitted to the dry nights describes wit
   dry nights. A year with fewer dry nights than that keeps the XGBoost fill.
 - **Wet is the caller's choice.** `wet` (and optionally `dry`) are boolean series or columns, for
   example rain in the previous hours, a wet-window signal of the analyser or an overcast sky. Night
-  is the night flag of the chain.
+  is the night flag of the chain, `NIGHTTIME` (see "Day and night" above).
 - **Output.** The columns end in `_gfXGWN`, so the method can run next to `run_level41_xgb`
   (`_gfXG`) and the two fills can be compared. The flag is 0 measured, 1 XGBoost, 2 fallback and 3 a
   wet night gap filled from the Lloyd-Taylor model. `wetnight_params_` holds E0, the yearly
