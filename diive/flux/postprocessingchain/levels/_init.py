@@ -30,6 +30,7 @@ def init_flux_data(
         nighttime_accept_qcf_below: int = 2,
         ustarcol: str | None = None,
         roles=None,
+        decisions=None,
         **legacy,
 ) -> FluxLevelData:
     """
@@ -86,6 +87,14 @@ def init_flux_data(
             ``full_df`` (``VPD_F`` in hPa gives ``VPD_F_kPa``). The matched
             roles are kept in ``data.meta.roles``, and ``run_chain`` fills
             the empty column fields of ``FluxConfig`` from them.
+        decisions: Optional :class:`~diive.preprocessing.decisions.DecisionLog`
+            (or the path of a decision file) with manual decisions. Decisions
+            on other columns (drivers, u*) are applied here, to ``full_df``.
+            Removals of the flux are applied as the first Level 3.2 test
+            (manual removal, by ``make_level32_detector``), so they show in
+            the flags. A ``set_value`` decision on the flux is not allowed.
+            The decisions and the records they change are kept in
+            ``data.meta.decisions``.
 
     Returns:
         FluxLevelData ready to be passed to run_level2().
@@ -235,6 +244,23 @@ def init_flux_data(
              f"(first record {first_before} -> {full_df.index[0]}). "
              f"All levels and outputs use TIMESTAMP_MIDDLE.")
 
+    applied = ()
+    if decisions is not None:
+        from diive.preprocessing.decisions import DecisionLog
+        log = decisions if isinstance(decisions, DecisionLog) else DecisionLog.read(decisions)
+        log.check_utc_offset(utc_offset)
+        bad = [d for d in log.for_variable(fluxcol) if d.action != 'remove']
+        if bad:
+            raise ValueError(f"Decision on the flux {fluxcol!r}: only action 'remove' is "
+                             f"allowed, got {bad[0].action!r} ({bad[0].start} to {bad[0].end}).")
+        full_df, applied_other = log.apply(full_df, skip=(fluxcol,))
+        applied_flux = log.count(full_df, fluxcol)
+        order = {id(a.decision): a for a in applied_other + applied_flux}
+        applied = tuple(order[id(d)] for d in log.decisions)
+        if applied:
+            info(f"Decisions: {len(applied)} from the decision log "
+                 f"({len(applied_flux)} on {fluxcol}, applied at Level 3.2)")
+
     fluxbasevar = detect_fluxbasevar(fluxcol=fluxcol)
 
     # Working dataframe: flux + ustar only at this stage
@@ -281,6 +307,7 @@ def init_flux_data(
         nighttime_accept_qcf_below=nighttime_accept_qcf_below,
         outname=outname,
         roles=matched,
+        decisions=applied,
     )
 
     return FluxLevelData(

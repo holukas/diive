@@ -2794,6 +2794,118 @@ class TestRoles(unittest.TestCase):
         self.assertEqual((filled, cfg.ustar_swin_col), (['ustar_swin_col'], 'SW_IN_1_1_1'))
 
 
+class TestDecisionLog(unittest.TestCase):
+    """Log of manual QC decisions (#465)."""
+
+    @staticmethod
+    def _df(name='TIMESTAMP_MIDDLE', offset='15min'):
+        import numpy as np
+        import pandas as pd
+        ix = pd.date_range('2021-07-01', periods=48 * 10, freq='30min') + pd.Timedelta(offset)
+        ix.name = name
+        return pd.DataFrame({'FC': np.arange(len(ix), dtype=float), 'TA': 20.0}, index=ix)
+
+    def test_decision_checks(self):
+        from diive.preprocessing import Decision
+        cases = {'unknown action': dict(action='drop'),
+                 'a reason is required': dict(reason=' '),
+                 "'value' is required": dict(action='set_value'),
+                 'not allowed otherwise': dict(value=1.0),
+                 'is after end': dict(start='2021-07-03', end='2021-07-02')}
+        for msg, kw in cases.items():
+            args = dict(variable='FC', action='remove', start='2021-07-02', end='2021-07-02',
+                        reason='test', **{})
+            args.update(kw)
+            with self.subTest(msg), self.assertRaisesRegex(ValueError, msg):
+                Decision(**args)
+
+    def test_mask_conventions(self):
+        from diive.preprocessing import Decision
+        d = Decision('FC', 'remove', '2021-07-02', '2021-07-03', 'test')
+        for name, offset in (('TIMESTAMP_MIDDLE', '15min'), ('TIMESTAMP_END', '30min'),
+                             ('TIMESTAMP_START', '0min')):
+            df = self._df(name, offset)
+            with self.subTest(name):
+                mask = d.mask(df.index)
+                self.assertEqual(mask.sum(), 96)  # two whole days
+                self.assertEqual(df.index[mask][0].strftime('%d %H:%M'),
+                                 {'TIMESTAMP_MIDDLE': '02 00:15', 'TIMESTAMP_END': '02 00:30',
+                                  'TIMESTAMP_START': '02 00:00'}[name])
+        d = Decision('FC', 'remove', '2021-07-02 10:00', '2021-07-02 12:00', 'test')
+        self.assertEqual(d.mask(self._df().index).sum(), 4)
+
+    def test_apply(self):
+        from diive.preprocessing import DecisionLog
+        df = self._df()
+        df.loc['2021-07-05', 'TA'] = float('nan')
+        log = (DecisionLog()
+               .add('FC', 'remove', '2021-07-02', '2021-07-02', 'window dirty', author='LH')
+               .add('TA', 'set_value', '2021-07-05', '2021-07-06', 'sensor test', value=0.0)
+               .add('RH', 'remove', '2021-07-01', '2021-07-01', 'not in the data'))
+        out, applied = log.apply(df)
+        self.assertEqual(int(out['FC'].isna().sum()), 48)
+        self.assertEqual(int((out['TA'] == 0).sum()), 96)
+        self.assertEqual([a.n_records for a in applied], [48, 48, None])  # TA: 48 had data
+        self.assertFalse(df['FC'].isna().any())  # input not changed
+        out, applied = log.apply(df, skip=('FC',))
+        self.assertFalse(out['FC'].isna().any())
+        self.assertEqual(len(applied), 2)
+        self.assertEqual([a.n_records for a in log.count(df, 'FC')], [48])
+        self.assertEqual(log.remove_dates('TA'), [])
+        (lo, hi), = log.remove_dates('FC')
+        self.assertEqual((str(lo), str(hi)), ('2021-07-02 00:00:00', '2021-07-02 23:59:59.999999999'))
+
+    def test_toml_round_trip(self):
+        import datetime as dt
+        import tempfile
+        from pathlib import Path
+        from diive.preprocessing import DecisionLog
+        log = DecisionLog(utc_offset=1).add(
+            'FC', 'remove', '2021-07-02', '2021-07-02 12:00', 'window "dirty"', author='LH',
+            decided='2021-07-10').add('TA', 'set_value', '2021-07-05', '2021-07-05', 'test',
+                                      value=1.5)
+        self.assertEqual(log.decisions[1].decided, dt.date.today().isoformat())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'decisions.toml'
+            log.write(path)
+            self.assertIn('decided = 2021-07-10\n', path.read_text(encoding='utf-8'))
+            self.assertEqual(DecisionLog.read(path), log)
+            path.write_text('[[decision]]\nvariable = "FC"\naction = "remove"\n'
+                            'start = 2021-07-02\nend = 2021-07-02\nreason = "x"\nwho = "LH"\n',
+                            encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, r"decision 1: unknown key\(s\) \['who'\]"):
+                DecisionLog.read(path)
+        with self.assertRaisesRegex(ValueError, 'UTC offset 1, the data 2'):
+            log.check_utc_offset(2)
+
+    def test_chain(self):
+        from diive.flux.postprocessingchain import (
+            DecisionLog, init_flux_data, make_level32_detector, run_level2, run_level31,
+            run_level32)
+        df = _eddypro_input()
+        log = (DecisionLog(utc_offset=1)
+               .add('FC', 'remove', '2021-07-05', '2021-07-06', 'window dirty')
+               .add('TA_1_1_1', 'set_value', '2021-07-10 10:00', '2021-07-10 12:00', 'test',
+                    value=-99.0))
+        kw = dict(fluxcol='FC', site_lat=46.583056, site_lon=9.790639, utc_offset=1)
+        data = init_flux_data(df=df, decisions=log, **kw)
+        self.assertEqual(int((data.full_df['TA_1_1_1'] == -99).sum()), 4)
+        n_flux = data.meta.decisions[0].n_records
+        self.assertGreater(n_flux, 0)
+        self.assertTrue(data.fpc_df.loc['2021-07-05', 'FC'].notna().any())  # removed at L3.2
+        data = run_level31(run_level2(data, ssitc={'apply': True, 'setflag_timeperiod': None}))
+        data, sod = make_level32_detector(data)
+        self.assertTrue(any('OUTLIER_MANUAL' in str(c) for c in sod.flags.columns))
+        data = run_level32(data, outlier_detector=sod)
+        self.assertTrue(data.levels.filteredseries_level32_qcf.loc['2021-07-05':'2021-07-06']
+                        .isna().all())
+        with self.assertRaisesRegex(ValueError, "only action 'remove'"):
+            init_flux_data(df=df, decisions=log.add('FC', 'set_value', '2021-07-01',
+                                                    '2021-07-01', 'x', value=0.0), **kw)
+        with self.assertRaisesRegex(ValueError, 'UTC offset'):
+            init_flux_data(df=df, decisions=DecisionLog(utc_offset=0), **kw)
+
+
 class TestAnnualBudget(unittest.TestCase):
     """Annual sums with the spread by source (#464)."""
 

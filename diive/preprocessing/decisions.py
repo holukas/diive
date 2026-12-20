@@ -1,0 +1,279 @@
+"""
+DECISIONS: A LOG OF MANUAL QC DECISIONS
+=======================================
+
+Manual decisions about the data (remove a period, set a period to a value),
+each with the variable, the period, a reason, the author and the date. The
+log is kept in a TOML file per site and applied again on every processing,
+so the decisions are not lost in notebook cells and the reasons stay with the
+data.
+
+Periods are points in time in the data's own time zone, as the timestamps of
+the data (one UTC offset for the whole dataset). A record is in the period
+when the middle of its averaging period is in ``[start, end]``. A bare date
+covers the whole day: ``start = "2024-07-03"``, ``end = "2024-07-09"``
+removes the seven days. An index named ``TIMESTAMP_START`` or
+``TIMESTAMP_END`` is shifted by half a time step for the comparison, so the
+same decision gives the same records with every timestamp convention.
+
+Decision file::
+
+    utc_offset = 1                       # optional: checked against the data
+
+    [[decision]]
+    variable = "FC"
+    action = "remove"                    # or "set_value" with value = ...
+    start = "2024-07-03"
+    end = "2024-07-09"
+    reason = "analyser window dirty, logbook 2024-07-08"
+    author = "LH"
+    decided = 2024-07-10
+
+Part of the diive library: https://github.com/holukas/diive
+"""
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+import json
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from diive.core.utils.console import warn
+
+#: Actions a decision can take.
+ACTIONS = ('remove', 'set_value')
+
+_KEYS = ('variable', 'action', 'start', 'end', 'reason', 'author', 'decided', 'value')
+
+
+@dataclass(frozen=True)
+class Decision:
+    """One manual decision.
+
+    Attributes:
+        variable: Column the decision applies to.
+        action: ``'remove'`` (set missing) or ``'set_value'`` (set to ``value``).
+        start: First moment of the period, a date or date and time.
+        end: Last moment of the period. A bare date includes the whole day.
+        reason: Why, in a few words. Required.
+        author: Who decided.
+        decided: Date of the decision (ISO, ``YYYY-MM-DD``).
+        value: The value for ``action='set_value'``.
+    """
+    variable: str
+    action: str
+    start: str
+    end: str
+    reason: str
+    author: str = ''
+    decided: str = ''
+    value: float | None = None
+
+    def __post_init__(self):
+        if self.action not in ACTIONS:
+            raise ValueError(f"Decision on {self.variable!r}: unknown action {self.action!r}. "
+                             f"Valid: {list(ACTIONS)}.")
+        if not str(self.reason).strip():
+            raise ValueError(f"Decision on {self.variable!r} ({self.start} to {self.end}): "
+                             f"a reason is required.")
+        if (self.action == 'set_value') != (self.value is not None):
+            raise ValueError(f"Decision on {self.variable!r}: 'value' is required for "
+                             f"action 'set_value' and not allowed otherwise.")
+        if _bounds(self.start, self.end)[0] > _bounds(self.start, self.end)[1]:
+            raise ValueError(f"Decision on {self.variable!r}: start {self.start} is after "
+                             f"end {self.end}.")
+
+    def mask(self, index: pd.DatetimeIndex) -> np.ndarray:
+        """True for the records of ``index`` in the period. See the module
+        docstring for the timestamp conventions."""
+        lo, hi = _bounds(self.start, self.end)
+        mid = _middle(index)
+        return np.asarray((mid >= lo) & (mid <= hi))
+
+
+@dataclass(frozen=True)
+class AppliedDecision:
+    """A decision and the number of records with data it changed. ``n_records``
+    is None where the variable is not in the data."""
+    decision: Decision
+    n_records: int | None
+
+
+@dataclass(frozen=True)
+class DecisionLog:
+    """An ordered list of :class:`Decision`. Each change returns a new log.
+
+    Attributes:
+        decisions: The decisions, in the order they are applied.
+        utc_offset: UTC offset (hours) of the timestamps in the decisions, if
+            stated. :meth:`check_utc_offset` compares it to the data.
+    """
+    decisions: tuple = ()
+    utc_offset: int | None = None
+
+    @classmethod
+    def read(cls, path) -> DecisionLog:
+        """Read a decision file (see the module docstring). An empty or
+        missing ``[[decision]]`` list gives an empty log."""
+        path = Path(path)
+        with open(path, 'rb') as f:
+            raw = tomllib.load(f)
+        unknown = sorted(set(raw) - {'utc_offset', 'decision'})
+        if unknown:
+            raise ValueError(f"{path}: unknown key(s) {unknown}. Valid: ['utc_offset', 'decision'].")
+        decisions = []
+        for i, d in enumerate(raw.get('decision', []), start=1):
+            where = f"{path} decision {i}"
+            unknown = sorted(set(d) - set(_KEYS))
+            if unknown:
+                raise ValueError(f"{where}: unknown key(s) {unknown}. Valid: {list(_KEYS)}.")
+            missing = [k for k in ('variable', 'action', 'start', 'end', 'reason') if k not in d]
+            if missing:
+                raise ValueError(f"{where}: missing key(s) {missing}.")
+            d = {k: (v.isoformat() if isinstance(v, (dt.date, dt.datetime)) else v)
+                 for k, v in d.items()}
+            try:
+                decisions.append(Decision(**d))
+            except ValueError as e:
+                raise ValueError(f"{where}: {e}") from None
+        return cls(decisions=tuple(decisions), utc_offset=raw.get('utc_offset'))
+
+    def to_toml(self) -> str:
+        """The log as TOML text, as :meth:`read` reads it."""
+        lines = []
+        if self.utc_offset is not None:
+            lines += [f"utc_offset = {int(self.utc_offset)}", ""]
+        for d in self.decisions:
+            lines.append("[[decision]]")
+            for key in _KEYS:
+                value = getattr(d, key)
+                if value is None or value == '':
+                    continue
+                lines.append(f"{key} = {_toml(value)}")
+            lines.append("")
+        return '\n'.join(lines)
+
+    def write(self, path) -> None:
+        """Write the log to a TOML file (UTF-8)."""
+        Path(path).write_text(self.to_toml(), encoding='utf-8')
+
+    def add(self, variable: str, action: str, start: str, end: str, reason: str,
+            author: str = '', decided: str | None = None, value: float | None = None
+            ) -> DecisionLog:
+        """Return a new log with one more decision at the end. ``decided``
+        defaults to today."""
+        decision = Decision(variable=variable, action=action, start=str(start), end=str(end),
+                            reason=reason, author=author,
+                            decided=decided or dt.date.today().isoformat(), value=value)
+        return dataclasses.replace(self, decisions=self.decisions + (decision,))
+
+    def for_variable(self, variable: str) -> tuple:
+        """The decisions on ``variable``, in order."""
+        return tuple(d for d in self.decisions if d.variable == variable)
+
+    def check_utc_offset(self, utc_offset) -> None:
+        """Raise ``ValueError`` if the log states a UTC offset other than
+        ``utc_offset``."""
+        if self.utc_offset is not None and utc_offset is not None \
+                and float(self.utc_offset) != float(utc_offset):
+            raise ValueError(f"The decision log uses UTC offset {self.utc_offset}, the data "
+                             f"{utc_offset}. All timestamps of a dataset must use one offset.")
+
+    def apply(self, df: pd.DataFrame, skip: tuple = ()) -> tuple[pd.DataFrame, tuple]:
+        """Apply the decisions to ``df``, in order.
+
+        Args:
+            df: Data with a timestamp index. Not changed.
+            skip: Variables to leave out (e.g. a flux whose removals are applied
+                as a Level 3.2 test instead).
+
+        Returns:
+            The new data and one :class:`AppliedDecision` per decision that was
+            not skipped. A decision on a variable that is not in ``df``, or
+            one that changes no record with data, gives a warning: it may no
+            longer fit the data.
+        """
+        out = df.copy()
+        applied = []
+        for d in self.decisions:
+            if d.variable in skip:
+                continue
+            if d.variable not in out.columns:
+                warn(f"Decision on {d.variable!r} ({d.start} to {d.end}): the variable is "
+                     f"not in the data.")
+                applied.append(AppliedDecision(d, None))
+                continue
+            mask = d.mask(out.index)
+            n = int((mask & out[d.variable].notna().to_numpy()).sum())
+            if d.action == 'remove':
+                out.loc[mask, d.variable] = np.nan
+            else:
+                out.loc[mask, d.variable] = d.value
+            if not n:
+                warn(f"Decision on {d.variable!r} ({d.start} to {d.end}) changes no record "
+                     f"with data. Check whether it still fits the data.")
+            applied.append(AppliedDecision(d, n))
+        return out, tuple(applied)
+
+    def count(self, df: pd.DataFrame, variable: str) -> tuple:
+        """One :class:`AppliedDecision` per decision on ``variable``, with the
+        records with data in its period. Does not change anything. A decision
+        with no record with data gives a warning, as in :meth:`apply`."""
+        out = []
+        for d in self.for_variable(variable):
+            n = int((d.mask(df.index) & df[variable].notna().to_numpy()).sum())
+            if not n:
+                warn(f"Decision on {d.variable!r} ({d.start} to {d.end}) matches no record "
+                     f"with data. Check whether it still fits the data.")
+            out.append(AppliedDecision(d, n))
+        return tuple(out)
+
+    def remove_dates(self, variable: str) -> list:
+        """The removal periods of ``variable`` as ``[[start, end], ...]``
+        timestamps (a bare end date runs to the end of the day), in the form of
+        ``ManualRemoval(remove_dates=...)``. Valid for an index of middle
+        timestamps, as in the flux chain."""
+        return [list(_bounds(d.start, d.end)) for d in self.for_variable(variable)
+                if d.action == 'remove']
+
+
+def _toml(value) -> str:
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str) and _is_date(value):
+        return value
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _is_date(text: str) -> bool:
+    try:
+        dt.date.fromisoformat(text)
+        return True
+    except ValueError:
+        return False
+
+
+def _bounds(start: str, end: str) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """Period as two timestamps; a bare date as end runs to the end of the day."""
+    lo = pd.Timestamp(start)
+    hi = pd.Timestamp(end)
+    if _is_date(str(end)):
+        hi = hi + pd.Timedelta(days=1) - pd.Timedelta(1, 'ns')
+    return lo, hi
+
+
+def _middle(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    name = index.name
+    if name not in ('TIMESTAMP_START', 'TIMESTAMP_END') or len(index) < 2:
+        return index
+    step = (pd.Timedelta(index.freq) if index.freq is not None
+            else pd.Series(index).diff().median())
+    half = step / 2
+    return index + half if name == 'TIMESTAMP_START' else index - half

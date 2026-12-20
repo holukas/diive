@@ -15,7 +15,7 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 
-from diive.core.utils.console import rule
+from diive.core.utils.console import info, rule
 from diive.flux.postprocessingchain.container import FluxLevelData
 from diive.flux.postprocessingchain.levels._qcf import finalize_level
 from diive.flux.postprocessingchain.levels._rerun import (
@@ -184,7 +184,9 @@ def make_level32_detector(
 
     Uses the correct ``dfin``, ``col``, site coordinates, ``idstr='L3.2'`` and
     the chain's ``NIGHTTIME`` flag, so the user doesn't have to reproduce that
-    wiring by hand. Every test that treats day and night separately, and the
+    wiring by hand. If ``init_flux_data`` got a decision log with removals of
+    the flux, the detector starts with them as a manual removal test
+    (already added with ``addflag()``). Every test that treats day and night separately, and the
     negative-nighttime tests, use ``NIGHTTIME``: the same night as the QCF.
 
     **Returns a tuple ``(data, sod)``.** The returned ``data`` is normally the
@@ -238,6 +240,17 @@ def make_level32_detector(
         nighttime_threshold=data.meta.nighttime_threshold,
         night=data.meta.night_col,
     )
+    # Removals of the flux from the decision log of init_flux_data come first,
+    # as the known bad periods, so the other tests work on the rest.
+    removals = [a.decision for a in getattr(data.meta, 'decisions', ())
+                if a.decision.variable == data.meta.fluxcol and a.decision.action == 'remove']
+    if removals:
+        from diive.preprocessing.decisions import DecisionLog
+        sod.flag_manualremoval_test(
+            remove_dates=DecisionLog(tuple(removals)).remove_dates(data.meta.fluxcol))
+        sod.addflag()
+        info(f"Level 3.2: {len(removals)} period(s) removed from the decision log "
+             f"(manual removal test)")
     return data, sod
 
 

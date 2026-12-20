@@ -643,6 +643,9 @@ class FluxMeta:
     night_col: str = NIGHTTIME_COL
     # Driver roles matched by init_flux_data(roles=...): a tuple of RoleColumn.
     roles: tuple = ()
+    # Manual decisions of init_flux_data(decisions=...): a tuple of AppliedDecision.
+    # Removals of the flux are applied by make_level32_detector, the others at init.
+    decisions: tuple = ()
 
 
 @dataclass

@@ -190,6 +190,7 @@ from diive.flux.postprocessingchain.record import (
 from diive.flux.postprocessingchain.budget import (
     AnnualBudget, annual_budget, annual_units, chain_budgets,
 )
+from diive.preprocessing.decisions import Decision, DecisionLog
 from diive.flux.postprocessingchain.roles import Roles, RoleColumn, config_with_roles
 from diive.flux.postprocessingchain.site import (
     FluxSpec, SiteFile, load_site_input, read_site_file, run_site,
@@ -218,6 +219,9 @@ __all__ = [
     'AnnualBudget',
     'annual_units',
     'chain_budgets',
+    # Manual QC decisions (diive.preprocessing.decisions)
+    'Decision',
+    'DecisionLog',
     # Driver roles and units
     'Roles',
     'RoleColumn',
