@@ -2645,6 +2645,13 @@ mds_vpd = "VPD_kPa"
         report = (folder / 'report.md').read_text(encoding='utf-8')
         self.assertIn(methods_text(record), report)
         self.assertIn('Reichstein, M. et al. (2005)', report)
+        self.assertIn('MISSING', record['quality_tests'])
+        self.assertEqual(record['storage']['storage_col'], 'SC_SINGLE')
+        self.assertEqual(record['outliers']['tests'], ['OUTLIER_HAMPEL'])
+        self.assertEqual(record['outliers']['hampel']['n_sigma_daytime'], 5.5)
+        self.assertEqual(record['site']['time_resolution_minutes'], 30)
+        self.assertIn('Hampel filter on the double differences of the flux', report)
+        self.assertIn('window 13 days', report)
 
     def test_cli(self):
         from diive.cli import main
@@ -2660,8 +2667,29 @@ class TestMethodsText(unittest.TestCase):
     """Each sentence of methods_text follows its record value."""
 
     @staticmethod
-    def _record(ustar=None, gapfilling=None):
-        return {'software': {'diive': '9.9.9'}, 'ustar': ustar, 'gapfilling': gapfilling or {}}
+    def _record(ustar=None, gapfilling=None, **extra):
+        return {'software': {'diive': '9.9.9'}, 'ustar': ustar, 'gapfilling': gapfilling or {},
+                **extra}
+
+    SITE = {'daytime_accept_qcf_below': 2, 'nighttime_accept_qcf_below': 2,
+            'time_resolution_minutes': 30}
+
+    @staticmethod
+    def _storage(**kw):
+        st = {'set_storage_to_zero': False, 'storage_col': 'SC_SINGLE',
+              'gapfill_storage_term': True, 'screen_storage_term': False,
+              'concentration_col': None, 'concentration_valid': False,
+              'n_filled': 12, 'n_screened': 3, 'n_discarded': 1}
+        st.update(kw)
+        return st
+
+    @staticmethod
+    def _hampel(**kw):
+        h = {'window_length': 624, 'n_sigma': 5.5, 'n_sigma_daytime': 5.5,
+             'n_sigma_nighttime': 5.5, 'use_differencing': True, 'separate_day_night': True,
+             'repeat': True}
+        h.update(kw)
+        return {'tests': ['OUTLIER_HAMPEL'], 'hampel': h}
 
     @staticmethod
     def _ustar(**kw):
@@ -2757,6 +2785,110 @@ class TestMethodsText(unittest.TestCase):
                       self._text(gapfilling={'rf': dict(ml(), n_candidate_features=30)}))
         self.assertIn('Lloyd-Taylor respiration model (Lloyd and Taylor 1994)',
                       self._text(gapfilling={'xgbwn': ml()}))
+
+    def test_quality_tests(self):
+        tests = ['MISSING', 'SSITC', 'COMPLETENESS', 'SCF', 'SIGNAL_STRENGTH', 'VM97_AOA_HF',
+                 'VM97_SPIKE_HF', 'VM97_DROPOUT_HF', 'VM97_SKEWKURT_SF', 'VM97_SKEWKURT_HF']
+        text = self._text(levels=['L2'], quality_tests=tests, site=self.SITE)
+        self.assertIn('quality tests on the steady state and integral turbulence '
+                      'characteristics (Mauder and Foken 2004), completeness of the raw data, '
+                      'size of the spectral correction factor (Sabbatini et al. 2018), signal '
+                      'strength of the gas analyser, angle of attack (Vickers and Mahrt 1997) '
+                      'and raw data screening for spikes, dropouts and skewness and kurtosis '
+                      '(Vickers and Mahrt 1997).', text)
+        self.assertNotIn('missing', text)
+        self.assertIn('combined quality flag (0 best, 2 worst) was below 2.', text)
+        split = dict(self.SITE, daytime_accept_qcf_below=1)
+        self.assertIn('below 1 in daytime and below 2 at night.',
+                      self._text(levels=['L2'], quality_tests=['MISSING'], site=split))
+        self.assertNotIn('quality tests on',
+                         self._text(levels=['L2'], quality_tests=['MISSING'], site=self.SITE))
+        self.assertEqual(self._text(quality_tests=['SSITC'], site=self.SITE), '')
+
+    def test_storage(self):
+        text = self._text(storage=self._storage())
+        self.assertIn('single-point concentration measurement (SC_SINGLE) was added', text)
+        self.assertIn('filled with a rolling median (12 records).', text)
+        self.assertNotIn('Spikes', text)
+        self.assertIn('(1 record)', self._text(storage=self._storage(n_filled=1)))
+        self.assertNotIn('rolling median',
+                         self._text(storage=self._storage(gapfill_storage_term=False)))
+        self.assertEqual(self._text(storage=self._storage(set_storage_to_zero=True)),
+                         'No storage term was added to the flux. '
+                         'The fluxes were processed with diive 9.9.9.')
+        screened = self._storage(screen_storage_term=True, storage_screening={
+            'window_length': '13D', 'n_sigma': 7, 'repeat': False, 'max_run': 3})
+        self.assertIn('Hampel filter on its double differences (7 robust standard deviations, '
+                      'window 13D) and replaced by the mean of their block (3 records).',
+                      self._text(storage=screened))
+        restart = self._storage(concentration_col='CO2_MOLAR_DENSITY', concentration_valid=True,
+                                restart_screening={'n_sigma': 4.0})
+        text = self._text(storage=restart)
+        self.assertIn('After gaps in the concentration (CO2_MOLAR_DENSITY)', text)
+        self.assertIn('within 4 robust standard deviations', text)
+        self.assertIn('(1 record).', text)
+        self.assertIn('marked as invalid were treated as missing', text)
+
+    def test_outliers(self):
+        text = self._text(outliers=self._hampel(), site=self.SITE)
+        self.assertIn('Hampel filter on the double differences of the flux (Papale et al. 2006): '
+                      'window 13 days, 5.5 robust standard deviations, daytime and nighttime '
+                      'records separately, repeated until no more outliers were found.', text)
+        text = self._text(outliers=self._hampel(n_sigma_daytime=4, use_differencing=False,
+                                                separate_day_night=False, repeat=False,
+                                                window_length=100), site=self.SITE)
+        self.assertIn('Hampel filter on the flux (Papale et al. 2006): window 100 records, '
+                      '4 (daytime) and 5.5 (nighttime) robust standard deviations.', text)
+        self.assertIn('window 13D',
+                      self._text(outliers=self._hampel(window_length='13D'), site=self.SITE))
+        steps = {'tests': ['OUTLIER_HAMPEL', 'OUTLIER_ZSCORE', 'OUTLIER_ABSLIM']}
+        self.assertIn('Outliers were removed with these tests, in this order: Hampel filter, '
+                      'z-score and absolute limits.', self._text(outliers=steps, site=self.SITE))
+        self.assertEqual(self._text(outliers={'tests': []}, site=self.SITE), '')
+
+    def test_partitioning(self):
+        def part(variant, **kw):
+            return {variant: {'scenarios': ['CUT_50'], 'gapfill_method': None, **kw}}
+        cases = {
+            'nt_of': 'nighttime method (Reichstein et al. 2005) as in ONEFlux 1.3.7 '
+                     '(Pastorello et al. 2020)',
+            'nt_dv': 'nighttime method (Reichstein et al. 2005) as in ONEFlux 1.3.7',
+            'nt_rp': 'nighttime method (Reichstein et al. 2005) as in REddyProc 1.3.4 '
+                     '(Wutzler et al. 2018)',
+            'dt_of': 'daytime method (Lasslop et al. 2010) as in ONEFlux 1.3.7',
+            'dt_dv': 'GPP set to 0 where ONEFlux gives no value',
+            'dt_rp': 'daytime method (Lasslop et al. 2010) as in REddyProc 1.3.4',
+        }
+        for variant, part_text in cases.items():
+            with self.subTest(variant):
+                self.assertIn(part_text, self._text(partitioning=part(variant)))
+        self.assertNotIn('GPP set to 0', self._text(partitioning=part('dt_of')))
+        self.assertIn('from the NEE gap-filled with MDS.',
+                      self._text(partitioning=part('nt_of', gapfill_method='mds')))
+        self.assertIn('The reference GPP and RECO (VUT_REF) were selected',
+                      self._text(partitioning=part('nt_of', reference='VUT_REF')))
+        self.assertNotIn('reference', self._text(partitioning=part('nt_of')))
+
+    def test_all_references_cited(self):
+        """A record with every level cites exactly the listed references."""
+        from diive.flux.postprocessingchain import references
+        from diive.flux.postprocessingchain.record import _CITE, REFERENCES
+        record = self._record(
+            ustar=self._ustar(), levels=['L2'], site=self.SITE,
+            quality_tests=['SSITC', 'SCF', 'VM97_SPIKE_HF'], storage=self._storage(),
+            outliers=self._hampel(),
+            gapfilling={'mds': {'mode': 'diive', 'fill_long_gaps': True, 'scenarios': []},
+                        'xgbwn': {'random_state': 42, 'test_split': 'gaps', 'test_size': 0.25,
+                                  'n_features': 3, 'features': [], 'scenarios': []},
+                        'rf': {'random_state': 42, 'test_split': 'gaps', 'test_size': 0.25,
+                               'n_features': 3, 'features': [], 'scenarios': []}},
+            partitioning={'nt_rp': {'scenarios': [], 'gapfill_method': 'rf'},
+                          'dt_of': {'scenarios': [], 'gapfill_method': None}})
+        from diive.flux.postprocessingchain import methods_text
+        text = methods_text(record)
+        cited = {k for k, c in _CITE.items() if c in text}
+        self.assertEqual(cited | {'diive'}, set(REFERENCES))
+        self.assertEqual(set(references(record)), set(REFERENCES.values()))
 
     def test_references_match_citations(self):
         from diive.flux.postprocessingchain import references

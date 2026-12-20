@@ -4,16 +4,18 @@ POSTPROCESSINGCHAIN.RECORD: RUN RECORD AND METHODS TEXT
 
 A run record says how a chain result was made: software versions, input file
 hashes, site settings, the ``FluxConfig`` and preset, record counts per
-level, the u* thresholds and the gap-filling settings with their random
-seeds. :func:`run_record` reads it from a finished :class:`FluxLevelData`, so
+level, the quality tests, the storage and outlier settings, the u* thresholds,
+the gap-filling settings with their random seeds and the partitioning
+variants. :func:`run_record` reads it from a finished :class:`FluxLevelData`, so
 it works for ``run_chain`` and for composable pipelines. The record is a
 JSON-safe dict. :func:`run_site` writes it to ``record.json`` in the result
 folder.
 
-:func:`methods_text` writes a methods paragraph from a record (Level 3.3 and
-Level 4.1 so far), and :func:`references` lists the publications it cites.
-Every sentence comes from a record value, so the text describes the run, not
-the defaults.
+:func:`methods_text` writes a methods paragraph from a record (Level 2 to
+Level 4.2), and :func:`references` lists the publications it cites. Every
+sentence comes from a record value, so the text describes the run, not the
+defaults. :func:`compare_records` lists what changed between two runs, for
+example two ``record.json`` files (``diive diff``).
 
 Example::
 
@@ -29,7 +31,10 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import importlib.metadata
+import inspect
+import json
 import platform
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -55,8 +60,14 @@ REFERENCES = {
                  "of machine learning model predictions and uncertainties at FLUXNET-CH4 "
                  "wetlands. Agricultural and Forest Meteorology 308-309, 108528. "
                  "https://doi.org/10.1016/j.agrformet.2021.108528",
+    'lasslop2010': "Lasslop, G. et al. (2010). Separation of net ecosystem exchange into "
+                   "assimilation and respiration using a light response curve approach: critical "
+                   "issues and global evaluation. Global Change Biology 16, 187-208. "
+                   "https://doi.org/10.1111/j.1365-2486.2009.02041.x",
     'lloyd1994': "Lloyd, J. and Taylor, J. A. (1994). On the temperature dependence of soil "
                  "respiration. Functional Ecology 8, 315-323. https://doi.org/10.2307/2389824",
+    'mauder2004': "Mauder, M. and Foken, T. (2004). Documentation and instruction manual of the "
+                  "eddy-covariance software package TK2. Volume 26, Universität Bayreuth.",
     'papale2006': "Papale, D. et al. (2006). Towards a standardized processing of Net Ecosystem "
                   "Exchange measured with eddy covariance technique: algorithms and uncertainty "
                   "estimation. Biogeosciences 3, 571-583. https://doi.org/10.5194/bg-3-571-2006",
@@ -67,9 +78,15 @@ REFERENCES = {
                       "into assimilation and ecosystem respiration: review and improved "
                       "algorithm. Global Change Biology 11, 1424-1439. "
                       "https://doi.org/10.1111/j.1365-2486.2005.001002.x",
+    'sabbatini2018': "Sabbatini, S. et al. (2018). Eddy covariance raw data processing for CO2 "
+                     "and energy fluxes calculation at ICOS ecosystem stations. International "
+                     "Agrophysics 32, 495-515. https://doi.org/10.1515/intag-2017-0043",
     'vekuri2023': "Vekuri, H. et al. (2023). A widely-used eddy covariance gap-filling method "
                   "creates systematic bias in carbon balance estimates. Scientific Reports 13, "
                   "1720. https://doi.org/10.1038/s41598-023-28827-2",
+    'vickers1997': "Vickers, D. and Mahrt, L. (1997). Quality control and flux sampling problems "
+                   "for tower and aircraft data. Journal of Atmospheric and Oceanic Technology 14, "
+                   "512-526. https://doi.org/10.1175/1520-0426(1997)014<0512:QCAFSP>2.0.CO;2",
     'wutzler2018': "Wutzler, T. et al. (2018). Basic and extensible post-processing of eddy "
                    "covariance flux data with REddyProc. Biogeosciences 15, 5015-5030. "
                    "https://doi.org/10.5194/bg-15-5015-2018",
@@ -78,7 +95,9 @@ REFERENCES = {
 _CITE = {
     'barr2013': 'Barr et al. 2013', 'breiman2001': 'Breiman 2001',
     'chen2016': 'Chen and Guestrin 2016', 'irvin2021': 'Irvin et al. 2021',
-    'lloyd1994': 'Lloyd and Taylor 1994', 'papale2006': 'Papale et al. 2006',
+    'lasslop2010': 'Lasslop et al. 2010', 'lloyd1994': 'Lloyd and Taylor 1994',
+    'mauder2004': 'Mauder and Foken 2004', 'sabbatini2018': 'Sabbatini et al. 2018',
+    'vickers1997': 'Vickers and Mahrt 1997', 'papale2006': 'Papale et al. 2006',
     'pastorello2020': 'Pastorello et al. 2020', 'reichstein2005': 'Reichstein et al. 2005',
     'vekuri2023': 'Vekuri et al. 2023', 'wutzler2018': 'Wutzler et al. 2018',
 }
@@ -135,6 +154,92 @@ def _config_fields(config) -> dict:
 
 def _count(series) -> int | None:
     return None if series is None else int(series.count())
+
+
+def _time_resolution(index) -> int | None:
+    """Median time step in minutes."""
+    if len(index) < 2:
+        return None
+    return int(round(pd.Series(index).diff().median().total_seconds() / 60))
+
+
+def _quality_tests(levels) -> list[str]:
+    """Level 2 tests, from the flag names (``FLAG_L2_FC_SSITC_TEST`` -> ``'SSITC'``)."""
+    lv = levels.level2
+    if lv is None:
+        return []
+    out = []
+    for col in lv.results.columns:
+        name = str(col)
+        if not name.endswith('_TEST'):
+            continue
+        m = re.search(r'_(VM97_[A-Z_]+?_[HS]F|SIGNAL_STRENGTH|SSITC|COMPLETENESS|SCF|MISSING)'
+                      r'_TEST$', name)
+        out.append(m.group(1) if m else name)
+    return out
+
+
+def _storage(levels) -> dict | None:
+    lv = levels.level31
+    if lv is None:
+        return None
+    out = {'set_storage_to_zero': bool(lv.set_storage_to_zero), 'storage_col': lv.strgcol,
+           'gapfill_storage_term': bool(lv.gapfill_storage_term),
+           'screen_storage_term': bool(lv.screen_storage_term),
+           'concentration_col': lv.concentration_col,
+           'concentration_valid': lv.concentration_valid is not None}
+    if lv.screen_storage_term:
+        out['storage_screening'] = {**lv.storage_screening, 'repeat': lv._screening_repeat,
+                                    'max_run': lv._screening_max_run}
+    if lv.concentration_col is not None:
+        out['restart_screening'] = dict(lv.restart_screening)
+    flag = lv.results.get(lv.flag_isgapfilled) if lv.flag_isgapfilled else None
+    counts = flag.value_counts() if flag is not None else pd.Series(dtype=int)
+    out.update(n_filled=int(counts.get(1, 0)), n_screened=int(counts.get(2, 0)),
+               n_discarded=int(counts.get(3, 0)))
+    return _jsonable(out)
+
+
+_HAMPEL_KEYS = ('window_length', 'n_sigma', 'n_sigma_daytime', 'n_sigma_nighttime',
+                'use_differencing', 'separate_day_night', 'repeat')
+
+
+def _outliers(levels, config) -> dict | None:
+    sod = levels.level32
+    if sod is None:
+        return None
+    tests = []
+    for col in sod.flags.columns:
+        m = re.search(r'_(OUTLIER_[A-Z]+|MISSING)_TEST', str(col))
+        tests.append(m.group(1) if m else str(col))
+    out = {'tests': tests}
+    # The detector keeps no settings per test: they are known only for the
+    # Hampel step of run_chain, from the FluxConfig.
+    if config is not None and tests == ['OUTLIER_HAMPEL']:
+        from diive.preprocessing.outlier_detection.stepwiseoutlierdetection import (
+            StepwiseOutlierDetection)
+        params = inspect.signature(StepwiseOutlierDetection.flag_outliers_hampel_test).parameters
+        hampel = {k: params[k].default for k in _HAMPEL_KEYS}
+        if config.outlier_window_length is not None:
+            hampel['window_length'] = config.outlier_window_length
+        hampel['n_sigma_daytime'] = config.outlier_sigma_daytime or hampel['n_sigma']
+        hampel['n_sigma_nighttime'] = config.outlier_sigma_nighttime or hampel['n_sigma']
+        out['hampel'] = hampel
+    return _jsonable(out)
+
+
+def _partitioning(levels, config) -> dict:
+    method = None
+    if config is not None:
+        method = config.partition_gapfill_method
+    out = {}
+    for variant, instances in levels.level42_variants().items():
+        out[variant] = {'scenarios': list(instances),
+                        'gapfill_method': method if variant.startswith('nt_') else None}
+        ref = levels.partitioning_reference.get(variant)
+        if ref is not None:
+            out[variant]['reference'] = ref.label
+    return _jsonable(out)
 
 
 def _ustar(levels) -> dict | None:
@@ -203,9 +308,10 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
     Returns:
         Dict with the keys ``record_version``, ``created``, ``software``,
         ``inputs``, ``site``, ``preset``, ``config``, ``levels``,
-        ``records``, ``ustar`` (None before Level 3.3), ``gapfilling``
-        (per Level 4.1 method) and ``partitioning`` (scenarios per Level 4.2
-        variant).
+        ``records``, ``quality_tests`` (Level 2), ``storage`` (Level 3.1),
+        ``outliers`` (Level 3.2), ``ustar`` (Level 3.3), ``gapfilling`` (per
+        Level 4.1 method) and ``partitioning`` (per Level 4.2 variant). A
+        level that did not run gives None or an empty value.
     """
     meta = data.meta
     levels = data.levels
@@ -228,14 +334,18 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
             'nighttime_threshold': meta.nighttime_threshold,
             'daytime_accept_qcf_below': meta.daytime_accept_qcf_below,
             'nighttime_accept_qcf_below': meta.nighttime_accept_qcf_below,
+            'time_resolution_minutes': _time_resolution(data.fpc_df.index),
         }),
         'preset': preset,
         'config': _config_fields(config) if config is not None else None,
         'levels': list(data.level_ids),
         'records': records,
+        'quality_tests': _quality_tests(levels),
+        'storage': _storage(levels),
+        'outliers': _outliers(levels, config),
         'ustar': _ustar(levels),
         'gapfilling': _gapfilling(levels),
-        'partitioning': _jsonable({v: list(d) for v, d in levels.level42_variants().items()}),
+        'partitioning': _partitioning(levels, config),
     }
 
 
@@ -258,12 +368,119 @@ def _join(items: list) -> str:
     return f"{', '.join(items[:-1])} and {items[-1]}"
 
 
+def _records(n: int) -> str:
+    return f"{n} record" if n == 1 else f"{n} records"
+
+
 def _thr(value) -> str:
     return f"{float(value):.3f}"
 
 
 def _cite(*keys) -> str:
     return '; '.join(_CITE[k] for k in keys)
+
+
+_VM97_PARTS = {'SPIKE': 'spikes', 'AMPLITUDE_RESOLUTION': 'amplitude resolution',
+               'DROPOUT': 'dropouts', 'ABSOLUTE_LIMITS': 'absolute limits',
+               'SKEWKURT': 'skewness and kurtosis', 'DISCONTINUITIES': 'discontinuities'}
+
+
+def _sentences_quality(tests: list, site: dict) -> list[tuple[str, tuple]]:
+    items, keys = [], []
+    vm97 = []
+    for t in tests:
+        if t == 'SSITC':
+            items.append(f"steady state and integral turbulence characteristics "
+                         f"({_cite('mauder2004')})")
+            keys.append('mauder2004')
+        elif t == 'COMPLETENESS':
+            items.append("completeness of the raw data")
+        elif t == 'SCF':
+            items.append(f"size of the spectral correction factor ({_cite('sabbatini2018')})")
+            keys.append('sabbatini2018')
+        elif t == 'SIGNAL_STRENGTH':
+            items.append("signal strength of the gas analyser")
+        elif t == 'VM97_AOA_HF':
+            items.append(f"angle of attack ({_cite('vickers1997')})")
+            keys.append('vickers1997')
+        elif t == 'VM97_NSHW_HF':
+            items.append(f"steadiness of the horizontal wind ({_cite('vickers1997')})")
+            keys.append('vickers1997')
+        elif t.startswith('VM97_'):
+            part = _VM97_PARTS.get(t[5:-3], t[5:-3].lower())
+            if part not in vm97:
+                vm97.append(part)
+    if vm97:
+        items.append(f"raw data screening for {_join(vm97)} ({_cite('vickers1997')})")
+        keys.append('vickers1997')
+    out = []
+    if items:
+        out.append((f"Each flux record was flagged with quality tests on the "
+                    f"{_join(items)}.", tuple(dict.fromkeys(keys))))
+    day, night = site['daytime_accept_qcf_below'], site['nighttime_accept_qcf_below']
+    limit = (f"below {day}" if day == night
+             else f"below {day} in daytime and below {night} at night")
+    out.append((f"A record was kept where the combined quality flag (0 best, 2 worst) was "
+                f"{limit}.", ()))
+    return out
+
+
+def _sentences_storage(st: dict) -> list[tuple[str, tuple]]:
+    if st['set_storage_to_zero']:
+        return [("No storage term was added to the flux.", ())]
+    out = [(f"The storage term from a single-point concentration measurement "
+            f"({st['storage_col']}) was added to the flux.", ())]
+    if st['gapfill_storage_term']:
+        out.append((f"Missing storage values were filled with a rolling median "
+                    f"({_records(st['n_filled'])}).", ()))
+    if st['screen_storage_term']:
+        sc = st['storage_screening']
+        out.append((f"Spikes in the storage term were found with a Hampel filter on its double "
+                    f"differences ({sc['n_sigma']:g} robust standard deviations, window "
+                    f"{sc['window_length']}) and replaced by the mean of their block "
+                    f"({_records(st['n_screened'])}).", ()))
+    if st['concentration_col']:
+        rs = st['restart_screening']
+        out.append((f"After gaps in the concentration ({st['concentration_col']}), storage "
+                    f"values were discarded until the concentration was again within "
+                    f"{rs['n_sigma']:g} robust standard deviations of its median at the same "
+                    f"time of day ({_records(st['n_discarded'])}).", ()))
+    if st['concentration_valid']:
+        out.append(("Concentration readings marked as invalid were treated as missing.", ()))
+    return out
+
+
+_OUTLIER_NAMES = {'OUTLIER_HAMPEL': 'Hampel filter', 'OUTLIER_ZSCORE': 'z-score',
+                  'OUTLIER_ZSCOREROLLING': 'rolling z-score',
+                  'OUTLIER_INCRZ': 'z-score of the increments', 'OUTLIER_LOCALSD': 'local SD',
+                  'OUTLIER_LOF': 'local outlier factor', 'OUTLIER_ABSLIM': 'absolute limits',
+                  'OUTLIER_TRIMLOW': 'trimming of low values',
+                  'OUTLIER_MANUAL': 'manual removal', 'OUTLIER_NEGNIGHT': 'negative night',
+                  'OUTLIER_NEGNIGHTS': 'negative nights', 'MISSING': 'missing values'}
+
+
+def _sentences_outliers(o: dict, minutes) -> list[tuple[str, tuple]]:
+    h = o.get('hampel')
+    if h is not None:
+        window = h['window_length']
+        if isinstance(window, int) and minutes:
+            days = window * minutes / 1440
+            window = f"{days:g} days" if days == int(days) else f"{window} records"
+        elif isinstance(window, int):
+            window = f"{window} records"
+        day, night = h['n_sigma_daytime'], h['n_sigma_nighttime']
+        sigma = (f"{day:g}" if day == night else f"{day:g} (daytime) and {night:g} (nighttime)")
+        series = "double differences of the flux" if h['use_differencing'] else "flux"
+        period = (", daytime and nighttime records separately"
+                  if h['separate_day_night'] else "")
+        repeat = ", repeated until no more outliers were found" if h['repeat'] else ""
+        return [(f"Outliers were removed with a Hampel filter on the {series} "
+                 f"({_cite('papale2006')}): window {window}, {sigma} robust standard "
+                 f"deviations{period}{repeat}.", ('papale2006',))]
+    names = [_OUTLIER_NAMES.get(t, t) for t in o['tests']]
+    if not names:
+        return []
+    return [(f"Outliers were removed with these tests, in this order: {_join(names)}.", ())]
 
 
 def _sentences_ustar(u: dict) -> list[tuple[str, tuple]]:
@@ -377,11 +594,53 @@ def _sentences_gapfilling(g: dict) -> list[tuple[str, tuple]]:
     return out
 
 
+_GAPFILL_NAMES = {'mds': 'MDS', 'rf': 'random forest', 'xgb': 'XGBoost',
+                  'xgbwn': 'XGBoost with the wet-night fill'}
+
+
+def _sentences_partitioning(p: dict) -> list[tuple[str, tuple]]:
+    of, rp = ('pastorello2020',), ('wutzler2018',)
+    texts = {
+        'nt_of': ("nighttime method", 'reichstein2005', "as in ONEFlux 1.3.7", of),
+        'nt_dv': ("nighttime method", 'reichstein2005', "as in ONEFlux 1.3.7", of),
+        'nt_rp': ("nighttime method", 'reichstein2005', "as in REddyProc 1.3.4", rp),
+        'dt_of': ("daytime method", 'lasslop2010', "as in ONEFlux 1.3.7", of),
+        'dt_dv': ("daytime method", 'lasslop2010', "as in ONEFlux 1.3.7", of),
+        'dt_rp': ("daytime method", 'lasslop2010', "as in REddyProc 1.3.4", rp),
+    }
+    out = []
+    for variant in ('nt_of', 'nt_dv', 'nt_rp', 'dt_of', 'dt_dv', 'dt_rp'):
+        v = p.get(variant)
+        if v is None:
+            continue
+        method, key, impl, impl_keys = texts[variant]
+        text = (f"NEE was partitioned into GPP and RECO with the {method} ({_cite(key)}) "
+                f"{impl} ({_cite(*impl_keys)})")
+        if v.get('gapfill_method'):
+            text += f", from the NEE gap-filled with {_GAPFILL_NAMES[v['gapfill_method']]}"
+        if variant == 'dt_dv':
+            text += (", with GPP set to 0 where ONEFlux gives no value because the incoming "
+                     "radiation is 0")
+        if v.get('reference'):
+            text += (f". The reference GPP and RECO ({v['reference']}) were selected among "
+                     f"the u* threshold versions as in ONEFlux")
+        out.append((text + '.', (key,) + impl_keys))
+    return out
+
+
 def _sentences(record: dict) -> list[tuple[str, tuple]]:
     out = []
+    site = record.get('site') or {}
+    if 'L2' in (record.get('levels') or []):
+        out += _sentences_quality(record.get('quality_tests') or [], site)
+    if record.get('storage'):
+        out += _sentences_storage(record['storage'])
+    if record.get('outliers'):
+        out += _sentences_outliers(record['outliers'], site.get('time_resolution_minutes'))
     if record.get('ustar'):
         out += _sentences_ustar(record['ustar'])
     out += _sentences_gapfilling(record.get('gapfilling') or {})
+    out += _sentences_partitioning(record.get('partitioning') or {})
     if out:
         diive = record['software']['diive']
         out.append((f"The fluxes were processed with diive {diive}.", ('diive',)))
@@ -389,13 +648,13 @@ def _sentences(record: dict) -> list[tuple[str, tuple]]:
 
 
 def methods_text(record: dict) -> str:
-    """Methods paragraph for a run record (Level 3.3 and Level 4.1).
+    """Methods paragraph for a run record (Level 2 to Level 4.2).
 
     Args:
         record: Dict from :func:`run_record` (or read back from ``record.json``).
 
     Returns:
-        The paragraph, empty when the run has neither level.
+        The paragraph, empty when no level ran.
     """
     return ' '.join(text for text, _ in _sentences(record))
 
