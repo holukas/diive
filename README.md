@@ -15,11 +15,13 @@ _**`diive` is being prepared for the v1.0 release.**_
 [ETH Grassland Sciences group](https://gl.ethz.ch/) developed it for [Swiss FluxNet](https://www.swissfluxnet.ethz.ch/),
 mainly to post-process eddy covariance fluxes: quality control, gap-filling, flux partitioning and plots.
 
-`diive` can be used in two ways:
+`diive` can be used in three ways:
 
 - **As a library** in your own Python code: `import diive as dv`.
 - **As a desktop app** (`diive-gui`) for interactive work without writing code. For Windows, each
   [release](https://github.com/holukas/diive/releases/latest) includes a ready-to-run version that needs no Python.
+- **With an AI assistant** such as Claude, through the local MCP server `diive-mcp` (extra `mcp`). See
+  [AI assistants](https://diive.readthedocs.io/en/latest/ai_assistants.html).
 
 `diive` works with averaged data, for example 30-minute values. For raw high-frequency (10 or 20 Hz) eddy covariance
 data, such as wind rotation, flux detection limits and time lags, use [dyco](https://github.com/holukas/dyco).
@@ -107,6 +109,7 @@ panels. Zooming into one of the date panels updates the statistics and panels fo
 | Where                                                      | What                                                         |
 |------------------------------------------------------------|--------------------------------------------------------------|
 | [diive.readthedocs.io](https://diive.readthedocs.io/)      | Online documentation: API reference and example gallery      |
+| [AI assistants](https://diive.readthedocs.io/en/latest/ai_assistants.html) | Connect Claude or another assistant to diive (MCP server) |
 | [OVERVIEW.md](OVERVIEW.md)                                 | How library, desktop app, docs and packaging fit together    |
 | [examples/COOKBOOK.md](examples/COOKBOOK.md)               | Six short workflows, the recommended starting point         |
 | [examples/CATALOG.md](examples/CATALOG.md)                 | All 117 examples, sorted by task                             |

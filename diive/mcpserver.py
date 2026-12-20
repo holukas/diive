@@ -2,21 +2,26 @@
 MCPSERVER: LOCAL MCP SERVER FOR AI ASSISTANTS
 =============================================
 
-A local Model Context Protocol server (stdio) that lets an AI assistant work
-with diive the way the command line does: inspect a data file, look up the
-settings of the flux chain, check a site file (``diive plan``), run it
-(``diive run``), read the results and compare two runs (``diive diff``).
-The assistant writes a declarative site file, not free-form code, and diive
-checks it.
+A local Model Context Protocol (MCP) server for AI assistants, with the stdio transport.
 
-Start it with ``diive-mcp`` (optional extra: ``pip install "diive[mcp]"``) and
-register that command as a stdio server in the assistant. The server runs on
-the local machine and reads and writes only the files it is given. It sends
-nothing elsewhere and needs no account.
+An assistant uses the server as a person uses the command line. It inspects a
+data file, gets the settings of the flux chain, checks a site file
+(``diive plan``) and runs it (``diive run``). It also reads the results and
+compares two runs (``diive diff``). The assistant writes a site file, not
+free-form code, and diive checks the site file.
+
+Start the server with ``diive-mcp`` or ``python -m diive.mcpserver``. Install
+the optional extra first: ``pip install "diive[mcp]"``. Then register the
+command as a stdio server in the assistant. The docs page "AI assistants (MCP
+server)" (``docs/ai_assistants.md``) gives the setup for Claude Code and
+Claude Desktop.
+
+The server runs on the local computer. It reads and writes only the files that
+it gets. It sends nothing to other services and needs no account.
 
 The tool functions (``inspect_file``, ``list_filetypes``, ``config_fields``,
 ``plan_site_file``, ``run_site_file``, ``read_results``, ``diff_runs``) are
-plain functions, also usable without the ``mcp`` package.
+plain Python functions. You can use them without the ``mcp`` package.
 
 Part of the diive library: https://github.com/holukas/diive
 """
@@ -270,3 +275,7 @@ def _jsonable(value):
         return value
     except TypeError:
         return repr(value)
+
+
+if __name__ == '__main__':
+    main()

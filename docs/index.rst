@@ -33,6 +33,7 @@ Quick Links
    getting_started
    examples
    flux_postprocessing
+   ai_assistants
    validation
    api_reference
    contributing

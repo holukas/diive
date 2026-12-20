@@ -18,6 +18,7 @@ Notes for agents:
 
 - [Getting started](https://diive.readthedocs.io/en/stable/getting_started.html): installation and first steps
 - [Flux post-processing](https://diive.readthedocs.io/en/stable/flux_postprocessing.html): the levels of the chain, the methods and their settings
+- [AI assistants](https://diive.readthedocs.io/en/stable/ai_assistants.html): setup of the `diive-mcp` server and its tools
 - [Validation](https://diive.readthedocs.io/en/stable/validation.html): parity of the ONEFlux and REddyProc ports with the reference code
 - [FAQ](https://diive.readthedocs.io/en/stable/faq.html): common questions about gap-filling, USTAR and partitioning
 - [Examples](https://diive.readthedocs.io/en/stable/examples.html): gallery of runnable examples, one year of data each

@@ -129,13 +129,15 @@ site, with source-area contour lines.*
   annual sum of every method that ran (`method_sums`)
   ([#472](https://github.com/holukas/diive/issues/472)).
 - **Spike test of the outlier settings:** `spike_test()` adds synthetic spikes of known size to a
-  copy of the Level 3.2 input, runs the Hampel filter with the chain's settings on it and reports
-  the share of spikes found (by size, day and night), the real records the settings remove and the
-  good records next to a spike that are removed with it. The data are not changed
+  copy of the Level 3.2 input. It runs the Hampel filter of the chain on the copy. Then it gives the
+  share of the spikes found, per size and for day and night. It also gives the number of real
+  records that the settings remove. A spike can remove good records next to it, and the result
+  counts these records apart. The data do not change
   ([#462](https://github.com/holukas/diive/issues/462)).
-- **Agent interface:** `diive-mcp` (extra `mcp`) is a local MCP server for AI assistants, with
-  tools to inspect a data file, list the valid settings, check and run a site file, read the
-  results and compare two runs. The docs get an `llms.txt` file
+- **Agent interface:** `diive-mcp` (extra `mcp`) is a local MCP server for AI assistants. Its
+  tools inspect a data file, list the valid settings, check and run a site file, read the results
+  and compare two runs. The docs page "AI assistants" explains the setup for Claude Code and Claude
+  Desktop. The docs also get an `llms.txt` file
   ([#470](https://github.com/holukas/diive/issues/470)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
