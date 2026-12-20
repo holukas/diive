@@ -7,6 +7,9 @@ Backs the ``diive`` console script and ``python -m diive``.
 - ``diive run SITE_FILE [--flux FC] [--out FOLDER]`` runs the flux
   post-processing chain from a site file and writes the result folder
   (see :mod:`diive.flux.postprocessingchain.site`).
+- ``diive diff OLD NEW`` lists what changed between two runs: two result
+  folders or two ``record.json`` files (see
+  :func:`diive.flux.postprocessingchain.record.compare_records`).
 
 Part of the diive library: https://github.com/holukas/diive
 """
@@ -26,12 +29,16 @@ def _parser() -> argparse.ArgumentParser:
                           'Default: all.')
     run.add_argument('--out', metavar='FOLDER',
                      help='Result folder. Default: <site id>.diive next to the site file.')
+    diff = sub.add_parser('diff', help='List what changed between two runs.')
+    diff.add_argument('old', help='Result folder or record.json of the first run.')
+    diff.add_argument('new', help='Result folder or record.json of the second run.')
     return p
 
 
 def main(argv=None) -> int:
     """Run the command line with ``argv`` (default: ``sys.argv[1:]``). Returns
-    the exit code: 0 on success, 1 for an error in the site file or the input."""
+    the exit code: 0 on success, 1 for an error in the site file, the input or
+    a run record."""
     args = _parser().parse_args(argv)
     from diive.core.utils.console import error, success
     if args.command == 'run':
@@ -42,6 +49,16 @@ def main(argv=None) -> int:
             error(str(err))
             return 1
         success(f"Done: {folder}")
+    elif args.command == 'diff':
+        from diive.core.utils import console as _console
+        from diive.flux.postprocessingchain.record import compare_records, format_changes
+        try:
+            changes = compare_records(args.old, args.new)
+        except (ValueError, KeyError, FileNotFoundError) as err:
+            error(str(err))
+            return 1
+        _console.console.print(format_changes(changes), markup=False, highlight=False,
+                               soft_wrap=True)
     return 0
 
 

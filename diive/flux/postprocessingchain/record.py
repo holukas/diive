@@ -23,6 +23,7 @@ Example::
     record = run_record(data, config=config)
     print(methods_text(record))
     print('\\n'.join(references(record)))
+    print(format_changes(compare_records('old.diive', 'new.diive')))
 
 Part of the diive library: https://github.com/holukas/diive
 """
@@ -663,3 +664,111 @@ def references(record: dict) -> list[str]:
     """Publications cited by :func:`methods_text`, sorted by first author."""
     keys = {k for _, ks in _sentences(record) for k in ks}
     return sorted(REFERENCES[k] for k in keys)
+
+
+# -------------------------------------------------------------- comparison
+
+@dataclasses.dataclass(frozen=True)
+class RecordChange:
+    """One difference between two run records.
+
+    ``flux`` is the name of the flux (``site.fluxcol`` of the record). ``key``
+    is the dotted path of the changed value, e.g. ``'config.mds_mode'`` or
+    ``'inputs.data/eddypro.csv'``, and ``'record'`` when the flux is in one
+    run only. ``old`` and ``new`` are the values in the first and the second
+    run, None where the value is missing. A missing ``config.*`` value is the
+    ``FluxConfig`` default, because the record keeps only the fields that
+    differ from it.
+    """
+    flux: str
+    key: str
+    old: object
+    new: object
+
+
+# Values that differ in every run and say nothing about the result.
+_IGNORED = {'created', 'record_version'}
+
+
+def read_records(source) -> dict:
+    """Run records by flux name.
+
+    Args:
+        source: A result folder of ``diive run`` (``record.json`` in it), a
+            ``record.json`` path, a record dict or a ``{flux: record}`` dict.
+
+    Returns:
+        ``{flux: record}``.
+    """
+    if not isinstance(source, dict):
+        path = Path(source)
+        if path.is_dir():
+            path = path / 'record.json'
+        source = json.loads(path.read_text(encoding='utf-8'))
+    if 'record_version' in source:
+        return {source['site']['fluxcol']: source}
+    return dict(source)
+
+
+def _flatten(value, prefix: str = '') -> dict:
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            out.update(_flatten(v, f"{prefix}.{k}" if prefix else str(k)))
+        return out
+    return {prefix: value}
+
+
+def _comparable(record: dict) -> dict:
+    """Record with the input files keyed by path, so a changed file shows as one key."""
+    record = {k: v for k, v in record.items() if k not in _IGNORED}
+    record['inputs'] = {i['path']: i['sha256'] for i in record.get('inputs') or []}
+    return record
+
+
+def compare_records(old, new) -> list[RecordChange]:
+    """List what changed between two runs.
+
+    Compares every value of the records: versions, input file hashes, site
+    settings, preset, ``FluxConfig`` fields, levels, record counts, quality
+    tests, storage, outlier and u* settings, thresholds, seeds, gap-filling
+    and partitioning. Fluxes are matched by name. The time a record was
+    created is not compared.
+
+    Args:
+        old: First run, as for :func:`read_records`.
+        new: Second run, as for :func:`read_records`.
+
+    Returns:
+        The changes, by flux in the order of the first run, then by key.
+    """
+    old, new = read_records(old), read_records(new)
+    changes = []
+    for flux in list(old) + [f for f in new if f not in old]:
+        if flux not in new or flux not in old:
+            changes.append(RecordChange(flux, 'record', 'present' if flux in old else None,
+                                        'present' if flux in new else None))
+            continue
+        a, b = _flatten(_comparable(old[flux])), _flatten(_comparable(new[flux]))
+        for key in sorted(set(a) | set(b)):
+            if a.get(key) != b.get(key):
+                changes.append(RecordChange(flux, key, a.get(key), b.get(key)))
+    return changes
+
+
+def format_changes(changes: list[RecordChange]) -> str:
+    """The changes as text, one line per change (``flux  key: old -> new``).
+
+    A missing ``config.*`` value reads ``default``, any other missing value
+    ``missing``.
+    """
+    if not changes:
+        return 'No changes.'
+
+    def show(value, key):
+        if value is None:
+            return 'default' if key.startswith('config.') else 'missing'
+        return value if key == 'record' else json.dumps(value, ensure_ascii=False)
+
+    return '\n'.join(f"{c.flux}  {c.key}: {show(c.old, c.key)} -> {show(c.new, c.key)}"
+                     for c in changes)

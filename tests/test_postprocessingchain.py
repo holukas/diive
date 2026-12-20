@@ -2903,5 +2903,69 @@ class TestMethodsText(unittest.TestCase):
         self.assertIn('processed with diive 9.9.9', text)
 
 
+
+class TestCompareRecords(unittest.TestCase):
+    """compare_records lists what changed between two run records."""
+
+    @staticmethod
+    def _rec(**kw):
+        rec = {'record_version': 1, 'created': '2026-12-20T10:00:00',
+               'software': {'diive': '0.93.0', 'numpy': '2.4.6'},
+               'inputs': [{'path': 'a.csv', 'bytes': 10, 'sha256': 'aaa'}],
+               'site': {'fluxcol': 'FC', 'utc_offset': 1}, 'preset': None,
+               'config': {'fluxcol': 'FC'}, 'records': {'L2': 700, 'L3.3': {'CUT_50': 600}},
+               'ustar': {'thresholds': {'CUT_50': 0.1}}, 'gapfilling': {}}
+        rec.update(kw)
+        return rec
+
+    def test_no_changes(self):
+        from diive.flux.postprocessingchain import compare_records, format_changes
+        changes = compare_records(self._rec(), self._rec(created='2026-12-21T09:00:00'))
+        self.assertEqual(changes, [])
+        self.assertEqual(format_changes(changes), 'No changes.')
+
+    def test_changes(self):
+        from diive.flux.postprocessingchain import RecordChange, compare_records, format_changes
+        new = self._rec(software={'diive': '0.94.0', 'numpy': '2.4.6'},
+                        inputs=[{'path': 'a.csv', 'bytes': 11, 'sha256': 'bbb'}],
+                        preset='diive', config={'fluxcol': 'FC', 'mds_mode': 'oneflux'},
+                        records={'L2': 700, 'L3.3': {'CUT_50': 590}},
+                        ustar={'thresholds': {'CUT_50': 0.12}})
+        changes = compare_records(self._rec(), new)
+        self.assertEqual(changes, [
+            RecordChange('FC', 'config.mds_mode', None, 'oneflux'),
+            RecordChange('FC', 'inputs.a.csv', 'aaa', 'bbb'),
+            RecordChange('FC', 'preset', None, 'diive'),
+            RecordChange('FC', 'records.L3.3.CUT_50', 600, 590),
+            RecordChange('FC', 'software.diive', '0.93.0', '0.94.0'),
+            RecordChange('FC', 'ustar.thresholds.CUT_50', 0.1, 0.12),
+        ])
+        text = format_changes(changes)
+        self.assertIn('FC  config.mds_mode: default -> "oneflux"', text)
+        self.assertIn('FC  preset: missing -> "diive"', text)
+        self.assertIn('FC  records.L3.3.CUT_50: 600 -> 590', text)
+
+    def test_files_and_fluxes(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from diive.flux.postprocessingchain import RecordChange, compare_records, read_records
+        h = self._rec(site={'fluxcol': 'H', 'utc_offset': 1})
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / 'old.diive'
+            old.mkdir()
+            (old / 'record.json').write_text(json.dumps({'FC': self._rec(), 'H': h}),
+                                             encoding='utf-8')
+            new = Path(tmp) / 'record.json'
+            new.write_text(json.dumps(self._rec()), encoding='utf-8')
+            self.assertEqual(list(read_records(old)), ['FC', 'H'])
+            self.assertEqual(list(read_records(new)), ['FC'])
+            self.assertEqual(compare_records(old, new),
+                             [RecordChange('H', 'record', 'present', None)])
+            from diive.cli import main
+            self.assertEqual(main(['diff', str(old), str(new)]), 0)
+            self.assertEqual(main(['diff', str(old), str(Path(tmp) / 'nope.diive')]), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

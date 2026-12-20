@@ -183,7 +183,10 @@ from diive.flux.postprocessingchain.codegen import (
 from diive.flux.postprocessingchain.presets import (
     PRESETS, ChainPreset, apply_preset, get_preset, preset_overrides,
 )
-from diive.flux.postprocessingchain.record import methods_text, references, run_record
+from diive.flux.postprocessingchain.record import (
+    RecordChange, compare_records, format_changes, methods_text, read_records, references,
+    run_record,
+)
 from diive.flux.postprocessingchain.site import (
     FluxSpec, SiteFile, load_site_input, read_site_file, run_site,
 )
@@ -216,6 +219,10 @@ __all__ = [
     'run_record',
     'methods_text',
     'references',
+    'read_records',
+    'compare_records',
+    'format_changes',
+    'RecordChange',
     # Reproducible-script codegen
     'chain_to_code',
     'level2_to_code',
