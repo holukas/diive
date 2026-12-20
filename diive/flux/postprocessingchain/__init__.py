@@ -187,6 +187,9 @@ from diive.flux.postprocessingchain.record import (
     RecordChange, compare_records, format_changes, methods_text, read_records, references,
     run_record,
 )
+from diive.flux.postprocessingchain.budget import (
+    AnnualBudget, annual_budget, annual_units, chain_budgets,
+)
 from diive.flux.postprocessingchain.roles import Roles, RoleColumn, config_with_roles
 from diive.flux.postprocessingchain.site import (
     FluxSpec, SiteFile, load_site_input, read_site_file, run_site,
@@ -210,6 +213,11 @@ __all__ = [
     'apply_preset',
     'get_preset',
     'preset_overrides',
+    # Annual sums with their range by source
+    'annual_budget',
+    'AnnualBudget',
+    'annual_units',
+    'chain_budgets',
     # Driver roles and units
     'Roles',
     'RoleColumn',

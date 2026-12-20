@@ -2790,6 +2790,125 @@ class TestRoles(unittest.TestCase):
         self.assertEqual((filled, cfg.ustar_swin_col), (['ustar_swin_col'], 'SW_IN_1_1_1'))
 
 
+class TestAnnualBudget(unittest.TestCase):
+    """Annual sums with the spread by source (#464)."""
+
+    # Annual sums per method and scenario: u* adds 0/10/20, RF adds 10 (no interaction).
+    SUMS = {'mds': {'CUT_16': 10.0, 'CUT_50': 20.0, 'CUT_84': 30.0, 'CUT_REF': 20.0},
+            'rf': {'CUT_16': 20.0, 'CUT_50': 30.0, 'CUT_84': 40.0, 'CUT_REF': 30.0}}
+
+    def _data(self, reference_labels=(), outname='NEE'):
+        from types import SimpleNamespace
+        import pandas as pd
+        ix = pd.date_range('2021-01-01 00:15', '2022-12-31 23:45', freq='30min')
+        cols, df = {}, {}
+        for method, scen_sums in self.SUMS.items():
+            cols[method] = {}
+            for scen, total in scen_sums.items():
+                col = f"NEE_{scen}_gf{method.upper()}"
+                s = pd.Series(0.0, index=ix)
+                s.iloc[0] = total            # 2021
+                s.iloc[-1] = total + 100     # 2022
+                df[col] = s
+                cols[method][scen] = col
+        gpp = {}
+        for variant, offset in (('nt_of', 0.0), ('dt_rp', 5.0)):
+            gpp[variant] = {}
+            for scen, total in self.SUMS['mds'].items():
+                col = f"GPP_{variant.upper()}_{scen}"
+                s = pd.Series(0.0, index=ix)
+                s.iloc[0] = total + offset
+                df[col] = s
+                gpp[variant][scen] = [col]
+        fpc_df = pd.DataFrame(df)
+        scenarios = SimpleNamespace(reference_labels=tuple(reference_labels))
+        return SimpleNamespace(meta=SimpleNamespace(outname=outname, fluxcol='FC'),
+                               fpc_df=fpc_df,
+                               levels=SimpleNamespace(ustar_scenarios=scenarios),
+                               gapfilled_cols=lambda: cols, partitioned_cols=lambda: gpp)
+
+    def test_table_and_shares(self):
+        from diive.flux.postprocessingchain import annual_budget
+        b = annual_budget(self._data(), gain=2.0, units='g')
+        # CUT_REF is one of the versions, so it is not a level of its own
+        self.assertEqual(b.levels, {'ustar': ['CUT_16', 'CUT_50', 'CUT_84'],
+                                    'gapfilling': ['mds', 'rf']})
+        row = b.table.loc[2021]
+        self.assertEqual((row['median'], row['min'], row['max'], row['n']), (50, 20, 80, 6))
+        # Variance of the members 2 * 2 * 550 / 6, of the u* means 4 * 200 / 3, of the method means 4 * 25
+        self.assertAlmostEqual(row['share_ustar'], (800 / 3) / (2200 / 6))
+        self.assertAlmostEqual(row['share_gapfilling'], 100 / (2200 / 6))
+        self.assertAlmostEqual(row['share_interaction'], 0)
+        self.assertTrue(row['complete'])
+        self.assertEqual(b.table.loc[2022, 'median'], 250)
+        self.assertEqual(b.level_means(2021)['gapfilling'], {'mds': 40, 'rf': 60})
+        d = b.to_dict()
+        self.assertEqual(d['years']['2021']['shares'],
+                         {'ustar': 0.727, 'gapfilling': 0.273, 'interaction': 0.0})
+        self.assertEqual(d['levels']['gapfilling'], ['mds', 'rf'])
+
+    def test_choices(self):
+        import numpy as np
+        from diive.flux.postprocessingchain import annual_budget
+        data = self._data(reference_labels=('CUT_16', 'CUT_84'))
+        b = annual_budget(data, methods=['rf'])
+        self.assertEqual(b.levels, {'ustar': ['CUT_16', 'CUT_84'], 'gapfilling': ['rf']})
+        # One method: its share is not defined
+        row = b.table.loc[2021]
+        self.assertEqual(row['share_ustar'], 1.0)
+        self.assertTrue(np.isnan(row['share_gapfilling']) and np.isnan(row['share_interaction']))
+        b = annual_budget(data, variable='GPP', scenarios=['CUT_50'])
+        self.assertEqual(b.sources, ('ustar', 'partitioning'))
+        self.assertEqual(b.table.loc[2021, ['min', 'max']].tolist(), [20, 25])
+        self.assertTrue(np.isnan(b.table.loc[2021, 'share_ustar']))
+        self.assertAlmostEqual(b.table.loc[2021, 'share_partitioning'], 1.0)
+        with self.assertRaisesRegex(ValueError, 'unknown variable'):
+            annual_budget(data, variable='LE')
+        with self.assertRaisesRegex(ValueError, r"method\(s\) \['xgb'\] did not run"):
+            annual_budget(data, methods=['xgb'])
+        with self.assertRaisesRegex(ValueError, r"scenario\(s\) \['CUT_99'\]"):
+            annual_budget(data, scenarios=['CUT_99'])
+
+    def test_incomplete(self):
+        import numpy as np
+        from diive.flux.postprocessingchain import annual_budget
+        data = self._data()
+        data.fpc_df.iloc[5, 0] = np.nan  # one record missing in mds CUT_16, 2021
+        b = annual_budget(data)
+        self.assertFalse(b.table.loc[2021, 'complete'])
+        self.assertTrue(b.table.loc[2022, 'complete'])
+        self.assertEqual(b.members.query("year == 2021 and ustar == 'CUT_16' and "
+                                         "gapfilling == 'mds'")['unfilled'].item(), 1)
+        data.fpc_df.iloc[:17520, 0] = np.nan  # mds CUT_16 has no 2021 sum
+        row = annual_budget(data).table.loc[2021]
+        self.assertEqual(row['n'], 5)
+        self.assertTrue(np.isnan(row['share_ustar']))
+
+    def test_plot(self):
+        import matplotlib
+        matplotlib.use('Agg')
+        from matplotlib.figure import Figure
+        from diive.flux.postprocessingchain import annual_budget
+        ax = Figure().add_subplot()
+        out = annual_budget(self._data(), units='g').plot(ax=ax)
+        self.assertIs(out, ax)
+        self.assertEqual(len(ax.patches), 3)
+        self.assertIn('NEE 2022', ax.get_title(loc='left'))  # the last complete year
+        self.assertEqual([round(p.get_width()) for p in ax.patches], [30, 20, 10])
+
+    def test_annual_units(self):
+        from types import SimpleNamespace
+        import pandas as pd
+        from diive.flux.postprocessingchain import annual_units
+        ix = pd.date_range('2021-01-01', periods=4, freq='30min')
+        data = SimpleNamespace(fpc_df=pd.DataFrame(index=ix), meta=SimpleNamespace(fluxcol='FC'))
+        self.assertEqual(annual_units(data), (12.011e-6 * 1800, 'gC m-2'))
+        data.meta.fluxcol = 'LE'
+        self.assertEqual(annual_units(data), (1e-6 * 1800, 'MJ m-2'))
+        data.meta.fluxcol = 'FN2O'
+        self.assertIsNone(annual_units(data))
+
+
 class TestMethodsText(unittest.TestCase):
     """Each sentence of methods_text follows its record value."""
 
