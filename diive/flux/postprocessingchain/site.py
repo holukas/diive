@@ -58,6 +58,12 @@ shows the annual budget and the cumulative sums of each flux, saved as PNG
 files in ``figures/``: ``report.md`` links them, ``report.html`` embeds them,
 so the HTML file alone shows the run.
 
+A run into a result folder of an earlier run compares the new records with
+the old ones (``compare_records``): the changes go to ``changes.txt`` and to
+the top of the report, and the old ``record.json`` is kept in ``history/``.
+Each run still runs every level, so new input files or changed settings give
+the same results as a run into a new folder.
+
 Part of the diive library: https://github.com/holukas/diive
 """
 from __future__ import annotations
@@ -81,6 +87,9 @@ import pandas as pd
 from diive.core.utils.console import info, rule, warn
 from diive.flux.postprocessingchain.container import FluxConfig
 from diive.flux.postprocessingchain.roles import Roles
+
+#: Folder in the result folder for the records of earlier runs.
+HISTORY_DIR = 'history'
 
 #: Filetype name for diive parquet input (read with ``load_parquet_many``).
 PARQUET = 'PARQUET'
@@ -267,7 +276,8 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
         fluxes: Names of the ``[flux.*]`` tables to run. ``None`` (default)
             runs all of them, in file order.
         outdir: Result folder. ``None`` (default): ``<site id>.diive`` next to
-            the site file. An existing diive project there is updated.
+            the site file. An existing diive project there is updated, and
+            the changes against its record are reported (``changes.txt``).
         until: Last level to run (``'L2'``, ``'L3.1'``, ``'L3.2'``, ``'L3.3'``,
             ``'L4.1'`` or ``'L4.2'``), see ``run_chain``. ``None``: all.
         figures: Save the figures of each flux to ``figures/`` and show them
@@ -329,14 +339,32 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
                       'started': started.isoformat(timespec='seconds'),
                       'report': 'report.md', 'record': 'record.json'},
     }
+    records = {run['name']: run['record'] for run in runs}
+    previous = _previous_records(outdir, names)
+    changes = None
+    if previous:
+        from diive.flux.postprocessingchain.record import compare_records
+        old_created = next(iter(previous.values())).get('created', 'unknown')
+        history = f"{HISTORY_DIR}/record_{str(old_created).replace(':', '')}.json"
+        (outdir / HISTORY_DIR).mkdir(exist_ok=True)
+        shutil.copyfile(outdir / 'record.json', outdir / history)
+        changes = (old_created, history, compare_records(previous, records))
+        extras['diive_run']['previous_record'] = history
     save_project(outdir, DiiveProject(name=site.site_id, data=combined, extras=extras))
     shutil.copyfile(site.path, outdir / 'site.toml')
     if site.decisions is not None:
         shutil.copyfile(site.decisions, outdir / 'decisions.toml')
-    records = {run['name']: run['record'] for run in runs}
     (outdir / 'record.json').write_text(json.dumps(records, indent=2, ensure_ascii=False) + '\n',
                                         encoding='utf-8')
-    blocks = _report_blocks(site, df, removed, runs, started, time.time() - tic, until)
+    if changes is not None:
+        from diive.flux.postprocessingchain.record import format_changes
+        old_created, history, found = changes
+        (outdir / 'changes.txt').write_text(
+            f"Changes since the previous run ({old_created}, {history}):\n"
+            f"{format_changes(found)}\n", encoding='utf-8')
+        info(f"{len(found)} change(s) since the previous run of {old_created} (changes.txt)")
+    blocks = _report_blocks(site, df, removed, runs, started, time.time() - tic, until,
+                            changes=changes)
     (outdir / 'report.md').write_text(_to_markdown(blocks), encoding='utf-8')
     (outdir / 'report.html').write_text(_to_html(blocks, site.site_id, root=outdir),
                                         encoding='utf-8')
@@ -572,8 +600,24 @@ def _file_stem(text: str) -> str:
     return re.sub(r'[^\w.-]', '_', str(text))
 
 
+def _previous_records(outdir: Path, names: list) -> dict:
+    """Records of the fluxes in ``names`` from an earlier run in ``outdir``,
+    empty if there is none or it cannot be read."""
+    from diive.flux.postprocessingchain.record import read_records
+    path = outdir / 'record.json'
+    if not path.is_file():
+        return {}
+    try:
+        old = read_records(path)
+    except (ValueError, KeyError) as err:
+        warn(f"The record of the previous run cannot be read ({err}). No change report.")
+        return {}
+    return {name: old[name] for name in names if name in old}
+
+
 def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
-                   started: datetime, seconds: float, until: str | None = None) -> list:
+                   started: datetime, seconds: float, until: str | None = None,
+                   changes: tuple | None = None) -> list:
     from diive import __version__
     idx = df.index
     blocks = [
@@ -587,6 +631,7 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
             ('Site file', str(site.path)),
             *([('Stopped after', until)] if until else []),
         ]),
+        *_change_blocks(changes),
         ('h2', 'Input'),
         ('table', [
             ('Filetype', site.filetype),
@@ -647,6 +692,27 @@ def _decision_blocks(decisions: list) -> list:
              d['reason'], d.get('author', ''), d.get('decided', '')] for d in decisions]
     return [('p', 'Manual decisions from the decision log (records: records with data in the '
                   'period):'), ('grid', (header, rows))]
+
+
+_MAX_CHANGES = 200
+
+
+def _change_blocks(changes) -> list:
+    """The changes since the previous run, as a list (at most ``_MAX_CHANGES``
+    lines, the rest is in ``changes.txt``)."""
+    if changes is None:
+        return []
+    from diive.flux.postprocessingchain.record import format_changes
+    old_created, history, found = changes
+    lines = format_changes(found).splitlines() if found else []
+    blocks = [('h2', 'Changes since the previous run'),
+              ('p', f"Previous run: {old_created}, record kept as {history}. "
+                    + (f"{len(found)} change(s)." if found else "No changes."))]
+    if lines:
+        more = len(lines) - _MAX_CHANGES
+        blocks.append(('list', lines[:_MAX_CHANGES]
+                       + ([f"... {more} more in changes.txt"] if more > 0 else [])))
+    return blocks
 
 
 _SOURCE_NAMES = {'ustar': 'u*', 'gapfilling': 'gap-filling', 'partitioning': 'partitioning',

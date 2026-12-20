@@ -114,6 +114,10 @@ site, with source-area contour lines.*
   random uncertainty (1 sigma) of the annual sum of one reference member, from its measured
   records, shown apart from the spread over processing choices
   ([#464](https://github.com/holukas/diive/issues/464)).
+- **Change report on a new run:** `diive run` into the result folder of an earlier run lists what
+  changed against the earlier record (settings, inputs, thresholds, record counts, annual sums) in
+  `changes.txt` and at the top of the report, and keeps the earlier `record.json` in `history/`
+  ([#469](https://github.com/holukas/diive/issues/469)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with

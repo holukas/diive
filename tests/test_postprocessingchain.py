@@ -2734,6 +2734,37 @@ mds_vpd = "VPD_kPa"
         with self.assertRaisesRegex(ValueError, 'until must be one of'):
             run_chain(data, FluxConfig(fluxcol='FC', ustar_thresholds=[0.1]), until='L5')
 
+    def test_change_report(self):
+        import json
+        from diive.flux.postprocessingchain import run_site
+        folder = run_site(self._site(), figures=False)
+        self.assertFalse((folder / 'changes.txt').exists())
+        first = json.loads((folder / 'record.json').read_text(encoding='utf-8'))['FC']
+        # Same settings again: no changes, the old record goes to history/
+        run_site(self._site(), figures=False)
+        text = (folder / 'changes.txt').read_text(encoding='utf-8')
+        self.assertIn('No changes.', text)
+        (kept,) = (folder / 'history').iterdir()
+        self.assertEqual(json.loads(kept.read_text(encoding='utf-8'))['FC']['created'],
+                         first['created'])
+        # Another threshold: the threshold, the counts and the annual sums change
+        run_site(self._site(self.site_text.replace('[0.1]', '[0.12]')), figures=False)
+        text = (folder / 'changes.txt').read_text(encoding='utf-8')
+        self.assertIn('FC  ustar.thresholds.CUT_50: 0.1 -> 0.12', text)
+        self.assertIn('FC  records.L3.3.CUT_50:', text)
+        self.assertIn('FC  budget.NEE.years.2021.median:', text)
+        report = (folder / 'report.md').read_text(encoding='utf-8')
+        self.assertIn('## Changes since the previous run', report)
+        self.assertIn('- `FC  ustar.thresholds.CUT_50: 0.1 -> 0.12`', report)
+        project = json.loads((folder / 'project.json').read_text(encoding='utf-8'))
+        self.assertTrue(json.dumps(project).count('history/record_'))
+        # A record that cannot be read gives a warning and no change report
+        (folder / 'record.json').write_text('{', encoding='utf-8')
+        (folder / 'changes.txt').unlink()
+        run_site(self._site(), figures=False)
+        self.assertFalse((folder / 'changes.txt').exists())
+
+
     def test_run_site_with_roles(self):
         import json
         from diive.flux.postprocessingchain import read_site_file, run_site
