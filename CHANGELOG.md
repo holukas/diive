@@ -128,6 +128,8 @@ site, with source-area contour lines.*
   exported with the results ([#460](https://github.com/holukas/diive/issues/460)).
 - **Given day/night flag:** `FlagQCF(night_col=...)` and `StepwiseOutlierDetection(night=...)`
   take a day/night flag in place of potential radiation.
+- **pyarrow:** diive needs pyarrow 23.0.1 or newer (was below 20), which fixes a security issue in
+  pyarrow when it reads Arrow IPC files.
 
 ### Deprecated
 
