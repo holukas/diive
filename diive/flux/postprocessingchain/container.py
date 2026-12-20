@@ -551,6 +551,52 @@ class FluxConfig:
     USTAR50 scenario), which takes about 40 times as long as one scenario.
     Needs ``ustar_reference=True`` and at least one partitioning variant."""
 
+    def to_toml(self, path=None) -> str:
+        """Write this configuration as TOML text.
+
+        The text lists ``fluxcol`` and every field that differs from its
+        default, one key per field (the field name). Dict fields become
+        tables. TOML has no null value: a ``None`` inside a dict is left out,
+        and the key then reads as missing, which the chain treats as ``None``.
+        Dict keys that are numbers (percentiles, years) are written as TOML
+        keys and read back as numbers.
+
+        Args:
+            path: Optional file path. If given, the text is also written to
+                this file (UTF-8).
+
+        Returns:
+            The TOML text.
+
+        Example::
+
+            cfg.to_toml('CH-LAE_FC.toml')
+            cfg2 = FluxConfig.from_toml('CH-LAE_FC.toml')
+            assert cfg2 == cfg
+        """
+        from pathlib import Path
+        from diive.flux.postprocessingchain.codegen import _config_to_toml
+        text = _config_to_toml(self)
+        if path is not None:
+            Path(path).write_text(text, encoding='utf-8')
+        return text
+
+    @classmethod
+    def from_toml(cls, path) -> FluxConfig:
+        """Read a configuration from a TOML file, as written by :meth:`to_toml`.
+
+        Fields not in the file get their default value. An unknown key raises
+        ``ValueError``.
+
+        Args:
+            path: Path of the TOML file.
+
+        Returns:
+            A new ``FluxConfig``.
+        """
+        from diive.flux.postprocessingchain.codegen import _config_from_toml
+        return _config_from_toml(path, cls)
+
 
 @dataclass(frozen=True)
 class FluxMeta:

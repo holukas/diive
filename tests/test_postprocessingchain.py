@@ -2404,5 +2404,84 @@ class TestChainPresets(unittest.TestCase):
             run_chain(data, cfg)  # no preset: constant mode needs thresholds
 
 
+class TestFluxConfigToml(unittest.TestCase):
+    """FluxConfig.to_toml / from_toml round trip (#463)."""
+
+    def _roundtrip(self, cfg):
+        import tempfile
+        from pathlib import Path
+        from diive.flux.postprocessingchain import FluxConfig
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'cfg.toml'
+            text = cfg.to_toml(path)
+            self.assertEqual(path.read_text(encoding='utf-8'), text)
+            return FluxConfig.from_toml(path), text
+
+    def test_roundtrip(self):
+        from diive.flux.postprocessingchain import FluxConfig
+        cfg = FluxConfig(
+            fluxcol='FC',
+            ustar_thresholds={2021: {16: 0.17, 50: 0.21, 1.25: 0.1},
+                              2022: {16: 0.18, 50: 0.22, 1.25: 0.11}},
+            ustar_threshold_type='vut',
+            ustar_bootstrap_percentiles=(5, 50, 95),
+            level2_test_settings={
+                'ssitc': {'apply': True,
+                          'setflag_timeperiod': {2: [['2022-05-01', '2022-05-03']]}},
+                'gas_completeness': {'apply': True},
+            },
+            gapfilling_features=['TA_1_1_1', 'SW_IN_1_1_1'],
+            outlier_sigma_daytime=5.0,
+            outlier_window_length=624,
+            gapfill_rf=False,
+            mds_swin='SW_IN "1" \\ x',
+            mds_mode='oneflux',
+            mds_fill_long_gaps=False,
+            partition_method='nighttime',
+        )
+        back, text = self._roundtrip(cfg)
+        self.assertEqual(back, cfg)
+        self.assertIsInstance(back.ustar_bootstrap_percentiles, tuple)
+        self.assertNotIn('gapfill_mds', text)  # default values are not written
+
+    def test_default_config_writes_fluxcol_only(self):
+        from diive.flux.postprocessingchain import FluxConfig
+        cfg = FluxConfig(fluxcol='H')
+        back, text = self._roundtrip(cfg)
+        self.assertEqual(back, cfg)
+        keys = [ln.split('=')[0].strip() for ln in text.splitlines()
+                if ln and not ln.startswith('#')]
+        self.assertEqual(keys, ['fluxcol'])
+
+    def test_presets_roundtrip(self):
+        from diive.flux.postprocessingchain import PRESETS, FluxConfig, apply_preset
+        for name in PRESETS:
+            with self.subTest(preset=name):
+                cfg = apply_preset(FluxConfig(fluxcol='FC'), name)
+                self.assertEqual(self._roundtrip(cfg)[0], cfg)
+
+    def test_none_in_dict_is_left_out(self):
+        from diive.flux.postprocessingchain import FluxConfig
+        cfg = FluxConfig(fluxcol='FC', level2_test_settings={
+            'ssitc': {'apply': True, 'setflag_timeperiod': None}})
+        back, _ = self._roundtrip(cfg)
+        self.assertEqual(back.level2_test_settings, {'ssitc': {'apply': True}})
+
+    def test_unknown_key_raises(self):
+        import tempfile
+        from pathlib import Path
+        from diive.flux.postprocessingchain import FluxConfig
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'cfg.toml'
+            path.write_text('fluxcol = "FC"\nmds_mod = "oneflux"\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'mds_mod'):
+                FluxConfig.from_toml(path)
+
+    def test_none_for_non_none_default_raises(self):
+        from diive.flux.postprocessingchain import FluxConfig
+        with self.assertRaisesRegex(ValueError, 'no null'):
+            FluxConfig(fluxcol='FC', mds_mode=None).to_toml()
+
+
 if __name__ == '__main__':
     unittest.main()

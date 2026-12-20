@@ -7,6 +7,8 @@ into a self-contained, runnable diive script — so a point-and-click run stays
 reproducible. Two forms:
 
 - :func:`chain_to_code`: the single-call ``FluxConfig`` + ``run_chain`` form.
+- ``FluxConfig.to_toml`` / ``FluxConfig.from_toml``: the ``FluxConfig`` as a
+  TOML file, written with the helpers at the end of this module.
 - :func:`level2_to_code`, :func:`level31_to_code`, :func:`level32_to_code`,
   :func:`level33_to_code`, :func:`level41_to_code` and
   :func:`level42_to_code`: the composable per-level form, from
@@ -25,6 +27,9 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import json
+import numbers
+import re
 
 #: Columns init_flux_data computes itself and rejects if already present.
 _RESERVED = ("SW_IN_POT", "DAYTIME", "NIGHTTIME")
@@ -632,3 +637,112 @@ def level41_to_code(init_kwargs: dict, level2_settings: dict, level31_kwargs: di
     lines += _level41_block(level41_cfg)
     lines += ["final_df = data.fpc_df"]
     return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------------------ TOML
+# FluxConfig.to_toml / from_toml. The fields come from the dataclass itself
+# (_config_defaults), so a new FluxConfig field needs no change here.
+
+_BARE_KEY = re.compile(r'[A-Za-z0-9_-]+')
+_INT_KEY = re.compile(r'-?\d+')
+_FLOAT_KEY = re.compile(r'-?\d+\.\d+(?:[eE][-+]?\d+)?')
+
+
+def _toml_key(key) -> str:
+    key = str(key)
+    return key if _BARE_KEY.fullmatch(key) else json.dumps(key)
+
+
+def _toml_value(value, where: str) -> str:
+    """One TOML value. Dicts become inline tables (used inside lists only)."""
+    if value is None:
+        raise ValueError(f"{where}: TOML has no null value. None is allowed only "
+                         f"as a value in a dict (the key is left out) or as the "
+                         f"default of a FluxConfig field.")
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, numbers.Integral):
+        return str(int(value))
+    if isinstance(value, numbers.Real):
+        return repr(float(value))
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, (list, tuple)):
+        return '[' + ', '.join(_toml_value(v, f"{where}[{i}]")
+                               for i, v in enumerate(value)) + ']'
+    if isinstance(value, dict):
+        return '{' + ', '.join(f"{_toml_key(k)} = {_toml_value(v, f'{where}.{k}')}"
+                               for k, v in value.items() if v is not None) + '}'
+    raise TypeError(f"{where}: cannot write {type(value).__name__} to TOML.")
+
+
+def _toml_table(header: str, table: dict) -> list[str]:
+    """A ``[header]`` table: plain entries first, then the nested tables. The
+    header is left out when only nested tables follow (they define it)."""
+    entries, nested = [], []
+    for key, value in table.items():
+        if value is None:
+            continue  # a missing key reads as None (dict.get)
+        if isinstance(value, dict):
+            nested.append((key, value))
+        else:
+            entries.append(f"{_toml_key(key)} = {_toml_value(value, f'{header}.{key}')}")
+    lines = ['', f'[{header}]', *entries] if entries or not nested else []
+    for key, value in nested:
+        lines += _toml_table(f"{header}.{_toml_key(key)}", value)
+    return lines
+
+
+def _config_to_toml(config) -> str:
+    """TOML text of ``config``: ``fluxcol`` and every field that differs from
+    its default, in field order."""
+    from diive import __version__
+    defaults = _config_defaults()
+    values = {f.name: getattr(config, f.name) for f in dataclasses.fields(config)
+              if f.name not in defaults or getattr(config, f.name) != defaults[f.name]}
+    lines = [f"# diive FluxConfig, written by diive {__version__}.",
+             "# Fields not listed here have their default value."]
+    for key, value in values.items():
+        if not isinstance(value, dict):
+            lines.append(f"{key} = {_toml_value(value, key)}")
+    for key, value in values.items():
+        if isinstance(value, dict):
+            lines += _toml_table(key, value)
+    return '\n'.join(lines) + '\n'
+
+
+def _numeric_keys(value):
+    """Undo TOML's string keys: ``'16'`` -> 16, ``'1.25'`` -> 1.25 (percentiles,
+    years and flag values are dict keys in FluxConfig)."""
+    if isinstance(value, dict):
+        out = {}
+        for key, val in value.items():
+            if _INT_KEY.fullmatch(key):
+                key = int(key)
+            elif _FLOAT_KEY.fullmatch(key):
+                key = float(key)
+            out[key] = _numeric_keys(val)
+        return out
+    if isinstance(value, list):
+        return [_numeric_keys(v) for v in value]
+    return value
+
+
+def _config_from_toml(path, cls):
+    """``cls`` (``FluxConfig``) from a file written by ``FluxConfig.to_toml``."""
+    import tomllib
+    with open(path, 'rb') as f:
+        raw = tomllib.load(f)
+    names = [f.name for f in dataclasses.fields(cls)]
+    unknown = sorted(set(raw) - set(names))
+    if unknown:
+        raise ValueError(f"{path}: unknown FluxConfig field(s) {unknown}. "
+                         f"Valid fields: {names}.")
+    defaults = _config_defaults()
+    kwargs = {}
+    for key, value in raw.items():
+        value = _numeric_keys(value)
+        if isinstance(defaults.get(key), tuple) and isinstance(value, list):
+            value = tuple(value)
+        kwargs[key] = value
+    return cls(**kwargs)

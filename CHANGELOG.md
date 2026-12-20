@@ -72,6 +72,8 @@ site, with source-area contour lines.*
 - **Chain presets:** `run_chain(data, config, preset=...)` sets all method modes at once for
   `'oneflux-1.3.7'`, `'reddyproc-1.3.4'` or `'diive'`, and settings you give in `FluxConfig` keep
   their values ([#466](https://github.com/holukas/diive/issues/466)).
+- **Settings file:** `FluxConfig.to_toml()` writes the configuration to a TOML file and
+  `FluxConfig.from_toml()` reads it back ([#463](https://github.com/holukas/diive/issues/463)).
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with
   a month below `min_month_coverage` (default 50 %).
 - **Examples:** new examples show the flux footprint, wet-night gap-filling, USTAR data loss and
