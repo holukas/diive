@@ -2657,6 +2657,30 @@ mds_vpd = "VPD_kPa"
         self.assertEqual(budget['levels'], {'ustar': ['CUT_50'], 'gapfilling': ['mds']})
         self.assertIn('| Year | Median (gC m-2) | Range | Members |', report)
 
+    def test_run_site_with_decisions(self):
+        import json
+        from diive.flux.postprocessingchain import DecisionLog, read_site_file, run_site
+        DecisionLog(utc_offset=1).add(
+            'FC', 'remove', '2021-07-05', '2021-07-06', 'window dirty', author='LH',
+            decided='2021-07-08').write(self.tmp / 'decisions.toml')
+        text = self.site_text.replace('filetype = "EDDYPRO-FLUXNET-CSV-30MIN"\n',
+                                      'filetype = "EDDYPRO-FLUXNET-CSV-30MIN"\n'
+                                      'decisions = "decisions.toml"\n')
+        folder = run_site(self._site(text))
+        self.assertTrue((folder / 'decisions.toml').is_file())
+        record = json.loads((folder / 'record.json').read_text(encoding='utf-8'))['FC']
+        (d,) = record['decisions']
+        self.assertEqual((d['variable'], d['reason'], d['decided']),
+                         ('FC', 'window dirty', '2021-07-08'))
+        self.assertGreater(d['n_records'], 0)
+        self.assertEqual(record['outliers']['tests'], ['OUTLIER_MANUAL', 'OUTLIER_HAMPEL'])
+        self.assertIn('hampel', record['outliers'])
+        report = (folder / 'report.md').read_text(encoding='utf-8')
+        self.assertIn('| FC | 2021-07-05 to 2021-07-06 | remove |', report)
+        self.assertIn('removed by hand', report)
+        with self.assertRaisesRegex(ValueError, "decision file 'nope.toml' not found"):
+            read_site_file(self._site(text.replace('decisions.toml', 'nope.toml')))
+
     def test_cli(self):
         from diive.cli import main
         out = self.tmp / 'out.diive'
@@ -3166,6 +3190,18 @@ class TestMethodsText(unittest.TestCase):
         self.assertNotIn('quality tests on',
                          self._text(levels=['L2'], quality_tests=['MISSING'], site=self.SITE))
         self.assertEqual(self._text(quality_tests=['SSITC'], site=self.SITE), '')
+
+    def test_decisions(self):
+        site = {**self.SITE, 'fluxcol': 'FC'}
+        flux = {'variable': 'FC', 'action': 'remove', 'n_records': 30}
+        ta = {'variable': 'TA', 'action': 'set_value', 'n_records': 4}
+        text = self._text(decisions=[flux, dict(flux, n_records=None), ta, ta], site=site)
+        self.assertIn("Before the outlier tests, 2 periods of the flux were removed by hand "
+                      "(30 records with data). The reason for each is in the decision log.", text)
+        self.assertIn("Input variables were changed by hand in 2 periods (TA: 2).", text)
+        self.assertIn("1 period of the flux was removed",
+                      self._text(decisions=[flux], site=site))
+        self.assertEqual(self._text(decisions=[], site=site), '')
 
     def test_storage(self):
         text = self._text(storage=self._storage())

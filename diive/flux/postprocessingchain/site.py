@@ -19,6 +19,7 @@ Site file::
     [input]
     files = ["data/eddypro_*_fluxnet_*.csv"]   # glob patterns, relative to this file
     filetype = "EDDYPRO-FLUXNET-CSV-30MIN"     # a diive filetype, or "PARQUET"
+    decisions = "CH-LAE_decisions.toml"        # optional: manual decisions, relative to this file
 
     [input.derived]                            # optional: new column = from * factor + offset
     VPD_kPa = { from = "VPD_EP", factor = 0.1 }
@@ -43,10 +44,13 @@ fields (as written by ``FluxConfig.to_toml``) plus ``preset``. ``[roles]`` is
 read with ``Roles.from_dict`` and passed to ``init_flux_data(roles=...)``:
 ``run_chain`` then fills the empty column fields of each flux from the roles.
 Units are converted only where ``[roles]`` or ``[input.derived]`` declare it.
+``decisions`` names a decision file (see ``diive.preprocessing.decisions``),
+passed to ``init_flux_data(decisions=...)`` for every flux.
 
 Result folder ``<id>.diive`` (next to the site file by default): the diive
 project files (``data.parquet`` with the input columns and the results of all
-fluxes, ``project.json``), a copy of the site file (``site.toml``), the run
+fluxes, ``project.json``), a copy of the site file (``site.toml``) and of the
+decision file (``decisions.toml``), the run
 record of each flux (``record.json``, see ``record.py``) and the run report
 with a methods paragraph, references and the annual sums with their range
 (``report.md``, ``report.html``).
@@ -76,7 +80,7 @@ from diive.flux.postprocessingchain.roles import Roles
 PARQUET = 'PARQUET'
 
 _SITE_KEYS = ('id', 'lat', 'lon', 'utc_offset')
-_INPUT_KEYS = ('files', 'filetype', 'derived')
+_INPUT_KEYS = ('files', 'filetype', 'derived', 'decisions')
 _DERIVED_KEYS = ('from', 'factor', 'offset')
 _TOP_KEYS = ('site', 'input', 'init', 'roles', 'flux')
 
@@ -102,6 +106,7 @@ class SiteFile:
     init: Mapping
     fluxes: Mapping
     roles: Roles | None = None
+    decisions: Path | None = None
 
     def input_paths(self) -> list[Path]:
         """Files that match the ``files`` patterns, sorted. A pattern without a
@@ -177,8 +182,16 @@ def read_site_file(path) -> SiteFile:
                                           'factor': float(spec.get('factor', 1.0)),
                                           'offset': float(spec.get('offset', 0.0))})
 
+    decisions = None
+    if 'decisions' in inp:
+        decisions = (path.parent / inp['decisions']).resolve()
+        if not decisions.is_file():
+            raise ValueError(f"{where} [input]: decision file {inp['decisions']!r} not found "
+                             f"(relative to {path.parent}).")
+
     init = _table(raw, 'init', where)
-    _check_keys(init, [k for k in _init_defaults() if k != 'roles'], f"{where} [init]")
+    _check_keys(init, [k for k in _init_defaults() if k not in ('roles', 'decisions')],
+                f"{where} [init]")
     roles = None
     if 'roles' in raw:
         try:
@@ -206,7 +219,7 @@ def read_site_file(path) -> SiteFile:
                     lon=float(site['lon']), utc_offset=int(site['utc_offset']),
                     files=files, filetype=inp['filetype'],
                     derived=MappingProxyType(derived), init=MappingProxyType(dict(init)),
-                    fluxes=MappingProxyType(fluxes), roles=roles)
+                    fluxes=MappingProxyType(fluxes), roles=roles, decisions=decisions)
 
 
 def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
@@ -282,7 +295,8 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
         spec = site.fluxes[name]
         tic_flux = time.time()
         data = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
-                              utc_offset=site.utc_offset, roles=site.roles, **site.init)
+                              utc_offset=site.utc_offset, roles=site.roles,
+                              decisions=site.decisions, **site.init)
         data = run_chain(data, spec.config, preset=spec.preset)
         if combined is None:
             combined = data.full_df.copy()
@@ -305,6 +319,8 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
     }
     save_project(outdir, DiiveProject(name=site.site_id, data=combined, extras=extras))
     shutil.copyfile(site.path, outdir / 'site.toml')
+    if site.decisions is not None:
+        shutil.copyfile(site.decisions, outdir / 'decisions.toml')
     records = {run['name']: run['record'] for run in runs}
     (outdir / 'record.json').write_text(json.dumps(records, indent=2, ensure_ascii=False) + '\n',
                                         encoding='utf-8')
@@ -376,9 +392,23 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
         if methods:
             blocks += [('p', 'Methods:'), ('p', methods),
                        ('p', 'References:'), ('refs', references(run['record']))]
+        blocks += _decision_blocks(run['record'].get('decisions') or [])
         blocks += _budget_blocks(run['record'].get('budget') or {})
         blocks += [('p', 'Columns:'), ('list', run['columns'])]
     return blocks
+
+
+def _decision_blocks(decisions: list) -> list:
+    """One table of the manual decisions, with the records each changed."""
+    if not decisions:
+        return []
+    header = ['Variable', 'Period', 'Action', 'Records', 'Reason', 'Author', 'Decided']
+    rows = [[d['variable'], f"{d['start']} to {d['end']}",
+             d['action'] + (f" ({d['value']:g})" if 'value' in d else ''),
+             '-' if d['n_records'] is None else str(d['n_records']),
+             d['reason'], d.get('author', ''), d.get('decided', '')] for d in decisions]
+    return [('p', 'Manual decisions from the decision log (records: records with data in the '
+                  'period):'), ('grid', (header, rows))]
 
 
 _SOURCE_NAMES = {'ustar': 'u*', 'gapfilling': 'gap-filling', 'partitioning': 'partitioning',

@@ -217,8 +217,9 @@ def _outliers(levels, config) -> dict | None:
         tests.append(m.group(1) if m else str(col))
     out = {'tests': tests}
     # The detector keeps no settings per test: they are known only for the
-    # Hampel step of run_chain, from the FluxConfig.
-    if config is not None and tests == ['OUTLIER_HAMPEL']:
+    # Hampel step of run_chain, from the FluxConfig. The manual removal test of
+    # the decision log can come before it.
+    if config is not None and tests in (['OUTLIER_HAMPEL'], ['OUTLIER_MANUAL', 'OUTLIER_HAMPEL']):
         from diive.preprocessing.outlier_detection.stepwiseoutlierdetection import (
             StepwiseOutlierDetection)
         params = inspect.signature(StepwiseOutlierDetection.flag_outliers_hampel_test).parameters
@@ -229,6 +230,14 @@ def _outliers(levels, config) -> dict | None:
         hampel['n_sigma_nighttime'] = config.outlier_sigma_nighttime or hampel['n_sigma']
         out['hampel'] = hampel
     return _jsonable(out)
+
+
+def _decisions(meta) -> list:
+    out = []
+    for a in getattr(meta, 'decisions', ()):
+        d = {k: v for k, v in dataclasses.asdict(a.decision).items() if v not in (None, '')}
+        out.append(_jsonable({**d, 'n_records': a.n_records}))
+    return out
 
 
 def _partitioning(levels, config) -> dict:
@@ -315,7 +324,8 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         ``records``, ``quality_tests`` (Level 2), ``storage`` (Level 3.1),
         ``outliers`` (Level 3.2), ``ustar`` (Level 3.3), ``gapfilling`` (per
         Level 4.1 method), ``partitioning`` (per Level 4.2 variant) and
-        ``budget`` (annual sums with their range and the shares per source,
+        ``decisions`` (manual decisions of the decision log, with the records
+        they changed), ``budget`` (annual sums with their range and the shares per source,
         see :func:`~diive.flux.postprocessingchain.budget.chain_budgets`). A
         level that did not run gives None or an empty value.
     """
@@ -356,6 +366,7 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         'ustar': _ustar(levels),
         'gapfilling': _gapfilling(levels),
         'partitioning': _partitioning(levels, config),
+        'decisions': _decisions(meta),
         'budget': {var: b.to_dict() for var, b in chain_budgets(data).items()},
     }
 
@@ -468,6 +479,27 @@ _OUTLIER_NAMES = {'OUTLIER_HAMPEL': 'Hampel filter', 'OUTLIER_ZSCORE': 'z-score'
                   'OUTLIER_TRIMLOW': 'trimming of low values',
                   'OUTLIER_MANUAL': 'manual removal', 'OUTLIER_NEGNIGHT': 'negative night',
                   'OUTLIER_NEGNIGHTS': 'negative nights', 'MISSING': 'missing values'}
+
+
+def _sentences_decisions(decisions: list, fluxcol) -> list[tuple[str, tuple]]:
+    flux = [d for d in decisions if d['variable'] == fluxcol]
+    other = [d for d in decisions if d['variable'] != fluxcol]
+    out = []
+    if flux:
+        n = sum(d['n_records'] or 0 for d in flux)
+        verb = 'period of the flux was' if len(flux) == 1 else 'periods of the flux were'
+        out.append((f"Before the outlier tests, {len(flux)} {verb} removed by hand "
+                    f"({_records(n)} with data). The reason for each is in the decision log.",
+                    ()))
+    if other:
+        counts = {}
+        for d in other:
+            counts[d['variable']] = counts.get(d['variable'], 0) + 1
+        out.append((f"Input variables were changed by hand in {len(other)} "
+                    f"period{'s' if len(other) != 1 else ''} "
+                    f"({', '.join(f'{v}: {n}' for v, n in counts.items())}). The reason for "
+                    f"each is in the decision log.", ()))
+    return out
 
 
 def _sentences_outliers(o: dict, minutes) -> list[tuple[str, tuple]]:
@@ -646,6 +678,7 @@ def _sentences(record: dict) -> list[tuple[str, tuple]]:
         out += _sentences_quality(record.get('quality_tests') or [], site)
     if record.get('storage'):
         out += _sentences_storage(record['storage'])
+    out += _sentences_decisions(record.get('decisions') or [], site.get('fluxcol'))
     if record.get('outliers'):
         out += _sentences_outliers(record['outliers'], site.get('time_resolution_minutes'))
     if record.get('ustar'):

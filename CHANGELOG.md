@@ -94,6 +94,11 @@ site, with source-area contour lines.*
   over all u* scenarios and gap-filling methods or partitioning variants of a run, with the
   median, the range and the share of the spread from each source, plus a tornado plot. The run
   record and the report of `diive run` include it ([#464](https://github.com/holukas/diive/issues/464)).
+- **Decision log:** `DecisionLog` keeps manual QC decisions (remove a period or set it to a
+  value, with variable, reason, author and date) in a TOML file per site. `init_flux_data(decisions=...)`
+  and the site file apply them on every run, removals of the flux as the first Level 3.2 test. A
+  decision that matches no data gives a warning, and the record, methods text and report list
+  the decisions ([#465](https://github.com/holukas/diive/issues/465)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with
