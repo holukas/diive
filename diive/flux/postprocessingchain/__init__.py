@@ -192,6 +192,7 @@ from diive.flux.postprocessingchain.budget import (
 )
 from diive.preprocessing.decisions import Decision, DecisionLog
 from diive.flux.postprocessingchain.review import ReviewItem, review_queue, review_table
+from diive.flux.postprocessingchain.shortnames import short_name_df, short_name_mapping
 from diive.flux.postprocessingchain.roles import Roles, RoleColumn, config_with_roles
 from diive.flux.postprocessingchain.site import (
     FluxPlan, FluxSpec, SiteFile, SitePlan, load_site_input, plan_site, read_site_file,
@@ -230,6 +231,9 @@ __all__ = [
     'ReviewItem',
     'review_queue',
     'review_table',
+    # Short FLUXNET-style names of the main results
+    'short_name_mapping',
+    'short_name_df',
     # Driver roles and units
     'Roles',
     'RoleColumn',

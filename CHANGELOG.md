@@ -119,6 +119,10 @@ site, with source-area contour lines.*
   changed against the earlier record (settings, inputs, thresholds, record counts, annual sums) in
   `changes.txt` and at the top of the report, and keeps the earlier `record.json` in `history/`
   ([#469](https://github.com/holukas/diive/issues/469)).
+- **Short output names:** `short_name_mapping()` and `short_name_df()` export the main results with
+  short FLUXNET-style names (`NEE_CUT_50`, `NEE_F_CUT_50`, `NEE_F_CUT_50_QC`, `GPP_NT_CUT_REF`,
+  ...) through a fixed mapping, from the main gap-filling method by default. The long names that
+  record the processing steps stay in `fpc_df` ([#471](https://github.com/holukas/diive/issues/471)).
 - **Main gap-filling method:** `FluxConfig.gapfill_main` sets the main gap-filling method of the
   chain, and `data.main_gapfill_method()` returns it for a result. The run record states it, the
   methods text names it first and the other methods as comparisons, and annual budgets list the
