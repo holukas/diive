@@ -185,6 +185,8 @@ site, with source-area contour lines.*
   and no longer open a second window.
 - **N2O example of `FluxConfig`:** the example uses the flux column `FN2O`, so it no longer raises
   a KeyError ([#458](https://github.com/holukas/diive/issues/458)).
+- **Flux chain notebook, export:** the output has the random uncertainty next to the joint
+  uncertainty ([#459](https://github.com/holukas/diive/issues/459)).
 
 ## [0.92.0] - 2026-10-21
 
