@@ -39,14 +39,16 @@ keys of a ``[flux.*]`` table are the ``FluxConfig`` fields (as written by
 
 Result folder ``<id>.diive`` (next to the site file by default): the diive
 project files (``data.parquet`` with the input columns and the results of all
-fluxes, ``project.json``), a copy of the site file (``site.toml``) and the run
-report (``report.md``, ``report.html``).
+fluxes, ``project.json``), a copy of the site file (``site.toml``), the run
+record of each flux (``record.json``, see ``record.py``) and the run report
+with a methods paragraph and references (``report.md``, ``report.html``).
 
 Part of the diive library: https://github.com/holukas/diive
 """
 from __future__ import annotations
 
 import html
+import json
 import shutil
 import time
 import tomllib
@@ -237,6 +239,7 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
     from diive.core.io.project import DiiveProject, project_name_to_dirname, save_project
     from diive.flux.postprocessingchain.levels import init_flux_data
     from diive.flux.postprocessingchain.presets import apply_preset
+    from diive.flux.postprocessingchain.record import run_record
     from diive.flux.postprocessingchain.run_chain import run_chain
 
     if not isinstance(site, SiteFile):
@@ -271,17 +274,22 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
         config = apply_preset(spec.config, spec.preset) if spec.preset else spec.config
         runs.append({'name': name, 'preset': spec.preset, 'config': config,
                      'levels': list(data.level_ids), 'columns': new,
-                     'seconds': time.time() - tic_flux})
+                     'seconds': time.time() - tic_flux,
+                     'record': run_record(data, config=config, preset=spec.preset,
+                                          inputs=site.input_paths())})
 
     extras = {
         'site': {'name': site.site_id, 'latitude': site.lat, 'longitude': site.lon,
                  'utc_offset': site.utc_offset, 'configured': True},
         'diive_run': {'site_file': str(site.path), 'fluxes': names,
                       'started': started.isoformat(timespec='seconds'),
-                      'report': 'report.md'},
+                      'report': 'report.md', 'record': 'record.json'},
     }
     save_project(outdir, DiiveProject(name=site.site_id, data=combined, extras=extras))
     shutil.copyfile(site.path, outdir / 'site.toml')
+    records = {run['name']: run['record'] for run in runs}
+    (outdir / 'record.json').write_text(json.dumps(records, indent=2, ensure_ascii=False) + '\n',
+                                        encoding='utf-8')
     blocks = _report_blocks(site, df, removed, runs, started, time.time() - tic)
     (outdir / 'report.md').write_text(_to_markdown(blocks), encoding='utf-8')
     (outdir / 'report.html').write_text(_to_html(blocks, site.site_id), encoding='utf-8')
@@ -292,7 +300,7 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
 # ------------------------------------------------------------------ report
 # A report is a list of blocks, rendered once as Markdown and once as HTML:
 # ('h1'|'h2'|'p', text), ('table', [(key, value), ...]), ('list', [item, ...]),
-# ('code', text).
+# ('code', text), ('refs', [text, ...]).
 
 def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
                    started: datetime, seconds: float) -> list:
@@ -327,7 +335,9 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
     if removed:
         blocks += [('p', f"Removed from the input, because init_flux_data calculates "
                          f"them: {', '.join(removed)}.")]
+    from diive.flux.postprocessingchain.record import methods_text, references
     for run in runs:
+        methods = methods_text(run['record'])
         blocks += [
             ('h2', f"Flux {run['name']}"),
             ('table', [
@@ -338,9 +348,11 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
             ]),
             ('p', 'Settings (FluxConfig after the preset, fields that differ from the default):'),
             ('code', run['config'].to_toml()),
-            ('p', 'Columns:'),
-            ('list', run['columns']),
         ]
+        if methods:
+            blocks += [('p', 'Methods:'), ('p', methods),
+                       ('p', 'References:'), ('refs', references(run['record']))]
+        blocks += [('p', 'Columns:'), ('list', run['columns'])]
     return blocks
 
 
@@ -362,6 +374,8 @@ def _to_markdown(blocks: list) -> str:
                                   *(f"| {_md_cell(k)} | {_md_cell(v)} |" for k, v in content)]))
         elif kind == 'list':
             out.append('\n'.join(f"- `{item}`" for item in content) or '- none')
+        elif kind == 'refs':
+            out.append('\n'.join(f"- {item}" for item in content))
         elif kind == 'code':
             out.append(f"```toml\n{content.rstrip()}\n```")
     return '\n\n'.join(out) + '\n'
@@ -380,6 +394,8 @@ def _to_html(blocks: list, title: str) -> str:
         elif kind == 'list':
             items = ''.join(f"<li><code>{e(str(i))}</code></li>" for i in content)
             body.append(f"<ul>{items or '<li>none</li>'}</ul>")
+        elif kind == 'refs':
+            body.append(f"<ul>{''.join(f'<li>{e(str(i))}</li>' for i in content)}</ul>")
         elif kind == 'code':
             body.append(f"<pre><code>{e(content)}</code></pre>")
     style = ("body{font-family:sans-serif;max-width:60rem;margin:2rem auto;color:#263238}"

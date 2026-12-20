@@ -77,6 +77,11 @@ site, with source-area contour lines.*
 - **Site file and command line:** `diive run CH-LAE.toml` runs the flux chain for the fluxes in
   a site file and writes a result folder that the GUI can open, with the data and a run report
   in Markdown and HTML ([#463](https://github.com/holukas/diive/issues/463)).
+- **Run record and methods text:** `run_record(data)` records how a chain result was made
+  (software versions, input file hashes, settings, u\* thresholds, seeds and record counts), and
+  `methods_text()` writes a methods paragraph with references from it. `diive run` saves the
+  record as `record.json` and adds the paragraph to the report
+  ([#468](https://github.com/holukas/diive/issues/468)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with

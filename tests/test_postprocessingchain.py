@@ -2625,6 +2625,27 @@ mds_vpd = "VPD_kPa"
         self.assertIn('L4.1', report)
         self.assertIn('VPD_kPa = VPD_EP * 0.1', report)
 
+    def test_run_site_writes_record(self):
+        import json
+        from diive.flux.postprocessingchain import methods_text, read_site_file, run_site
+        from diive.flux.postprocessingchain.record import file_sha256
+        folder = run_site(self._site())
+        record = json.loads((folder / 'record.json').read_text(encoding='utf-8'))['FC']
+        path = read_site_file(self._site()).input_paths()[0]
+        self.assertEqual(record['inputs'], [{'path': str(path), 'bytes': path.stat().st_size,
+                                             'sha256': file_sha256(path)}])
+        self.assertEqual(record['config']['mds_vpd'], 'VPD_kPa')
+        self.assertEqual(record['site']['utc_offset'], 1)
+        self.assertEqual(record['ustar']['thresholds'], {'CUT_50': 0.1})
+        self.assertEqual(record['gapfilling']['mds']['mode'], 'diive')
+        self.assertEqual(record['gapfilling']['mds']['scenarios'], ['CUT_50'])
+        counts = record['records']
+        self.assertGreater(counts['L2'], counts['L3.3']['CUT_50'])
+        self.assertLessEqual(counts['L3.2'], counts['L3.1'])
+        report = (folder / 'report.md').read_text(encoding='utf-8')
+        self.assertIn(methods_text(record), report)
+        self.assertIn('Reichstein, M. et al. (2005)', report)
+
     def test_cli(self):
         from diive.cli import main
         out = self.tmp / 'out.diive'
