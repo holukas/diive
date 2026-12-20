@@ -80,9 +80,18 @@ site, with source-area contour lines.*
   that diive ports from ONEFlux, REddyProc, the Kljun et al. (2015) footprint model and other
   projects. The Windows app includes it, and the license texts of all bundled packages in its
   `licenses` folder.
+- **Scores per gap length:** `scores_traintest_by_class_` and
+  `report_traintest_scores_by_gap_length` give the test scores of the ML gap-filling models per
+  gap length, by day and night ([#461](https://github.com/holukas/diive/issues/461)).
 
 ### Changed
 
+- **Test records of ML gap-filling (changes results):** random forest and XGBoost now test on
+  artificial gaps with the lengths of the real gaps (`test_split='gaps'`), not on random single
+  records. The test scores are lower (RMSE 1 % to 23 % higher at 8 sites), because the old
+  scores were too good for real gaps. Gap-filled values change where feature reduction, early
+  stopping or the blocked tree selection is used, also in the GUI. `test_split='random'` gives
+  the old split ([#461](https://github.com/holukas/diive/issues/461)).
 - **Meteo screening resampling (changes results):** the default of `mincounts_perc` is 0.5 in
   `StepwiseMeteoScreeningDb.resample()` (was 0.25), in the meteo screening tab of the GUI (was 0.9)
   and in the generated code. With 1-min data a half-hour needs at least 15 records. The screening

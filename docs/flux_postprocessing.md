@@ -233,10 +233,12 @@ drivers and features engineered from them (lags, rolling statistics, timestamp t
   important than a random variable. With `shared_features=True` every scenario then uses the
   features that any scenario selected, so the scenarios differ in their records, not in their
   features.
-- **Training and test.** A random 75 % of the complete records trains the model, the other 25 % tests
-  it. The number of trees is either chosen once for all models by blocked cross-validation
-  (`n_estimators_cv`, see below) or by early stopping for each model on 10 % of its training
-  records, up to `n_estimators`.
+- **Training and test.** 75 % of the complete records train the model, the other 25 % test it
+  (`test_size`). The test records are artificial gaps with the lengths of the real gaps
+  (`test_split='gaps'`, default, see [Test records from artificial gaps](test-gaps)) or a random
+  share of the complete records (`test_split='random'`). The number of trees is either chosen once for
+  all models by blocked cross-validation (`n_estimators_cv`, see below) or by early stopping for
+  each model on 10 % of its training records, up to `n_estimators`.
 - **Final fit.** The gaps are filled by a model refitted on all complete records with the number of
   trees early stopping chose. Its scores on all measured records are therefore in-sample; the
   held-out test scores describe the fit.
@@ -244,6 +246,35 @@ drivers and features engineered from them (lags, rolling statistics, timestamp t
 
 `report_model_overview` lists for each year the years it was trained on, the features, the
 training and test records, the trees, the test scores and the fallback records.
+
+(test-gaps)=
+### Test records from artificial gaps
+
+Option `test_split` of `run_level41_xgb` and `run_level41_rf`, default `'gaps'`.
+
+In a random split of single records (`test_split='random'`), the measured neighbours of most test
+records are in the training data. The test score is then better than the score for real gaps,
+which are hours or days long. At 8 sites from subarctic to tropical (3 years each, XGBoost with
+the feature set of the composable chain example), the RMSE of the random split was 1 % to 23 %
+lower than with artificial gaps, median 10 %.
+
+With `test_split='gaps'` the test records are artificial gaps, as in Irvin et al. (2021):
+
+1. The gap lengths are drawn from the real gaps of the middle USTAR scenario, up to 14 days.
+2. Each artificial gap goes to a random position. It does not overlap another artificial gap,
+   but it can touch or overlap real gaps.
+3. The measured records inside the artificial gaps are the test records, 25 % of the measured
+   records (`test_size`).
+
+All yearly models of all USTAR scenarios hold out the same test records. A model sees an
+artificial gap and the real gaps next to it as one gap, and the scores per gap length use the
+length of this merged gap. `report_traintest_scores_by_gap_length` shows the RMSE, MAE and bias
+for gaps of 1 record, up to 6 h, 6 h to 1 d and longer than 1 d, by day and night (`NIGHTTIME`).
+
+Artificial gaps fall at random times, but real gaps are more frequent at night. Report the day
+and night scores separately for this reason. The final model trains on all complete records, so
+the gap-filled values change only through the steps that use the training records: the feature
+selection, early stopping and the blocked cross-validation of the trees.
 
 (tree-selection)=
 ### Number of trees from blocked cross-validation
@@ -258,7 +289,7 @@ again slowly: the extra trees fit patterns that help with single missing records
 gaps of days. The number of trees is the minimum of the median error curve of all pools,
 rounded to ten (with `tolerance` above zero, the smallest number within that fraction of the
 minimum). Every year and scenario is then trained with that fixed number and no early stopping. `n_estimators` sets the largest
-number tested. The random test records are not used, so the test scores stay out-of-sample.
+number tested. The test records are not used, so the test scores stay out-of-sample.
 
 Compared with early stopping for each model, this has five advantages:
 
@@ -273,8 +304,8 @@ Compared with early stopping for each model, this has five advantages:
 3. **Tuned for real gaps.** Half-hourly fluxes are autocorrelated. In a random split of single
    records, the neighbours of almost every held-out record are in the training data, so the
    number of trees is tuned for short, easy gaps. Held-out blocks of days look like real gaps.
-4. **A score for long gaps.** The error on the held-out blocks is reported next to the random
-   test score (`report_tree_selection`). It shows how much worse the model fills gaps of days to
+4. **A score for long gaps.** The error on the held-out blocks is reported next to the test
+   score of the models (`report_tree_selection`). It shows how much worse the model fills gaps of days to
    weeks, which decide the annual sums.
 5. **One documented choice.** One number with its error curve (`plot_tree_selection`) replaces a
    separate, unreported choice for every model, which makes the setting easier to report and to

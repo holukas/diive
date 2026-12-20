@@ -230,9 +230,11 @@ collected in ``.results``: the gap-filled series, the flag, the in-sample scores
 (``.scores``), the held-out scores (``.scores_traintest``), the SHAP feature
 importances and the trained model.
 
-``.scores_traintest`` comes from a random split of the complete rows, not a temporal
-block. That is the right test for gap-filling, where gaps sit scattered among observed
-records.
+``.scores_traintest`` comes from artificial gaps with the lengths of the real gaps of the
+target (``test_split='gaps'``, default). The model property ``scores_traintest_by_class_``
+gives the scores per gap length. With ``test_split='random'`` the test records are a random
+share of the complete rows. Their measured neighbours are then in the training data, so the
+score is better than the score for real gaps of hours or days.
 
 **Workflow 3: Visualization**
 

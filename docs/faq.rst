@@ -274,11 +274,32 @@ A: ``results.scores_traintest``. That is the held-out score, measured on the
    the final model predicting on all complete rows including its own training
    rows, so it is optimistically biased.
 
-   The test split is a random subset of the complete rows, not a temporal block.
-   That is on purpose: gap-filling predicts each gap from the driver values at
-   that timestamp, and gaps sit scattered among observed records, so a random
-   hold-out reproduces the actual task. A block split answers a different
-   question, namely how well the model transfers to an unseen period.
+   By default (``test_split='gaps'``) the test records are artificial gaps with
+   the lengths of the real gaps of the target. The score then describes the
+   error for gaps like the real gaps. ``scores_traintest_by_class_`` gives it
+   per gap length and for day and night (in the flux chain:
+   ``report_traintest_scores_by_gap_length``).
+
+   With ``test_split='random'`` the test records are a random share of the
+   complete records, as in diive 0.92 and earlier. The measured neighbours of
+   most test records are then in the training data, so the score is better
+   than the score for real gaps. At 8 test sites the RMSE of XGBoost was 1 % to
+   23 % lower with a random split, median 10 %.
+
+**Q: How do I describe the gap-filling test in a paper?**
+
+A: With the default ``test_split='gaps'``, you can adapt this text:
+
+   .. code-block:: text
+
+      Gap-filling performance was evaluated on artificial gaps that held 25 % of
+      the measured records. The gap lengths were drawn from the observed gaps of
+      the site (Irvin et al., 2021), and the records in the artificial gaps were
+      not used for training. We report RMSE and bias for daytime and nighttime
+      separately and by gap length (Moffat et al., 2007).
+
+   Irvin et al. (2021): https://doi.org/10.1016/j.agrformet.2021.108528.
+   Moffat et al. (2007): https://doi.org/10.1016/j.agrformet.2007.08.011.
 
 **Q: Why do two runs give different R2 scores on the same data?**
 
