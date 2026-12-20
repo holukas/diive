@@ -8,7 +8,12 @@ comes from each processing choice: the u* threshold, the gap-filling method
 
 :func:`annual_budget` uses what one chain run already holds, with no new runs.
 Each combination of a u* scenario and a gap-filling method (or partitioning
-variant) is one member of the ensemble. Per year the budget gives the median,
+variant) is one member of the ensemble. By default the gap-filled flux uses
+only the main gap-filling method of the run
+(:meth:`~diive.flux.postprocessingchain.container.FluxLevelData.main_gapfill_method`),
+so its range is the spread over the u* scenarios. ``methods='all'`` adds the
+extra methods as a second source of spread. The annual sums of every method
+that ran are in ``method_sums`` for comparison. Per year the budget gives the median,
 the lowest and the highest member, and the share of the variance across the
 members from each source. The shares are the main effects of the full grid:
 the variance of the means over one source (the other source averaged), divided
@@ -20,13 +25,14 @@ The range is the spread over processing choices, not a statistical
 confidence interval.
 
 With ``random_error=True`` the budget also gives the random error of the
-annual sum (``random_sd``, 1 sigma) for one reference member, from
+annual sum (``random_sd``, 1 sigma) for one reference member (the main gap-filling
+method by default), from
 :class:`~diive.flux.lowres.uncertainty.RandomUncertaintyPAS20` (Pastorello et
 al. 2020). It is a statistical uncertainty and stays apart from the range and
 the shares, and no total is given. Only the measured records of the member
 count: their per-record errors are added in quadrature (independent errors).
 The filled records are left out, because their uncertainty is the gap-filling
-uncertainty. The spread over the gap-filling methods covers part of it, and
+uncertainty. The spread over the gap-filling methods (``methods='all'``) covers part of it, and
 the filled values come from models fitted to the noisy measured records, so
 they already hold part of the random error. A random error for the filled
 records would count it twice.
@@ -86,6 +92,16 @@ class AnnualBudget:
         random_member: ``None`` without the random error. Else the reference
             member: ``{'ustar': ..., <second source>: ..., 'column': ...,
             'measured_column': ...}``.
+        method_sums: Gap-filled flux only: the annual sums of every
+            gap-filling method that ran (columns, in the order of
+            ``data.gapfilled_cols()``) at the u* scenario
+            ``method_sums_scenario``, one row per year, for comparison. They
+            do not enter the range or the shares unless the method is in
+            ``levels['gapfilling']``. ``None`` for GPP and RECO, or when no u*
+            scenario is common to all methods.
+        method_sums_scenario: The u* scenario of ``method_sums``: the one the
+            REF maps to, else the percentile nearest to 50, else the middle
+            scenario.
     """
     variable: str
     units: str
@@ -94,6 +110,8 @@ class AnnualBudget:
     members: pd.DataFrame
     table: pd.DataFrame
     random_member: dict | None = None
+    method_sums: pd.DataFrame | None = None
+    method_sums_scenario: str | None = None
 
     def level_means(self, year: int) -> dict:
         """Mean annual sum per level of each source in ``year``, the other
@@ -105,7 +123,9 @@ class AnnualBudget:
         """JSON-safe summary for the run record: units, levels and the table
         per year (sums rounded to ``decimals``, shares to 3 digits). With the
         random error also ``random_sd`` per year and ``random_error`` (method,
-        reference member and the records it covers)."""
+        reference member and the records it covers). With ``method_sums``
+        also ``method_sums``: the u* scenario and the annual sum per year and
+        gap-filling method."""
         years = {}
         for year, row in self.table.iterrows():
             years[str(year)] = {
@@ -124,6 +144,11 @@ class AnnualBudget:
         if self.random_member is not None:
             out['random_error'] = {'method': 'PAS20', 'sigma': 1, 'records': 'measured',
                                    'member': dict(self.random_member)}
+        if self.method_sums is not None:
+            out['method_sums'] = {
+                'scenario': self.method_sums_scenario,
+                'years': {str(year): {m: _round(v, decimals) for m, v in row.items()}
+                          for year, row in self.method_sums.iterrows()}}
         return out
 
     def plot(self, year: int | None = None, ax=None, showplot: bool = True):
@@ -195,7 +220,7 @@ def _round(value, decimals):
 
 
 def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: str = '',
-                  scenarios: list | None = None, methods: list | None = None,
+                  scenarios: list | None = None, methods: list | str | None = None,
                   variants: list | None = None, random_error: bool = False,
                   random_member: tuple | None = None,
                   random_drivers: dict | None = None) -> AnnualBudget:
@@ -216,7 +241,8 @@ def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: s
             scenarios every method has, without the REF (``*_REF``), which is
             one of the versions.
         methods: Gap-filling methods (``'mds'``, ``'rf'``, ``'xgb'``,
-            ``'xgbwn'``). ``None``: all that ran.
+            ``'xgbwn'``). ``None`` (default): the main method of the run
+            (``data.main_gapfill_method()``). ``'all'``: all that ran.
         variants: Partitioning variants (``'nt_of'``, ...), for GPP and RECO.
             ``None``: all that ran.
         random_error: Add the random error of the annual sum of the
@@ -227,11 +253,12 @@ def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: s
         random_member: Reference member ``(scenario, method)``. ``None``: the
             u* scenario the REF maps to (``run_level41_ustar_reference``), else
             the scenario with the percentile nearest to 50, else the middle
-            scenario, and MDS, else the first method.
+            scenario, and the main gap-filling method, else the first method.
         random_drivers: ``{'ta': ..., 'vpd': ..., 'swin': ...}`` columns of
             ``data.full_df`` for the similarity of PAS20, with an optional
             ``'vpd_in_kpa'`` (default True). ``None``: the drivers of the MDS
-            run of the reference scenario.
+            run of the reference scenario. MDS must then have run (as the
+            main or as an extra method).
 
     Returns:
         :class:`AnnualBudget`.
@@ -256,7 +283,9 @@ def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: s
         found = data.gapfilled_cols()
         if not found:
             raise RuntimeError(f"annual_budget: {var} needs Level 4.1 gap-filling.")
-        chosen = _choose(methods, found, 'method')
+        if methods is None:
+            methods = [data.main_gapfill_method()]
+        chosen = _choose(None if methods == 'all' else methods, found, 'method')
         cols = {(m, s): found[m][s] for m in chosen for s in found[m]}
     else:
         raise ValueError(f"annual_budget: unknown variable {var!r}. "
@@ -301,6 +330,9 @@ def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: s
         table[year] = row
     table = pd.DataFrame.from_dict(table, orient='index')
     table.index.name = 'year'
+    sums_by_method, sums_scenario = None, None
+    if second == 'gapfilling':
+        sums_by_method, sums_scenario = _method_sums(data, found, gain)
     ref = None
     if random_error:
         ref = _random_member(data, random_member, scenarios, chosen)
@@ -311,7 +343,39 @@ def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: s
         table['random_sd'] = np.sqrt(variance.groupby(years).sum(min_count=1)).reindex(table.index)
     return AnnualBudget(variable=var, units=units, sources=('ustar', second),
                         levels={'ustar': list(scenarios), second: list(chosen)},
-                        members=members, table=table, random_member=ref)
+                        members=members, table=table, random_member=ref,
+                        method_sums=sums_by_method, method_sums_scenario=sums_scenario)
+
+
+def _reference_scenario(data, scenarios: list) -> str:
+    """The u* scenario the REF maps to, else the one with the percentile
+    nearest to 50, else the middle one."""
+    ref = getattr(data.levels, 'ustar_reference', None)
+    if ref is not None and ref.scenario in scenarios:
+        return ref.scenario
+    sc = getattr(data.levels, 'ustar_scenarios', None)
+    pct = getattr(sc, 'percentiles', None) or {}
+    known = [s for s in scenarios if s in pct]
+    if known:
+        return min(known, key=lambda s: abs(pct[s] - 50))
+    return scenarios[len(scenarios) // 2]
+
+
+def _method_sums(data, found: dict, gain: float) -> tuple:
+    """Annual sums of every gap-filling method at one u* scenario common to
+    all methods, see ``AnnualBudget.method_sums``."""
+    first = next(iter(found.values()))
+    common = [s for s in first if all(s in found[m] for m in found)
+              and not str(s).endswith('_REF')]
+    if not common:
+        return None, None
+    scen = _reference_scenario(data, common)
+    df = data.fpc_df
+    sums = {m: (df[found[m][scen]].astype(float).replace([np.inf, -np.inf], np.nan) * gain)
+            .groupby(df.index.year).sum(min_count=1) for m in found}
+    table = pd.DataFrame(sums)
+    table.index.name = 'year'
+    return table, scen
 
 
 def _random_member(data, requested, scenarios: list, methods: list) -> dict:
@@ -322,18 +386,9 @@ def _random_member(data, requested, scenarios: list, methods: list) -> dict:
             raise ValueError(f"annual_budget: random_member {tuple(requested)} is not a member. "
                              f"Scenarios: {list(scenarios)}, methods: {list(methods)}.")
         return {'ustar': scen, 'gapfilling': method}
-    method = 'mds' if 'mds' in methods else methods[0]
-    ref = getattr(data.levels, 'ustar_reference', None)
-    if ref is not None and ref.scenario in scenarios:
-        return {'ustar': ref.scenario, 'gapfilling': method}
-    sc = getattr(data.levels, 'ustar_scenarios', None)
-    pct = getattr(sc, 'percentiles', None) or {}
-    known = [s for s in scenarios if s in pct]
-    if known:
-        scen = min(known, key=lambda s: abs(pct[s] - 50))
-    else:
-        scen = scenarios[len(scenarios) // 2]
-    return {'ustar': scen, 'gapfilling': method}
+    main = data.main_gapfill_method()
+    method = main if main in methods else methods[0]
+    return {'ustar': _reference_scenario(data, scenarios), 'gapfilling': method}
 
 
 def _random_sigma(data, ref: dict, drivers: dict | None) -> pd.Series:
@@ -348,7 +403,8 @@ def _random_sigma(data, ref: dict, drivers: dict | None) -> pd.Series:
         if mds is None:
             raise ValueError(f"annual_budget: no MDS run for {ref['ustar']!r} to take the "
                              f"drivers from. Pass random_drivers={{'ta': ..., 'vpd': ..., "
-                             f"'swin': ...}}.")
+                             f"'swin': ...}}, or run MDS as an extra method "
+                             f"(gapfill_mds=True).")
         drivers = {'ta': mds.ta, 'vpd': mds.vpd, 'swin': mds.swin, 'vpd_in_kpa': mds.vpd_in_kpa}
     missing = [k for k in ('ta', 'vpd', 'swin') if k not in drivers]
     if missing:
@@ -405,8 +461,9 @@ def _shares(m: pd.DataFrame, sources: tuple) -> dict:
 
 def chain_budgets(data) -> dict:
     """The budgets of a chain result in the units of :func:`annual_units`:
-    the gap-filled flux after Level 4.1, and GPP and RECO after Level 4.2.
-    Empty for a flux without known units or before Level 4.1.
+    the gap-filled flux of the main gap-filling method after Level 4.1 (with
+    the annual sums of all methods in ``method_sums``), and GPP and RECO after
+    Level 4.2. Empty for a flux without known units or before Level 4.1.
 
     Returns:
         ``{variable: AnnualBudget}``.

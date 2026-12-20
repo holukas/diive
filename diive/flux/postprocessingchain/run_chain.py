@@ -60,6 +60,12 @@ _PARTITION_REQUIRED: dict[str, tuple[str, ...]] = {
                                 'partition_sw_in_f', 'partition_vpd_f'),
 }
 
+#: The FluxConfig flag of each L4.1 method; prepare_chain turns on the flag of
+#: the main method (gapfill_main), so the checks and roles see it as enabled.
+_GAPFILL_FLAGS = {'mds': 'gapfill_mds', 'rf': 'gapfill_rf', 'xgb': 'gapfill_xgb',
+                  'xgbwn': 'gapfill_xgb_wetnight'}
+
+
 def _level_index(level: str | None) -> int:
     if level is None:
         return len(CHAIN_LEVELS) - 1
@@ -74,6 +80,9 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
 
     Applies the preset and the roles, switches off the levels after
     ``until`` and checks every field and column the remaining levels need.
+    In the effective config the flag of the main gap-filling method
+    (``gapfill_main``) is on, and ``partition_gapfill_method=None`` is
+    replaced by the main method.
 
     Returns:
         Dict with ``config`` (the effective ``FluxConfig``), ``level2`` (the
@@ -92,6 +101,14 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
         config = dataclasses.replace(config, **overrides)
         info(f"run_chain: preset {preset!r}"
              + (f", user settings kept: {', '.join(kept)}" if kept else ""))
+
+    if config.gapfill_main is not None and config.gapfill_main not in _GAPFILL_FLAGS:
+        raise ValueError(f"gapfill_main must be one of {tuple(_GAPFILL_FLAGS)} or None, "
+                         f"got {config.gapfill_main!r}.")
+    if config.gapfill_main is not None:
+        config = dataclasses.replace(config, **{_GAPFILL_FLAGS[config.gapfill_main]: True})
+        if config.partition_gapfill_method is None:
+            config = dataclasses.replace(config, partition_gapfill_method=config.gapfill_main)
 
     # Levels after ``until`` do not run, so their settings are switched off
     # here: they are neither checked nor filled from the roles.
@@ -189,7 +206,9 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
     if _gapfill_ml:
         if not config.gapfilling_features:
             _missing.append(
-                "gapfilling_features (gapfill_rf, gapfill_xgb or gapfill_xgb_wetnight=True)"
+                "gapfilling_features (random forest or XGBoost runs: gapfill_main="
+                f"{config.gapfill_main!r}, or gapfill_rf, gapfill_xgb or "
+                "gapfill_xgb_wetnight=True)"
             )
     _wetnight_ta = config.wetnight_ta or config.mds_ta
     if config.gapfill_xgb_wetnight:
@@ -212,17 +231,17 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
     if ('partition_nighttime_oneflux' in partition_enabled
             or 'partition_nighttime_reddyproc' in partition_enabled
             or 'partition_nighttime_diive' in partition_enabled):
-        _gf_on = {'mds': config.gapfill_mds, 'rf': config.gapfill_rf,
-                  'xgb': config.gapfill_xgb, 'xgbwn': config.gapfill_xgb_wetnight}
-        _gf_flag = {'xgbwn': 'gapfill_xgb_wetnight'}
-        if config.partition_gapfill_method not in _gf_on:
+        _gf_on = {m: getattr(config, flag) for m, flag in _GAPFILL_FLAGS.items()}
+        if config.partition_gapfill_method is None:
+            _missing.append("partition_gapfill_method (gapfill_main=None: a nighttime "
+                            "partitioning variant needs a gap-filled NEE)")
+        elif config.partition_gapfill_method not in _gf_on:
             _missing.append(
                 f"partition_gapfill_method must be one of 'mds'/'rf'/'xgb'/'xgbwn' "
                 f"(got {config.partition_gapfill_method!r})"
             )
         elif not _gf_on[config.partition_gapfill_method]:
-            _flag = _gf_flag.get(config.partition_gapfill_method,
-                                 f"gapfill_{config.partition_gapfill_method}")
+            _flag = _GAPFILL_FLAGS[config.partition_gapfill_method]
             _missing.append(
                 f"{_flag}=True (required: a "
                 f"nighttime partitioning variant reads its gap-filled NEE from "
@@ -244,8 +263,9 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
             "FluxConfig is missing field(s) required by the enabled features:\n"
             + "\n".join(f"  - {m}" for m in _missing)
             + "\nEither set them on the FluxConfig, declare the driver roles in "
-              "init_flux_data(roles=...), or disable the matching "
-              "flag (gapfill_mds=False / gapfill_rf=False / gapfill_xgb=False). "
+              "init_flux_data(roles=...), or change the main gap-filling method "
+              "(gapfill_main) or disable the matching extra method "
+              "(gapfill_mds=False / gapfill_rf=False / gapfill_xgb=False). "
               "L3.2 cannot be disabled from run_chain — use the composable "
               "per-level API if you genuinely need to skip outlier removal."
         )
@@ -510,8 +530,13 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
     ``run_level41_ustar_reference`` adds the REF series (``CUT_REF`` or
     ``VUT_REF``).
 
-    *Level-4.1 (gap-filling)* — runs only the methods whose
-    ``config.gapfill_*`` flag is ``True``. MDS runs in ``config.mds_mode``
+    *Level-4.1 (gap-filling)* — runs the main method ``config.gapfill_main``
+    (XGBoost by default) and the extra methods whose ``config.gapfill_*``
+    flag is ``True``. The main method is stored in the result
+    (:meth:`FluxLevelData.main_gapfill_method`) and feeds the partitioning,
+    the annual budget and its random error by default. The extra methods
+    give their gap-filled series and annual sums for comparison. MDS runs in
+    ``config.mds_mode``
     (default ``'diive'``) with the optional driver QC columns
     ``config.mds_*_qc``. ``config.mds_fill_long_gaps`` keeps or removes the
     long gaps (removed by default with ``mds_mode='oneflux'``, as in the
@@ -569,15 +594,16 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
     ``FluxConfig`` makes most fields optional and ``run_chain`` validates
     that each enabled feature has the fields it needs:
     ``mds_swin`` / ``mds_ta`` /
-    ``mds_vpd`` are required when ``gapfill_mds=True``;
-    ``gapfilling_features`` is required when ``gapfill_rf``, ``gapfill_xgb``
-    or ``gapfill_xgb_wetnight`` is ``True``; ``wetnight_wet`` and
-    ``wetnight_ta`` (or ``mds_ta``) are required when
-    ``gapfill_xgb_wetnight=True``; ``ustar_thresholds`` is required in
+    ``mds_vpd`` are required when MDS runs (``gapfill_main='mds'`` or
+    ``gapfill_mds=True``); ``gapfilling_features`` is required when random
+    forest or XGBoost runs, which includes the default main method;
+    ``wetnight_wet`` and ``wetnight_ta`` (or ``mds_ta``) are required when
+    XGBoost with the wet-night fill runs; ``ustar_thresholds`` is required in
     ``'constant'`` mode; ``ustar_bootstrap_ta_col`` / ``..._swin_col`` are
     required in ``'bootstrap'`` mode. Each enabled partitioning variant
     needs its ``partition_*`` driver columns, and the nighttime variants need
-    the L4.1 method named by ``partition_gapfill_method`` to be on. A single
+    the L4.1 method named by ``partition_gapfill_method`` (by default the
+    main method) to run. A single
     ``ValueError`` lists every missing field.
 
     Args:
@@ -604,8 +630,7 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
         ...     fluxcol='FC', ustar_thresholds=[0.18], ustar_labels=['CUT_50'],
         ...     outlier_sigma_daytime=5.5, outlier_sigma_nighttime=5.5,
         ...     gapfilling_features=['TA_1_1_1', 'SW_IN_1_1_1', 'VPD_kPa_1_1_1'],
-        ...     level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-        ...     mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1', mds_vpd='VPD_kPa_1_1_1')
+        ...     level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}})
         >>> data = dv.flux.init_flux_data(df, fluxcol='FC', site_lat=46.6, site_lon=9.8, utc_offset=1)
         >>> data = dv.flux.run_chain(data, cfg)
     """
@@ -755,6 +780,10 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
                 min_records=config.wetnight_min_records,
                 reduce_features=config.gapfill_reduce_features,
             )
+
+    if config.gapfill_main is not None and data.levels.has_level41():
+        data = dataclasses.replace(
+            data, levels=dataclasses.replace(data.levels, gapfill_main=config.gapfill_main))
 
     # -------------------------------------------------------------- Level-4.2
     # NEE partitioning. Each enabled variant runs once per USTAR scenario. The

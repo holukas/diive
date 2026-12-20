@@ -37,7 +37,7 @@ def _synthetic():
     return SimpleNamespace(meta=SimpleNamespace(outname='NEE', fluxcol='FC'),
                            fpc_df=pd.DataFrame(fpc), full_df=full, levels=levels,
                            gapfilled_cols=lambda: cols, nongapfilled_cols=lambda: measured,
-                           partitioned_cols=lambda: {})
+                           partitioned_cols=lambda: {}, main_gapfill_method=lambda: 'mds')
 
 
 class TestBudgetRandomError(unittest.TestCase):
@@ -45,8 +45,8 @@ class TestBudgetRandomError(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.data = _synthetic()
-        cls.off = annual_budget(cls.data, gain=2.0, units='g')
-        cls.on = annual_budget(cls.data, gain=2.0, units='g', random_error=True)
+        cls.off = annual_budget(cls.data, gain=2.0, units='g', methods='all')
+        cls.on = annual_budget(cls.data, gain=2.0, units='g', random_error=True, methods='all')
 
     def test_off_is_unchanged(self):
         self.assertNotIn('random_sd', self.off.table.columns)
@@ -79,13 +79,13 @@ class TestBudgetRandomError(unittest.TestCase):
 
     def test_explicit_member_and_drivers(self):
         with self.assertRaisesRegex(ValueError, 'no MDS run'):
-            annual_budget(self.data, random_error=True, random_member=('CUT_84', 'rf'))
+            annual_budget(self.data, methods='all', random_error=True, random_member=('CUT_84', 'rf'))
         with self.assertRaisesRegex(ValueError, 'is not a member'):
             annual_budget(self.data, random_error=True, random_member=('CUT_99', 'mds'))
         with self.assertRaisesRegex(ValueError, r"needs the key\(s\) \['swin'\]"):
-            annual_budget(self.data, random_error=True, random_member=('CUT_84', 'rf'),
+            annual_budget(self.data, methods='all', random_error=True, random_member=('CUT_84', 'rf'),
                           random_drivers={'ta': 'TA', 'vpd': 'VPD'})
-        b = annual_budget(self.data, random_error=True, random_member=('CUT_84', 'rf'),
+        b = annual_budget(self.data, methods='all', random_error=True, random_member=('CUT_84', 'rf'),
                           random_drivers={'ta': 'TA', 'vpd': 'VPD', 'swin': 'SW_IN'})
         self.assertEqual(b.random_member['column'], 'NEE_CUT_84_gfRF')
         n = self.data.fpc_df['NEE_CUT_84_QCF'].notna().sum()
@@ -139,7 +139,7 @@ class TestBudgetRandomErrorChain(unittest.TestCase):
             ustar_thresholds=[0.05, 0.1], ustar_labels=['CUT_16', 'CUT_50'],
             outlier_sigma_daytime=5.5, outlier_sigma_nighttime=5.5,
             level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-            gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
+            gapfill_main='mds', gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
             mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1', mds_vpd='VPD_kPa',
         )
         out = run_chain(data, cfg)

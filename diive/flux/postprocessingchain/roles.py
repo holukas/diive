@@ -278,9 +278,10 @@ def config_with_roles(config, roles: tuple[RoleColumn, ...]):
     """Fill the empty column fields of a ``FluxConfig`` from matched roles.
 
     Only fields of the enabled features are filled, and only when they are
-    ``None``: a field set on the config always wins.
+    ``None``: a field set on the config always wins. The main gap-filling
+    method (``gapfill_main``) counts as enabled, as its flag.
 
-    - MDS (``gapfill_mds``): ``mds_swin``, ``mds_ta``, ``mds_vpd`` from
+    - MDS (``gapfill_mds`` or ``gapfill_main='mds'``): ``mds_swin``, ``mds_ta``, ``mds_vpd`` from
       ``sw_in_f``, ``ta_f``, ``vpd_f``. Their ``*_qc`` from the QC roles, but
       only where the driver column is the one of the role.
     - Random Forest, XGBoost: ``gapfilling_features`` from ``ta_f``,
@@ -299,8 +300,9 @@ def config_with_roles(config, roles: tuple[RoleColumn, ...]):
     """
     from diive.flux.postprocessingchain.run_chain import _partition_flags
     col = {m.role: m.chain_column for m in roles}
+    mds = config.gapfill_mds or config.gapfill_main == 'mds'
     pairs = []
-    if config.gapfill_mds:
+    if mds:
         pairs += _MDS_FIELDS
     if config.ustar_detection_mode == 'bootstrap':
         pairs += _BOOTSTRAP_FIELDS
@@ -311,14 +313,15 @@ def config_with_roles(config, roles: tuple[RoleColumn, ...]):
                   if p[0] != 'partition_vpd_f' or config.partition_vpd_in_kpa]
     filled = {f: col[role] for f, role in pairs
               if getattr(config, f) is None and role in col}
-    if config.gapfill_mds:
+    if mds:
         driver_role = dict(_MDS_FIELDS)
         for f, role, driver in _MDS_QC_FIELDS:
             used = filled.get(driver, getattr(config, driver))
             if (getattr(config, f) is None and role in col
                     and used == col.get(driver_role[driver])):
                 filled[f] = col[role]
-    ml = config.gapfill_rf or config.gapfill_xgb or config.gapfill_xgb_wetnight
+    ml = (config.gapfill_rf or config.gapfill_xgb or config.gapfill_xgb_wetnight
+          or config.gapfill_main in ('rf', 'xgb', 'xgbwn'))
     features = [col[r] for r in _FEATURE_ROLES if r in col]
     if ml and not config.gapfilling_features and features:
         filled['gapfilling_features'] = features

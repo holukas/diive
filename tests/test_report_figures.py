@@ -28,6 +28,7 @@ nighttime_threshold = 20
 [flux.FC]
 ustar_thresholds = [0.1]
 ustar_labels = ["CUT_50"]
+gapfill_main = "mds"
 gapfill_rf = false
 mds_swin = "SW_IN_1_1_1"
 mds_ta = "TA_1_1_1"

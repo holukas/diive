@@ -469,11 +469,13 @@ def _steps(prep: dict, data) -> list:
             if c.ustar_reference:
                 text += ', REF with the 40 ONEFlux percentiles'
         elif level == 'L4.1':
-            methods = ([f"MDS ({c.mds_mode})"] if c.gapfill_mds else []) \
-                + (['random forest'] if c.gapfill_rf else []) \
-                + (['XGBoost'] if c.gapfill_xgb else []) \
-                + (['XGBoost wet nights'] if c.gapfill_xgb_wetnight else [])
-            text = 'gap-filling ' + ', '.join(methods)
+            names = {'xgb': 'XGBoost', 'mds': f"MDS ({c.mds_mode})", 'rf': 'random forest',
+                     'xgbwn': 'XGBoost wet nights'}
+            ran = [m for m, on in (('xgb', c.gapfill_xgb), ('mds', c.gapfill_mds),
+                                   ('rf', c.gapfill_rf), ('xgbwn', c.gapfill_xgb_wetnight)) if on]
+            ran = sorted(ran, key=lambda m: m != c.gapfill_main)
+            text = 'gap-filling ' + ', '.join(
+                names[m] + (' (main)' if m == c.gapfill_main else '') for m in ran)
         else:
             text = 'partitioning ' + ', '.join(_VARIANT_NAMES[f] for f in prep['partitioning'])
             if c.partition_reference:

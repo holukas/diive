@@ -19,7 +19,7 @@ class TestFluxCodegen(unittest.TestCase):
             config_kwargs=dict(
                 fluxcol="FC", ustar_thresholds=[0.18], ustar_labels=["CUT_50"],
                 outlier_sigma_daytime=5.5, outlier_sigma_nighttime=5.5,
-                gapfill_rf=True,       # equals default -> must be omitted
+                gapfill_rf=False,      # equals default -> must be omitted
                 gapfill_xgb=True,      # differs from default -> must appear
             ),
             load_hint="dv.load_parquet('data.parquet')")

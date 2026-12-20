@@ -233,7 +233,7 @@ class TestFluxPostProcessingChainComposable(unittest.TestCase):
             ustar_thresholds=[0.1], ustar_labels=['CUT_50'],
             outlier_sigma_daytime=5.5, outlier_sigma_nighttime=5.5,
             level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-            gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,   # MDS only (no ML training)
+            gapfill_main='mds', gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,   # MDS only (no ML training)
             mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1', mds_vpd='VPD_kPa',
         )
         out = run_chain(data, cfg)
@@ -267,7 +267,7 @@ class TestFluxPostProcessingChainComposable(unittest.TestCase):
         kw = dict(fluxcol='FC', ustar_thresholds=[0.1], ustar_labels=['CUT_50'],
                   outlier_sigma_daytime=5.5, outlier_sigma_nighttime=5.5,
                   level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-                  gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
+                  gapfill_main='mds', gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
                   mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1', mds_vpd='VPD_kPa')
 
         with self.assertRaises(KeyError):
@@ -300,7 +300,7 @@ class TestFluxPostProcessingChainComposable(unittest.TestCase):
         cfg = FluxConfig(
             fluxcol='FC', ustar_thresholds=[0.1], ustar_labels=['CUT_50'],
             level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-            gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,   # MDS feeds nighttime
+            gapfill_main='mds', gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,   # MDS feeds nighttime
             mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1', mds_vpd='VPD_F',
             partition_nighttime_oneflux=True, partition_nighttime_reddyproc=True,
             partition_daytime_reddyproc=True, partition_daytime_oneflux=True,
@@ -976,7 +976,7 @@ class TestLevel42Partitioning(unittest.TestCase):
         return FluxConfig(
             fluxcol='FC', ustar_thresholds=[0.1], ustar_labels=['CUT_50'],
             level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-            gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
+            gapfill_main='mds', gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
             mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1', mds_vpd='VPD_F', **kw)
 
     def test_run_chain_daytime_oneflux_gets_the_l41_gapfilled_nee(self):
@@ -1081,7 +1081,7 @@ class TestChainReports(unittest.TestCase):
             outlier_sigma_daytime=5.5, outlier_sigma_nighttime=5.5,
             level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
             # MDS only: it needs no model training, so the whole class stays fast.
-            gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
+            gapfill_main='mds', gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
             mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1', mds_vpd='VPD_kPa',
         )
         cls.data = run_chain(data, cfg)
@@ -1448,7 +1448,7 @@ class TestInitIrregularIndex(unittest.TestCase):
             ustar_thresholds=[0.1], ustar_labels=['CUT_50'],
             outlier_sigma_daytime=5.5, outlier_sigma_nighttime=5.5,
             level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-            gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
+            gapfill_main='mds', gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
             mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1', mds_vpd='VPD_kPa',
         )
         out = run_chain(data, cfg)
@@ -2306,6 +2306,7 @@ class TestChainPresets(unittest.TestCase):
             'ustar_threshold_type': 'vut',
             'ustar_nighttime_only': False,
             'ustar_reference': True,
+            'gapfill_main': 'mds',
             'mds_mode': 'oneflux',
             'mds_fill_long_gaps': False,
             'partition_method': 'nighttime',
@@ -2320,6 +2321,7 @@ class TestChainPresets(unittest.TestCase):
             'ustar_threshold_type': 'vut',
             'ustar_nighttime_only': True,
             'ustar_reference': False,
+            'gapfill_main': 'mds',
             'mds_mode': 'reddyproc',
             'mds_fill_long_gaps': True,
             'partition_method': 'nighttime',
@@ -2334,11 +2336,12 @@ class TestChainPresets(unittest.TestCase):
             'ustar_threshold_type': 'cut',
             'ustar_nighttime_only': False,
             'ustar_reference': False,
+            'gapfill_main': 'xgb',
             'mds_mode': 'diive',
             'mds_fill_long_gaps': True,
             'partition_method': 'nighttime',
             'partition_mode': 'diive',
-            'partition_gapfill_method': 'mds',
+            'partition_gapfill_method': None,
             'partition_reference': False,
         },
     }
@@ -2420,7 +2423,7 @@ class TestRunChainStorageOptions(unittest.TestCase):
 
         cfg = FluxConfig(
             fluxcol='FC', ustar_thresholds=[0.1], ustar_labels=['CUT_50'],
-            gapfill_mds=False, gapfill_rf=False,
+            gapfill_main=None, gapfill_mds=False, gapfill_rf=False,
             storage_col='co2_strg', screen_storage_term=True,
             storage_screening={'n_sigma': 7},
             storage_concentration_col='CO2_MOLAR_DENSITY',
@@ -2546,6 +2549,7 @@ nighttime_threshold = 20
 [flux.FC]
 ustar_thresholds = [0.1]
 ustar_labels = ["CUT_50"]
+gapfill_main = "mds"
 gapfill_rf = false
 mds_swin = "SW_IN_1_1_1"
 mds_ta = "TA_1_1_1"
@@ -2576,7 +2580,7 @@ mds_vpd = "VPD_kPa"
         self.assertEqual(dict(site.init), {'nighttime_threshold': 20})
         self.assertEqual(site.fluxes['FC'].config,
                          FluxConfig(fluxcol='FC', ustar_thresholds=[0.1], ustar_labels=['CUT_50'],
-                                    gapfill_rf=False, mds_swin='SW_IN_1_1_1',
+                                    gapfill_main='mds', gapfill_rf=False, mds_swin='SW_IN_1_1_1',
                                     mds_ta='TA_1_1_1', mds_vpd='VPD_kPa'))
         self.assertIsNone(site.fluxes['FC'].preset)
         self.assertEqual(len(site.input_paths()), 1)
@@ -2698,7 +2702,7 @@ mds_vpd = "VPD_kPa"
         flux = plan.fluxes['FC']
         self.assertEqual(flux.levels, ('L2', 'L3.1', 'L3.2', 'L3.3', 'L4.1'))
         self.assertEqual(dict(flux.steps)['L3.3'], 'given u* thresholds 0.1 (CUT_50)')
-        self.assertEqual(dict(flux.steps)['L4.1'], 'gap-filling MDS (diive)')
+        self.assertEqual(dict(flux.steps)['L4.1'], 'gap-filling MDS (diive) (main)')
         self.assertIn('Ready to run.', plan.text())
         # Without the MDS drivers the run would stop, but not when it ends at L3.3
         drivers = 'mds_swin = "SW_IN_1_1_1"\nmds_ta = "TA_1_1_1"\nmds_vpd = "VPD_kPa"\n'
@@ -2763,7 +2767,6 @@ mds_vpd = "VPD_kPa"
         (folder / 'changes.txt').unlink()
         run_site(self._site(), figures=False)
         self.assertFalse((folder / 'changes.txt').exists())
-
 
     def test_run_site_with_roles(self):
         import json
@@ -2868,7 +2871,8 @@ class TestRoles(unittest.TestCase):
         from diive.flux.postprocessingchain import FluxConfig, Roles, config_with_roles
         matched = Roles.fluxnet().resolve(self.COLUMNS)
         cfg, filled = config_with_roles(
-            FluxConfig(fluxcol='FC', mds_ta='TA_OWN', gapfill_rf=False), matched)
+            FluxConfig(fluxcol='FC', mds_ta='TA_OWN', gapfill_main='mds', gapfill_rf=False),
+            matched)
         # MDS only. The given mds_ta wins, and its QC flag is not taken from the roles.
         self.assertEqual(filled, ['mds_swin', 'mds_vpd', 'mds_swin_qc'])
         self.assertEqual((cfg.mds_swin, cfg.mds_ta, cfg.mds_vpd, cfg.mds_swin_qc, cfg.mds_ta_qc),
@@ -2889,7 +2893,8 @@ class TestRoles(unittest.TestCase):
                        partition_daytime_reddyproc=True, partition_vpd_in_kpa=False), matched)
         self.assertIsNone(cfg.partition_vpd_f)  # the roles give kPa, the config wants hPa
         cfg, filled = config_with_roles(FluxConfig(fluxcol='FC', ustar_nighttime_only=True,
-                                                   gapfill_mds=False, gapfill_rf=False),
+                                                   gapfill_main=None, gapfill_mds=False,
+                                                   gapfill_rf=False),
                                         matched)
         self.assertEqual((filled, cfg.ustar_swin_col), (['ustar_swin_col'], 'SW_IN_1_1_1'))
 
@@ -3041,11 +3046,12 @@ class TestAnnualBudget(unittest.TestCase):
         return SimpleNamespace(meta=SimpleNamespace(outname=outname, fluxcol='FC'),
                                fpc_df=fpc_df,
                                levels=SimpleNamespace(ustar_scenarios=scenarios),
-                               gapfilled_cols=lambda: cols, partitioned_cols=lambda: gpp)
+                               gapfilled_cols=lambda: cols, partitioned_cols=lambda: gpp,
+                               main_gapfill_method=lambda: 'mds')
 
     def test_table_and_shares(self):
         from diive.flux.postprocessingchain import annual_budget
-        b = annual_budget(self._data(), gain=2.0, units='g')
+        b = annual_budget(self._data(), gain=2.0, units='g', methods='all')
         # CUT_REF is one of the versions, so it is not a level of its own
         self.assertEqual(b.levels, {'ustar': ['CUT_16', 'CUT_50', 'CUT_84'],
                                     'gapfilling': ['mds', 'rf']})
@@ -3090,13 +3096,13 @@ class TestAnnualBudget(unittest.TestCase):
         from diive.flux.postprocessingchain import annual_budget
         data = self._data()
         data.fpc_df.iloc[5, 0] = np.nan  # one record missing in mds CUT_16, 2021
-        b = annual_budget(data)
+        b = annual_budget(data, methods='all')
         self.assertFalse(b.table.loc[2021, 'complete'])
         self.assertTrue(b.table.loc[2022, 'complete'])
         self.assertEqual(b.members.query("year == 2021 and ustar == 'CUT_16' and "
                                          "gapfilling == 'mds'")['unfilled'].item(), 1)
         data.fpc_df.iloc[:17520, 0] = np.nan  # mds CUT_16 has no 2021 sum
-        row = annual_budget(data).table.loc[2021]
+        row = annual_budget(data, methods='all').table.loc[2021]
         self.assertEqual(row['n'], 5)
         self.assertTrue(np.isnan(row['share_ustar']))
 
@@ -3106,7 +3112,7 @@ class TestAnnualBudget(unittest.TestCase):
         from matplotlib.figure import Figure
         from diive.flux.postprocessingchain import annual_budget
         ax = Figure().add_subplot()
-        out = annual_budget(self._data(), units='g').plot(ax=ax)
+        out = annual_budget(self._data(), units='g', methods='all').plot(ax=ax)
         self.assertIs(out, ax)
         self.assertEqual(len(ax.patches), 3)
         self.assertIn('NEE 2022', ax.get_title(loc='left'))  # the last complete year

@@ -222,6 +222,13 @@ values only: columns ending in `_L3.3_<scenario>_QCF0`. `report_gapfilling_input
 `plot_gapfilling_input` (heatmaps) and `plot_gapfilling_input_timeseries` show both,
 `report_gaps` the gaps left.
 
+In `run_chain` one method is the main gap-filling method, `FluxConfig.gapfill_main`: XGBoost
+by default, MDS in the presets `'oneflux-1.3.7'` and `'reddyproc-1.3.4'`. The partitioning, the
+annual budget and its random error use the main method. MDS, random forest and XGBoost can run as
+extra methods (`gapfill_mds`, `gapfill_rf`, `gapfill_xgb`, `gapfill_xgb_wetnight`). Their
+gap-filled series and annual sums are there for comparison. `data.main_gapfill_method()` gives
+the main method of a result.
+
 (xgboost-gapfilling)=
 ## Level 4.1: gap-filling with XGBoost
 

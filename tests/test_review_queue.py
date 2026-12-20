@@ -158,7 +158,8 @@ class TestBudgetCheck(unittest.TestCase):
         return SimpleNamespace(
             fpc_df=pd.DataFrame(df), meta=_meta(fluxcol='FX'),
             levels=_levels(ustar_scenarios=scenarios, has_level41=lambda: True),
-            gapfilled_cols=lambda: cols, nongapfilled_cols=lambda: targets)
+            gapfilled_cols=lambda: cols, nongapfilled_cols=lambda: targets,
+            main_gapfill_method=lambda: 'rf')
 
     def test_spread(self):
         from diive.flux.postprocessingchain import review_queue
@@ -168,7 +169,7 @@ class TestBudgetCheck(unittest.TestCase):
         item = items[0]
         self.assertEqual((item.kind, item.variable, item.start, item.end, item.rank),
                          ('budget_spread', 'NEE', '2021-01-01', '2021-12-31', 20))
-        self.assertEqual(item.measure, 50.0)
+        self.assertEqual(item.measure, 40.0)  # the main method (rf) only
         self.assertIn('u* threshold', item.suggestion)
         self.assertEqual(item.decision_variable, 'FX')
         # 2022 has a range of 3 around a median of 101
@@ -220,7 +221,7 @@ class TestReviewQueueChain(unittest.TestCase):
             ustar_thresholds=[0.05, 0.1, 0.15], ustar_labels=['CUT_16', 'CUT_50', 'CUT_84'],
             outlier_sigma_daytime=5.5, outlier_sigma_nighttime=5.5,
             level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-            gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
+            gapfill_main='mds', gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
             mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1', mds_vpd='VPD_kPa',
         )
         cls.data = run_chain(data, cfg)

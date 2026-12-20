@@ -181,7 +181,7 @@ class TestRunChainWetNight(unittest.TestCase):
         from diive.flux.postprocessingchain import FluxConfig
         base = dict(fluxcol='FC', ustar_thresholds=[0.1], ustar_labels=['CUT_50'],
                     level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-                    gapfill_rf=False, gapfill_xgb=False, gapfill_mds=False,
+                    gapfill_main=None, gapfill_rf=False, gapfill_xgb=False, gapfill_mds=False,
                     gapfilling_features=['TA_1_1_1', 'SW_IN_1_1_1', 'VPD_kPa'],
                     gapfill_reduce_features=False)
         base.update(kw)

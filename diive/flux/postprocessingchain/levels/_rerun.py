@@ -69,6 +69,7 @@ _LEVEL_FIELDS: dict[str, tuple[str, ...]] = {
 # from any earlier level.
 _ADDITIVE_FIELDS: tuple[str, ...] = (
     'level41_mds', 'level41_rf', 'level41_xgb', 'level41_xgbwn', 'ustar_reference',
+    'gapfill_main',
     'level42_nt_of', 'level42_nt_rp', 'level42_dt_rp', 'level42_dt_of',
     'level42_nt_dv', 'level42_dt_dv',
     'partitioning_reference',

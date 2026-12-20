@@ -86,9 +86,10 @@ class FluxConfig:
     Only ``fluxcol`` is always required. ``run_chain`` checks the other
     fields only for the features they serve: ``ustar_thresholds`` in the
     default ``ustar_detection_mode='constant'``, ``gapfilling_features`` when
-    ``gapfill_rf``, ``gapfill_xgb`` or ``gapfill_xgb_wetnight`` is ``True``,
-    ``wetnight_wet`` when ``gapfill_xgb_wetnight=True``, ``mds_swin`` / ``mds_ta``
-    / ``mds_vpd`` when ``gapfill_mds=True``, and the ``partition_*`` driver
+    random forest or XGBoost runs (``gapfill_main``, or ``gapfill_rf``,
+    ``gapfill_xgb`` or ``gapfill_xgb_wetnight`` is ``True``), ``wetnight_wet``
+    when XGBoost with the wet-night fill runs, ``mds_swin`` / ``mds_ta`` /
+    ``mds_vpd`` when MDS runs, and the ``partition_*`` driver
     columns for each enabled partitioning variant. The ``outlier_*`` fields
     are optional overrides of the Hampel defaults (L3.2 always runs). So each
     flux declaration needs only the fields for the features it enables.
@@ -140,7 +141,6 @@ class FluxConfig:
                 'ssitc': {'apply': True, 'setflag_timeperiod': None},
                 'gas_completeness': {'apply': True},
             },
-            gapfill_mds=False,  # MDS not appropriate for N2O without dedicated drivers
         )
 
     Example — detect USTAR thresholds from the data (ONEFlux, FLUXNET standard)::
@@ -170,8 +170,8 @@ class FluxConfig:
     # ------------------------------------------------------------------ optional
     # Each field below is only consulted when the corresponding feature is
     # enabled. ``run_chain`` validates these contextually — e.g. it raises if
-    # ``gapfill_rf=True`` but ``gapfilling_features`` is empty, but accepts
-    # ``gapfilling_features=None`` when both ML methods are off.
+    # an ML method runs but ``gapfilling_features`` is empty, but accepts
+    # ``gapfilling_features=None`` when no ML method runs.
 
     # ----- USTAR filtering (Level-3.3) -----
     ustar_detection_mode: str = 'constant'
@@ -269,7 +269,7 @@ class FluxConfig:
     gap-filled versions, ``run_level41_ustar_reference``). Adds the 40 ONEFlux
     percentiles (1.25 to 98.75) as extra u* scenarios, gap-fills them with
     MDS and adds ``CUT_REF`` (or ``VUT_REF``) next to the other scenarios.
-    Needs ``gapfill_mds=True`` and either ``ustar_detection_mode='bootstrap'``
+    Needs MDS (``gapfill_main='mds'`` or ``gapfill_mds=True``) and either ``ustar_detection_mode='bootstrap'``
     or percentile-keyed ``ustar_thresholds`` that include the 40 percentiles.
     MDS runs in ``mds_mode``: set ``mds_mode='oneflux'`` for the REF ONEFlux
     would select. Random Forest, XGBoost and Level 4.2 run only on the
@@ -345,8 +345,8 @@ class FluxConfig:
 
     gapfilling_features: list | None = None
     """Predictor column names for ML gap-filling (RF, XGBoost). Must exist in
-    ``data.full_df``. Required when ``gapfill_rf``, ``gapfill_xgb`` or
-    ``gapfill_xgb_wetnight`` is ``True``; ignored otherwise."""
+    ``data.full_df``. Required when random forest or XGBoost runs (as the
+    main method or as an extra method); ignored otherwise."""
 
     set_storage_to_zero: bool = False
     """Set to ``True`` when no storage measurement is available for this flux.
@@ -403,23 +403,36 @@ class FluxConfig:
     verbatim to :meth:`StepwiseOutlierDetection.flag_outliers_hampel_test`
     and is always interpreted in records, never in time units."""
 
-    gapfill_rf: bool = True
-    """Run Random Forest gap-filling (L4.1)."""
+    gapfill_main: str | None = 'xgb'
+    """Main gap-filling method of the chain (L4.1): ``'xgb'`` (default,
+    XGBoost), ``'mds'``, ``'rf'`` (random forest) or ``'xgbwn'`` (XGBoost with
+    the wet-night fill, see ``gapfill_xgb_wetnight``). The main method always
+    runs, and by default the partitioning (``partition_gapfill_method``), the
+    annual budget and its random error use it. Other methods run only as extra
+    methods for comparison, with the ``gapfill_mds``, ``gapfill_rf``,
+    ``gapfill_xgb`` and ``gapfill_xgb_wetnight`` flags. ``None``: no main
+    method, only the flags decide which methods run, and nighttime
+    partitioning needs ``partition_gapfill_method``. The chain stores the main
+    method in the result, see :meth:`FluxLevelData.main_gapfill_method`."""
+
+    gapfill_rf: bool = False
+    """Also run random forest gap-filling (L4.1) as an extra method."""
 
     gapfill_xgb: bool = False
-    """Run XGBoost gap-filling (L4.1).  Off by default — slower than RF."""
+    """Also run XGBoost gap-filling (L4.1) as an extra method. XGBoost is
+    the default main method (``gapfill_main``)."""
 
     gapfill_xgb_wetnight: bool = False
-    """Run XGBoost gap-filling with the wet night gaps filled from a Lloyd-Taylor
-    model (L4.1, ``run_level41_xgb_wetnight``, columns ending in ``_gfXGWN``).
-    For an open-path analyser, which cannot measure in rain and fog. Uses the
-    same features and settings as ``gapfill_xgb`` and runs with or without it.
-    Needs ``wetnight_wet``. Off by default."""
+    """Also run XGBoost gap-filling with the wet night gaps filled from a
+    Lloyd-Taylor model (L4.1, ``run_level41_xgb_wetnight``, columns ending in
+    ``_gfXGWN``) as an extra method. For an open-path analyser, which cannot
+    measure in rain and fog. Uses the same features and settings as XGBoost
+    and runs with or without it. Needs ``wetnight_wet``. Off by default."""
 
     wetnight_wet: str | None = None
     """Boolean column in ``data.full_df``, True where a record counts as wet (for
     example rain in the previous hours or a wet-window signal). Required when
-    ``gapfill_xgb_wetnight=True``."""
+    XGBoost with the wet-night fill runs."""
 
     wetnight_ta: str | None = None
     """Air temperature column (deg C) in ``data.full_df`` for the Lloyd-Taylor
@@ -434,8 +447,10 @@ class FluxConfig:
     """Fewest dry measured nights for a monthly reference respiration and for a
     yearly fit (see ``run_level41_xgb_wetnight``)."""
 
-    gapfill_mds: bool = True
-    """Run MDS gap-filling (L4.1)."""
+    gapfill_mds: bool = False
+    """Also run MDS gap-filling (L4.1) as an extra method. The presets
+    ``'oneflux-1.3.7'`` and ``'reddyproc-1.3.4'`` make MDS the main method
+    (``gapfill_main='mds'``)."""
 
     gapfill_reduce_features: bool = True
     """SHAP-based feature reduction for the ML gap-fillers (RF / XGBoost).
@@ -443,8 +458,7 @@ class FluxConfig:
     importance ranking; with reduction disabled the model trains on every
     engineered feature regardless of contribution and is typically weaker.
     Set to ``False`` only when you want the raw (unreduced) feature set,
-    e.g. for diagnostic comparison. Ignored when ``gapfill_rf``, ``gapfill_xgb``
-    and ``gapfill_xgb_wetnight`` are all ``False``."""
+    e.g. for diagnostic comparison. Ignored when no ML method runs."""
 
     mds_swin: str | None = None
     """Shortwave incoming radiation column for MDS (W m-2; must be in ``data.full_df``)."""
@@ -534,13 +548,14 @@ class FluxConfig:
     bit for bit) or ``'reddyproc'``. Ignored while ``partition_method`` is
     ``None``."""
 
-    partition_gapfill_method: str = 'mds'
+    partition_gapfill_method: str | None = None
     """Which L4.1 gap-filled NEE feeds the *nighttime* partitioning variants
-    (they need a gap-filled NEE for the GPP residual): ``'mds'`` (default,
-    FLUXNET standard), ``'rf'``, ``'xgb'`` or ``'xgbwn'`` (XGBoost with the wet
-    nights from Lloyd-Taylor, ``gapfill_xgb_wetnight``). The chosen method must have run
-    at L4.1. Daytime ONEFlux uses it too where that method ran (for windows
-    without measured nighttime NEE), daytime REddyProc ignores it."""
+    (they need a gap-filled NEE for the GPP residual): ``None`` (default, the
+    main method ``gapfill_main``), ``'mds'`` (FLUXNET standard), ``'rf'``,
+    ``'xgb'`` or ``'xgbwn'`` (XGBoost with the wet nights from Lloyd-Taylor).
+    The chosen method must run at L4.1. Daytime ONEFlux uses it too where that
+    method ran (for windows without measured nighttime NEE), daytime REddyProc
+    ignores it."""
 
     partition_ta: str | None = None
     """Measured air temperature column (deg C) for partitioning, in
@@ -586,7 +601,9 @@ class FluxConfig:
         default, one key per field (the field name). Dict fields become
         tables. TOML has no null value: a ``None`` inside a dict is left out,
         and the key then reads as missing, which the chain treats as ``None``.
-        Dict keys that are numbers (percentiles, years) are written as TOML
+        ``gapfill_main=None`` (no main gap-filling method) is written as
+        ``gapfill_main = "none"`` and read back as ``None``. Dict keys that
+        are numbers (percentiles, years) are written as TOML
         keys and read back as numbers.
 
         Args:
@@ -624,6 +641,12 @@ class FluxConfig:
         """
         from diive.flux.postprocessingchain.codegen import _config_from_toml
         return _config_from_toml(path, cls)
+
+
+#: Gap-filling methods of Level 4.1, in the order
+#: :meth:`FluxLevelData.main_gapfill_method` picks a main method from when the
+#: result does not name one.
+MAIN_GAPFILL_ORDER = ('xgb', 'mds', 'rf', 'xgbwn')
 
 
 @dataclass(frozen=True)
@@ -773,6 +796,11 @@ class LevelResults:
     ustar_reference: 'UstarReference | None' = None
     """REF u* scenario selected by ``run_level41_ustar_reference`` (ONEFlux
     model efficiency over the MDS gap-filled versions); ``None`` otherwise."""
+    gapfill_main: str | None = None
+    """Main gap-filling method (``'mds'``, ``'rf'``, ``'xgb'``, ``'xgbwn'``)
+    as set by ``run_chain`` from ``FluxConfig.gapfill_main``. ``None`` after
+    the composable ``run_level41_*`` functions. Read it with
+    :meth:`FluxLevelData.main_gapfill_method`."""
 
     def has_level41(self) -> bool:
         """True if any L4.1 method has produced results."""
@@ -1620,6 +1648,21 @@ class FluxLevelData:
             )
 
         return out
+
+    def main_gapfill_method(self) -> str | None:
+        """Main gap-filling method of this result: ``'mds'``, ``'rf'``,
+        ``'xgb'`` or ``'xgbwn'``.
+
+        The method ``run_chain`` stored (``FluxConfig.gapfill_main``) if it
+        ran. Otherwise, as after the composable ``run_level41_*`` functions,
+        the first method that ran in the order ``'xgb'``, ``'mds'``, ``'rf'``,
+        ``'xgbwn'``. ``None`` before Level 4.1.
+        """
+        ran = self.levels.level41_methods()
+        main = self.levels.gapfill_main
+        if main in ran:
+            return main
+        return next((m for m in MAIN_GAPFILL_ORDER if m in ran), None)
 
     def nongapfilled_cols(self) -> dict[str, dict[str, str]]:
         """

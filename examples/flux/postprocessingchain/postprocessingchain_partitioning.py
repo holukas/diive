@@ -103,10 +103,9 @@ cfg = FluxConfig(
     ustar_thresholds=[0.07],
     ustar_labels=['CUT_50'],
     level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-    # L4.1 — MDS only (gap-filled NEE for the nighttime GPP residual).
-    gapfill_mds=True,
-    gapfill_rf=False,
-    gapfill_xgb=False,
+    # L4.1 — MDS as the main and only method (gap-filled NEE for the nighttime
+    # GPP residual).
+    gapfill_main='mds',
     mds_swin='SW_IN_T1_47_1_gfXG',
     mds_ta='TA_T1_47_1_gfXG',
     mds_vpd='VPD_kPa',
@@ -115,7 +114,7 @@ cfg = FluxConfig(
     partition_nighttime_reddyproc=True,
     partition_daytime_reddyproc=True,
     partition_daytime_oneflux=True,
-    partition_gapfill_method='mds',          # which L4.1 NEE feeds the nighttime variants
+    partition_gapfill_method='mds',          # which L4.1 NEE feeds the nighttime variants (default: the main method)
     partition_ta='TA_T1_47_1_gfXG',          # measured TA (stand-in: gap-filled here)
     partition_sw_in='SW_IN_T1_47_1_gfXG',    # measured SW_IN (stand-in: gap-filled here)
     partition_ta_f='TA_T1_47_1_gfXG',        # gap-filled TA

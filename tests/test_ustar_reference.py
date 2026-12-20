@@ -358,7 +358,7 @@ class TestRunChainUstarOptions(unittest.TestCase):
         from diive.flux.postprocessingchain import FluxConfig
         base = dict(fluxcol='FC',
                     level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-                    gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
+                    gapfill_main='mds', gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True,
                     mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1', mds_vpd='VPD_kPa')
         base.update(kw)
         return FluxConfig(**base)
@@ -395,7 +395,7 @@ class TestRunChainUstarOptions(unittest.TestCase):
                                       ustar_reference=True))
         with self.assertRaisesRegex(ValueError, 'gapfill_mds=True'):
             run_chain(data, self._cfg(ustar_thresholds=_ref_thresholds(), ustar_reference=True,
-                                      gapfill_mds=False))
+                                      gapfill_main=None, gapfill_mds=False))
         # RF/XGB/L4.2 run only on the main scenarios plus REF now, so REF with
         # them on no longer warns (it still checks the feature columns).
         import warnings
@@ -419,7 +419,7 @@ class TestRunChainUstarOptions(unittest.TestCase):
             ustar_bootstrap_ta_col='TA_T1_47_1_gfXG', ustar_bootstrap_swin_col='SW_IN_T1_47_1_gfXG',
             ustar_bootstrap_percentiles=(50,), ustar_threshold_type='vut', ustar_reference=True,
             level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-            gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True, mds_mode='oneflux',
+            gapfill_main='mds', gapfill_rf=False, gapfill_xgb=False, gapfill_mds=True, mds_mode='oneflux',
             mds_swin='SW_IN_T1_47_1_gfXG', mds_ta='TA_T1_47_1_gfXG', mds_vpd='VPD_T1_47_1_gfXG')
         out = run_chain(data, cfg)
         rec = out.levels.ustar_scenarios

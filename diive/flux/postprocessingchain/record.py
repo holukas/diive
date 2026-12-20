@@ -5,8 +5,8 @@ POSTPROCESSINGCHAIN.RECORD: RUN RECORD AND METHODS TEXT
 A run record says how a chain result was made: software versions, input file
 hashes, site settings, the ``FluxConfig`` and preset, record counts per
 level, the quality tests, the storage and outlier settings, the u* thresholds,
-the gap-filling settings with their random seeds and the partitioning
-variants. :func:`run_record` reads it from a finished :class:`FluxLevelData`, so
+the gap-filling settings with their random seeds, the main gap-filling
+method and the partitioning variants. :func:`run_record` reads it from a finished :class:`FluxLevelData`, so
 it works for ``run_chain`` and for composable pipelines. The record is a
 JSON-safe dict. :func:`run_site` writes it to ``record.json`` in the result
 folder.
@@ -240,10 +240,12 @@ def _decisions(meta) -> list:
     return out
 
 
-def _partitioning(levels, config) -> dict:
+def _partitioning(data, config) -> dict:
+    levels = data.levels
     method = None
     if config is not None:
-        method = config.partition_gapfill_method
+        # None in the config means the main method, as run_chain resolves it.
+        method = config.partition_gapfill_method or data.main_gapfill_method()
     out = {}
     for variant, instances in levels.level42_variants().items():
         out[variant] = {'scenarios': list(instances),
@@ -323,7 +325,9 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         ``preset``, ``config``, ``levels``,
         ``records``, ``quality_tests`` (Level 2), ``storage`` (Level 3.1),
         ``outliers`` (Level 3.2), ``ustar`` (Level 3.3), ``gapfilling`` (per
-        Level 4.1 method), ``partitioning`` (per Level 4.2 variant) and
+        Level 4.1 method), ``gapfill_main`` (the main gap-filling method, see
+        :meth:`~diive.flux.postprocessingchain.container.FluxLevelData.main_gapfill_method`),
+        ``partitioning`` (per Level 4.2 variant) and
         ``decisions`` (manual decisions of the decision log, with the records
         they changed), ``budget`` (annual sums with their range and the shares per source,
         see :func:`~diive.flux.postprocessingchain.budget.chain_budgets`). A
@@ -365,7 +369,8 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         'outliers': _outliers(levels, config),
         'ustar': _ustar(levels),
         'gapfilling': _gapfilling(levels),
-        'partitioning': _partitioning(levels, config),
+        'gapfill_main': data.main_gapfill_method(),
+        'partitioning': _partitioning(data, config),
         'decisions': _decisions(meta),
         'budget': {var: b.to_dict() for var, b in chain_budgets(data).items()},
     }
@@ -586,55 +591,71 @@ def _sentences_ustar(u: dict) -> list[tuple[str, tuple]]:
     return out
 
 
-def _sentences_gapfilling(g: dict) -> list[tuple[str, tuple]]:
+def _sentences_mds(mds: dict, lead: str) -> list[tuple[str, tuple]]:
     out = []
-    mds = g.get('mds')
-    if mds is not None:
-        mode = mds['mode']
-        if mode == 'diive':
-            out.append((f"Gaps were filled with marginal distribution sampling (MDS, "
-                        f"{_cite('reichstein2005')}) with the rules of ONEFlux and, in daytime, "
-                        f"the symmetric mean of {_cite('vekuri2023')}.",
-                        ('reichstein2005', 'vekuri2023')))
-        elif mode == 'oneflux':
-            out.append((f"Gaps were filled with marginal distribution sampling (MDS, "
-                        f"{_cite('reichstein2005')}) as in ONEFlux 1.3.7 "
-                        f"({_cite('pastorello2020')}).", ('reichstein2005', 'pastorello2020')))
-        else:
-            out.append((f"Gaps were filled with marginal distribution sampling (MDS, "
-                        f"{_cite('reichstein2005')}) as in REddyProc 1.3.4 "
-                        f"({_cite('wutzler2018')}).", ('reichstein2005', 'wutzler2018')))
-        if not mds['fill_long_gaps']:
-            out.append(("Long gaps were left missing in the output, as in the FLUXNET product "
-                        "of ONEFlux.", ()))
-    names = {'rf': ('random forest', 'breiman2001'), 'xgb': ('XGBoost', 'chen2016'),
-             'xgbwn': ('XGBoost', 'chen2016')}
-    for method in ('rf', 'xgb', 'xgbwn'):
+    mode = mds['mode']
+    if mode == 'diive':
+        out.append((f"{lead} marginal distribution sampling (MDS, "
+                    f"{_cite('reichstein2005')}) with the rules of ONEFlux and, in daytime, "
+                    f"the symmetric mean of {_cite('vekuri2023')}.",
+                    ('reichstein2005', 'vekuri2023')))
+    elif mode == 'oneflux':
+        out.append((f"{lead} marginal distribution sampling (MDS, "
+                    f"{_cite('reichstein2005')}) as in ONEFlux 1.3.7 "
+                    f"({_cite('pastorello2020')}).", ('reichstein2005', 'pastorello2020')))
+    else:
+        out.append((f"{lead} marginal distribution sampling (MDS, "
+                    f"{_cite('reichstein2005')}) as in REddyProc 1.3.4 "
+                    f"({_cite('wutzler2018')}).", ('reichstein2005', 'wutzler2018')))
+    if not mds['fill_long_gaps']:
+        out.append(("Long gaps were left missing in the output, as in the FLUXNET product "
+                    "of ONEFlux.", ()))
+    return out
+
+
+def _sentences_gapfilling(g: dict, main: str | None = None) -> list[tuple[str, tuple]]:
+    """The main method first ("Gaps were filled with ..."), then the extra
+    methods ("For comparison, ..."). Without a main method (older records)
+    every method gets the first form."""
+    order = ['mds', 'rf', 'xgb', 'xgbwn']
+    if main in order:
+        order.remove(main)
+        order.insert(0, main)
+    out = []
+    for method in order:
         m = g.get(method)
         if m is None:
             continue
-        name, key = names[method]
-        text = (f"Gaps were filled with {name} models ({_cite(key)}), one per year trained on "
-                f"the data of that year and its neighbouring years, with {m['n_features']} "
-                f"features")
-        n_cand = m.get('n_candidate_features', m['n_features'])
-        if n_cand > m['n_features']:
-            text += f" selected from {n_cand}"
-        keys = (key,)
-        if method == 'xgbwn':
-            text += (f". Gaps in wet nights were filled from a Lloyd-Taylor respiration model "
-                     f"({_cite('lloyd1994')})")
-            keys += ('lloyd1994',)
-        if m['test_split'] == 'gaps':
-            text += (f". The test error was calculated on artificial gaps with the lengths of "
-                     f"the real gaps ({_cite('irvin2021')}), {m['test_size']:.0%} of the records")
-            keys += ('irvin2021',)
-        else:
-            text += f". The test error was calculated on a random {m['test_size']:.0%} of the records"
-        if m['random_state'] is not None:
-            text += f" (random seed {m['random_state']})"
-        out.append((text + '.', keys))
+        lead = ("Gaps were filled with" if main is None or method == main
+                else "For comparison, gaps were also filled with")
+        out += _sentences_mds(m, lead) if method == 'mds' else _sentences_ml(method, m, lead)
     return out
+
+
+def _sentences_ml(method: str, m: dict, lead: str) -> list[tuple[str, tuple]]:
+    names = {'rf': ('random forest', 'breiman2001'), 'xgb': ('XGBoost', 'chen2016'),
+             'xgbwn': ('XGBoost', 'chen2016')}
+    name, key = names[method]
+    text = (f"{lead} {name} models ({_cite(key)}), one per year trained on "
+            f"the data of that year and its neighbouring years, with {m['n_features']} "
+            f"features")
+    n_cand = m.get('n_candidate_features', m['n_features'])
+    if n_cand > m['n_features']:
+        text += f" selected from {n_cand}"
+    keys = (key,)
+    if method == 'xgbwn':
+        text += (f". Gaps in wet nights were filled from a Lloyd-Taylor respiration model "
+                 f"({_cite('lloyd1994')})")
+        keys += ('lloyd1994',)
+    if m['test_split'] == 'gaps':
+        text += (f". The test error was calculated on artificial gaps with the lengths of "
+                 f"the real gaps ({_cite('irvin2021')}), {m['test_size']:.0%} of the records")
+        keys += ('irvin2021',)
+    else:
+        text += f". The test error was calculated on a random {m['test_size']:.0%} of the records"
+    if m['random_state'] is not None:
+        text += f" (random seed {m['random_state']})"
+    return [(text + '.', keys)]
 
 
 _GAPFILL_NAMES = {'mds': 'MDS', 'rf': 'random forest', 'xgb': 'XGBoost',
@@ -683,7 +704,7 @@ def _sentences(record: dict) -> list[tuple[str, tuple]]:
         out += _sentences_outliers(record['outliers'], site.get('time_resolution_minutes'))
     if record.get('ustar'):
         out += _sentences_ustar(record['ustar'])
-    out += _sentences_gapfilling(record.get('gapfilling') or {})
+    out += _sentences_gapfilling(record.get('gapfilling') or {}, record.get('gapfill_main'))
     out += _sentences_partitioning(record.get('partitioning') or {})
     if out:
         diive = record['software']['diive']

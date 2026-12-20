@@ -8,7 +8,8 @@
 diive now detects USTAR thresholds and selects the REF of NEE, GPP and RECO as ONEFlux and
 REddyProc do. New functions calculate the flux footprint of Kljun et al. (2015) and screen the
 storage term and negative nighttime values. Entries marked "changes results" change the output,
-mainly the USTAR thresholds, the partitioning default, ML gap-filling and MDS in ONEFlux mode.
+mainly the main gap-filling method (now XGBoost), the USTAR thresholds, the partitioning default,
+ML gap-filling and MDS in ONEFlux mode.
 
 ![plotFootprint_diive_v0.93.0](images/plotFootprint_diive_v0.93.0.png)
 *Flux footprint climatology after Kljun et al. (2015): one month of half-hourly data at a grassland
@@ -118,6 +119,11 @@ site, with source-area contour lines.*
   changed against the earlier record (settings, inputs, thresholds, record counts, annual sums) in
   `changes.txt` and at the top of the report, and keeps the earlier `record.json` in `history/`
   ([#469](https://github.com/holukas/diive/issues/469)).
+- **Main gap-filling method:** `FluxConfig.gapfill_main` sets the main gap-filling method of the
+  chain, and `data.main_gapfill_method()` returns it for a result. The run record states it, the
+  methods text names it first and the other methods as comparisons, and annual budgets list the
+  annual sum of every method that ran (`method_sums`)
+  ([#472](https://github.com/holukas/diive/issues/472)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with
@@ -137,6 +143,15 @@ site, with source-area contour lines.*
 
 ### Changed
 
+- **XGBoost is the main gap-filling method (changes results):** `run_chain` gap-fills with
+  XGBoost by default (`gapfill_main='xgb'`). MDS and random forest run only as extra methods, with
+  `gapfill_mds=True` or `gapfill_rf=True`. The presets `'oneflux-1.3.7'` and `'reddyproc-1.3.4'`
+  keep MDS as the main method ([#472](https://github.com/holukas/diive/issues/472)).
+- **Partitioning and budget use the main method (changes results):** nighttime partitioning uses
+  the gap-filled NEE of the main method by default (`partition_gapfill_method=None`).
+  `annual_budget`, `chain_budgets`, the random error and the budget check of the review queue use
+  only the main method by default, and `methods='all'` gives the spread over all methods
+  ([#472](https://github.com/holukas/diive/issues/472)).
 - **Test records of ML gap-filling (changes results):** random forest and XGBoost now test on
   artificial gaps with the lengths of the real gaps (`test_split='gaps'`), not on random single
   records. The test scores are lower (RMSE 1 % to 23 % higher at 8 sites), because the old

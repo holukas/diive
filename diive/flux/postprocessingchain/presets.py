@@ -5,8 +5,11 @@ POSTPROCESSINGCHAIN.PRESETS: NAMED CHAIN PRESETS FOR REFERENCE PROCESSINGS
 A preset sets all method modes of the chain at once, so that one name selects
 a reference processing: ``'oneflux-1.3.7'``, ``'reddyproc-1.3.4'`` or
 ``'diive'``. A preset only selects modes that exist. It does not change a
-method, and it does not set column names, gap-filling switches for Random
-Forest or XGBoost, or any other field.
+method, and it does not set column names, the extra gap-filling methods
+(``gapfill_mds``, ``gapfill_rf``, ``gapfill_xgb``, ``gapfill_xgb_wetnight``)
+or any other field. It sets the main gap-filling method (``gapfill_main``):
+MDS for ``'oneflux-1.3.7'`` and ``'reddyproc-1.3.4'``, XGBoost for
+``'diive'``.
 
 Use it with ``run_chain(data, config, preset='oneflux-1.3.7')``, or expand it
 first with :func:`apply_preset` to see or change the resulting ``FluxConfig``.
@@ -69,6 +72,7 @@ PRESETS: Mapping[str, ChainPreset] = MappingProxyType({p.name: p for p in (
             'ustar_threshold_type': 'vut',
             'ustar_nighttime_only': False,
             'ustar_reference': True,
+            'gapfill_main': 'mds',
             'mds_mode': 'oneflux',
             'mds_fill_long_gaps': False,
             'partition_method': 'nighttime',
@@ -92,6 +96,7 @@ PRESETS: Mapping[str, ChainPreset] = MappingProxyType({p.name: p for p in (
             'ustar_threshold_type': 'vut',
             'ustar_nighttime_only': True,
             'ustar_reference': False,
+            'gapfill_main': 'mds',
             'mds_mode': 'reddyproc',
             'mds_fill_long_gaps': True,
             'partition_method': 'nighttime',
@@ -104,11 +109,12 @@ PRESETS: Mapping[str, ChainPreset] = MappingProxyType({p.name: p for p in (
     _preset(
         'diive',
         "diive defaults: u* thresholds detected as ONEFlux, one constant "
-        "threshold per percentile (CUT), MDS with the symmetric mean of "
-        "Vekuri et al. (2023) in daytime, nighttime partitioning with the "
-        "diive fixes of ONEFlux. No REF selection. The diive modes differ "
-        "from the references on purpose, so only the ONEFlux parts have "
-        "parity harnesses.",
+        "threshold per percentile (CUT), XGBoost as the main gap-filling "
+        "method (MDS, if run as an extra method, with the symmetric mean of "
+        "Vekuri et al. (2023) in daytime), nighttime partitioning with the "
+        "diive fixes of ONEFlux from the XGBoost gap-filled NEE. No REF "
+        "selection. The diive modes differ from the references on purpose, "
+        "so only the ONEFlux parts have parity harnesses.",
         {
             'ustar_detection_mode': 'bootstrap',
             'ustar_bootstrap_detection_mode': 'oneflux',
@@ -116,11 +122,12 @@ PRESETS: Mapping[str, ChainPreset] = MappingProxyType({p.name: p for p in (
             'ustar_threshold_type': 'cut',
             'ustar_nighttime_only': False,
             'ustar_reference': False,
+            'gapfill_main': 'xgb',
             'mds_mode': 'diive',
             'mds_fill_long_gaps': True,
             'partition_method': 'nighttime',
             'partition_mode': 'diive',
-            'partition_gapfill_method': 'mds',
+            'partition_gapfill_method': None,
             'partition_reference': False,
         },
         ('ustar_parity/mp/', 'ustar_parity/cp/', 'mds_vekuri_validation/',

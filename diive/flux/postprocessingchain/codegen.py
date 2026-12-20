@@ -696,6 +696,11 @@ def _toml_table(header: str, table: dict) -> list[str]:
     return lines
 
 
+#: FluxConfig fields whose default is not None but that take None. TOML has
+#: no null value, so None is written as the string "none" and read back.
+_NONE_AS_STRING = ('gapfill_main',)
+
+
 def _config_to_toml(config) -> str:
     """TOML text of ``config``: ``fluxcol`` and every field that differs from
     its default, in field order."""
@@ -703,6 +708,9 @@ def _config_to_toml(config) -> str:
     defaults = _config_defaults()
     values = {f.name: getattr(config, f.name) for f in dataclasses.fields(config)
               if f.name not in defaults or getattr(config, f.name) != defaults[f.name]}
+    for key in _NONE_AS_STRING:
+        if key in values and values[key] is None:
+            values[key] = 'none'
     lines = [f"# diive FluxConfig, written by diive {__version__}.",
              "# Fields not listed here have their default value."]
     for key, value in values.items():
@@ -753,5 +761,7 @@ def _config_from_dict(raw: dict, cls, source: str):
         value = _numeric_keys(value)
         if isinstance(defaults.get(key), tuple) and isinstance(value, list):
             value = tuple(value)
+        if key in _NONE_AS_STRING and value == 'none':
+            value = None
         kwargs[key] = value
     return cls(**kwargs)
