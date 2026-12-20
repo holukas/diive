@@ -2295,5 +2295,114 @@ class TestBlockedTreeSelection(unittest.TestCase):
             plt.close('all')
 
 
+class TestChainPresets(unittest.TestCase):
+    """Presets expand to the expected FluxConfig values; user settings win (#466)."""
+
+    EXPECTED = {
+        'oneflux-1.3.7': {
+            'ustar_detection_mode': 'bootstrap',
+            'ustar_bootstrap_detection_mode': 'oneflux',
+            'ustar_bootstrap_percentiles': (16, 50, 84),
+            'ustar_threshold_type': 'vut',
+            'ustar_nighttime_only': False,
+            'ustar_reference': True,
+            'mds_mode': 'oneflux',
+            'mds_fill_long_gaps': False,
+            'partition_method': 'nighttime',
+            'partition_mode': 'oneflux',
+            'partition_gapfill_method': 'mds',
+            'partition_reference': True,
+        },
+        'reddyproc-1.3.4': {
+            'ustar_detection_mode': 'bootstrap',
+            'ustar_bootstrap_detection_mode': 'reddyproc',
+            'ustar_bootstrap_percentiles': (5, 50, 95),
+            'ustar_threshold_type': 'vut',
+            'ustar_nighttime_only': True,
+            'ustar_reference': False,
+            'mds_mode': 'reddyproc',
+            'mds_fill_long_gaps': True,
+            'partition_method': 'nighttime',
+            'partition_mode': 'reddyproc',
+            'partition_gapfill_method': 'mds',
+            'partition_reference': False,
+        },
+        'diive': {
+            'ustar_detection_mode': 'bootstrap',
+            'ustar_bootstrap_detection_mode': 'oneflux',
+            'ustar_bootstrap_percentiles': (16, 50, 84),
+            'ustar_threshold_type': 'cut',
+            'ustar_nighttime_only': False,
+            'ustar_reference': False,
+            'mds_mode': 'diive',
+            'mds_fill_long_gaps': True,
+            'partition_method': 'nighttime',
+            'partition_mode': 'diive',
+            'partition_gapfill_method': 'mds',
+            'partition_reference': False,
+        },
+    }
+
+    def test_each_preset_gives_expected_kwargs(self):
+        import dataclasses
+        from diive.flux.postprocessingchain import PRESETS, FluxConfig, apply_preset
+        self.assertEqual(set(PRESETS), set(self.EXPECTED))
+        for name, expected in self.EXPECTED.items():
+            with self.subTest(preset=name):
+                self.assertEqual(dict(PRESETS[name].fields), expected)
+                cfg = apply_preset(FluxConfig(fluxcol='FC'), name)
+                values = dataclasses.asdict(cfg)
+                self.assertEqual({k: values[k] for k in expected}, expected)
+                self.assertTrue(PRESETS[name].harnesses)
+
+    def test_preset_modes_exist(self):
+        from diive.flux.lowres.ustar_detection import USTAR_MODES
+        from diive.flux.partitioning.nee import PARTITION_METHODS, PARTITION_MODES
+        from diive.flux.postprocessingchain import PRESETS
+        for preset in PRESETS.values():
+            with self.subTest(preset=preset.name):
+                self.assertIn(preset.fields['ustar_bootstrap_detection_mode'], USTAR_MODES)
+                self.assertIn(preset.fields['partition_method'], PARTITION_METHODS)
+                self.assertIn(preset.fields['partition_mode'], PARTITION_MODES)
+                self.assertIn(preset.fields['mds_mode'], ('diive', 'oneflux', 'reddyproc'))
+
+    def test_oneflux_preset_states_ref_limit(self):
+        from diive.flux.postprocessingchain import PRESETS, presets
+        self.assertIn('L74', PRESETS['oneflux-1.3.7'].description)
+        self.assertIn('L74', presets.__doc__)
+
+    def test_user_settings_win(self):
+        from diive.flux.postprocessingchain import FluxConfig, apply_preset
+        cfg = FluxConfig(fluxcol='FC', mds_mode='reddyproc', ustar_reference=False,
+                         ustar_bootstrap_percentiles=(5, 50, 95))
+        out = apply_preset(cfg, 'oneflux-1.3.7')
+        self.assertEqual(out.mds_mode, 'reddyproc')  # user setting kept
+        self.assertEqual(out.ustar_bootstrap_percentiles, (5, 50, 95))
+        self.assertEqual(out.ustar_threshold_type, 'vut')  # default -> preset
+        self.assertTrue(out.ustar_reference)  # False is the default, so the preset sets it
+        self.assertEqual(cfg.ustar_threshold_type, 'cut')  # input unchanged
+
+    def test_unknown_preset_raises(self):
+        from diive.flux.postprocessingchain import FluxConfig, apply_preset
+        with self.assertRaisesRegex(ValueError, 'Unknown preset'):
+            apply_preset(FluxConfig(fluxcol='FC'), 'oneflux')
+
+    def test_run_chain_applies_preset(self):
+        """run_chain validates the config after the preset: the preset's
+        bootstrap detection and partitioning ask for their driver columns."""
+        from types import SimpleNamespace
+        from diive.flux.postprocessingchain import FluxConfig, run_chain
+        data = SimpleNamespace(meta=SimpleNamespace(fluxcol='FC'))
+        cfg = FluxConfig(fluxcol='FC', gapfill_rf=False, mds_swin='SW_IN',
+                         mds_ta='TA', mds_vpd='VPD')
+        with self.assertRaises(ValueError) as ctx:
+            run_chain(data, cfg, preset='oneflux-1.3.7')
+        msg = str(ctx.exception)
+        self.assertIn("ustar_bootstrap_ta_col (ustar_detection_mode='bootstrap')", msg)
+        self.assertIn("partition_mode='oneflux'", msg)
+        with self.assertRaisesRegex(ValueError, 'ustar_thresholds'):
+            run_chain(data, cfg)  # no preset: constant mode needs thresholds
+
+
 if __name__ == '__main__':
     unittest.main()

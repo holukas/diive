@@ -13,7 +13,9 @@ Part of the diive library: https://github.com/holukas/diive
 
 from __future__ import annotations
 
-from diive.core.utils.console import rule
+import dataclasses
+
+from diive.core.utils.console import info, rule
 from diive.flux.postprocessingchain.container import (
     DEFAULT_LEVEL2_TEST_SETTINGS,
     FluxConfig,
@@ -72,7 +74,8 @@ def _partition_flags(config: FluxConfig) -> list[str]:
     return [flag for flag in _PARTITION_REQUIRED if flag in flags]
 
 
-def run_chain(data: FluxLevelData, config: FluxConfig) -> FluxLevelData:
+def run_chain(data: FluxLevelData, config: FluxConfig, *,
+              preset: str | None = None) -> FluxLevelData:
     """Drive the full post-processing chain (L2 -> L3.1 -> L3.2 -> L3.3 -> L4.1 -> L4.2).
 
     Single-call convenience wrapper for the standard FLUXNET-style workflow.
@@ -85,6 +88,20 @@ def run_chain(data: FluxLevelData, config: FluxConfig) -> FluxLevelData:
     detectors, model hyperparameters, MDS tolerances, etc., call the
     per-level functions directly — they accept the full set of arguments that
     ``run_chain`` hides.
+
+    Presets
+    -------
+
+    ``preset`` sets all method modes at once to reproduce a reference
+    processing: ``'oneflux-1.3.7'``, ``'reddyproc-1.3.4'`` or ``'diive'``
+    (see :mod:`~diive.flux.postprocessingchain.presets`). A field of
+    ``config`` that differs from its ``FluxConfig`` default is a user setting
+    and keeps its value, all other fields the preset sets get the preset
+    value. The column names and the other fields still come from ``config``.
+    Use :func:`~diive.flux.postprocessingchain.presets.apply_preset` to see the
+    resulting ``FluxConfig``. The REF of ``'oneflux-1.3.7'`` equals the ONEFlux
+    REF only on input that ONEFlux filtered, because diive keeps the first
+    record after a period with low u* (L74).
 
     Per-level behaviour
     -------------------
@@ -216,6 +233,8 @@ def run_chain(data: FluxLevelData, config: FluxConfig) -> FluxLevelData:
     Args:
         data: Initial container from ``init_flux_data()``.
         config: Per-flux configuration object.
+        preset: Optional preset name. ``None`` (default) uses ``config`` as
+            it is.
 
     Returns:
         New ``FluxLevelData`` with all requested levels populated.
@@ -240,6 +259,15 @@ def run_chain(data: FluxLevelData, config: FluxConfig) -> FluxLevelData:
         >>> data = dv.flux.init_flux_data(df, fluxcol='FC', site_lat=46.6, site_lon=9.8, utc_offset=1)
         >>> data = dv.flux.run_chain(data, cfg)
     """
+    if preset is not None:
+        from diive.flux.postprocessingchain.presets import get_preset, preset_overrides
+        overrides = preset_overrides(config, preset)
+        kept = [name for name, value in get_preset(preset).fields.items()
+                if name not in overrides and getattr(config, name) != value]
+        config = dataclasses.replace(config, **overrides)
+        info(f"run_chain: preset {preset!r}"
+             + (f", user settings kept: {', '.join(kept)}" if kept else ""))
+
     if data.meta.fluxcol != config.fluxcol:
         raise ValueError(
             f"data.meta.fluxcol={data.meta.fluxcol!r} does not match "

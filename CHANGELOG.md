@@ -69,6 +69,9 @@ site, with source-area contour lines.*
   `verbose=1`.
 - **GUI, flux chain partitioning:** the flux chain tab partitions NEE into GPP and RECO at Level
   4.2, with the REF as an option.
+- **Chain presets:** `run_chain(data, config, preset=...)` sets all method modes at once for
+  `'oneflux-1.3.7'`, `'reddyproc-1.3.4'` or `'diive'`, and settings you give in `FluxConfig` keep
+  their values ([#466](https://github.com/holukas/diive/issues/466)).
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with
   a month below `min_month_coverage` (default 50 %).
 - **Examples:** new examples show the flux footprint, wet-night gap-filling, USTAR data loss and

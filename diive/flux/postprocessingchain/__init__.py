@@ -180,6 +180,9 @@ from diive.flux.postprocessingchain.codegen import (
     chain_to_code, level2_to_code, level31_to_code, level32_to_code, level33_to_code,
     level41_to_code, level42_to_code,
 )
+from diive.flux.postprocessingchain.presets import (
+    PRESETS, ChainPreset, apply_preset, get_preset, preset_overrides,
+)
 
 __all__ = [
     # Containers / config
@@ -193,6 +196,12 @@ __all__ = [
     'PartitioningReference',
     # Single-call convenience driver
     'run_chain',
+    # Presets for reference processings
+    'PRESETS',
+    'ChainPreset',
+    'apply_preset',
+    'get_preset',
+    'preset_overrides',
     # Reproducible-script codegen
     'chain_to_code',
     'level2_to_code',
