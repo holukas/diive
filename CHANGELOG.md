@@ -115,6 +115,11 @@ site, with source-area contour lines.*
   random uncertainty (1 sigma) of the annual sum of one reference member, from its measured
   records, shown apart from the spread over processing choices
   ([#464](https://github.com/holukas/diive/issues/464)).
+- **Budget over a grid of settings:** `sweep()` runs the chain for each combination of settings in
+  a grid, for example the QC threshold and the sigma of the Hampel filter. It gives one annual
+  budget over all runs. Each setting is a source of the spread, with its share of the variance.
+  The plot of a budget shows no bar for a source with one value only
+  ([#464](https://github.com/holukas/diive/issues/464)).
 - **Change report on a new run:** `diive run` into the result folder of an earlier run lists what
   changed against the earlier record (settings, inputs, thresholds, record counts, annual sums) in
   `changes.txt` and at the top of the report, and keeps the earlier `record.json` in `history/`

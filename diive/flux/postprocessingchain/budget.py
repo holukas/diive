@@ -65,6 +65,15 @@ _COLORS = {'range': '#455A64', 'ustar': '#2196F3', 'gapfilling': '#FFC107',
            'partitioning': '#F44336', 'random': '#9C27B0'}
 _NAMES = {'ustar': 'u* threshold', 'gapfilling': 'gap-filling method',
           'partitioning': 'partitioning variant'}
+# Bar colours of further sources (the settings of a sweep), in turn.
+_MORE_COLORS = ('#4CAF50', '#795548', '#00BCD4', '#FF5722', '#607D8B')
+
+
+def _color(source: str, sources: tuple) -> str:
+    if source in _COLORS:
+        return _COLORS[source]
+    more = [s for s in sources if s not in _COLORS]
+    return _MORE_COLORS[more.index(source) % len(_MORE_COLORS)]
 
 
 @dataclass(frozen=True, eq=False)
@@ -154,6 +163,7 @@ class AnnualBudget:
     def plot(self, year: int | None = None, ax=None, showplot: bool = True):
         """Tornado plot of one year: the range of all members, and for each
         source the range of its level means, with the share of the variance.
+        A source with one level only (not varied) gets no bar.
         With the random error, a last bar shows the median +/- ``random_sd``,
         labelled as a statistical uncertainty.
 
@@ -180,8 +190,10 @@ class AnnualBudget:
             fig, ax = plt.subplots(figsize=(9, 3.2), layout='constrained')
         bars = [('all members', row['min'], row['max'], 'range', None)]
         for s in self.sources:
+            if len(self.levels.get(s, ())) < 2:
+                continue
             values = list(means[s].values())
-            bars.append((_NAMES[s], min(values), max(values), s, row[f'share_{s}']))
+            bars.append((_NAMES.get(s, s), min(values), max(values), s, row[f'share_{s}']))
         u = f" {self.units}" if self.units else ""
         if self.random_member is not None:
             sd = row['random_sd']
@@ -189,7 +201,7 @@ class AnnualBudget:
                          'random', None))
         for i, (label, lo, hi, key, share) in enumerate(bars):
             y = len(bars) - 1 - i
-            ax.barh(y, hi - lo, left=lo, height=0.55, color=_COLORS[key])
+            ax.barh(y, hi - lo, left=lo, height=0.55, color=_color(key, self.sources))
             if key == 'random':
                 text = (f"+/-{(hi - lo) / 2:,.0f}{u}, statistical uncertainty "
                         f"of {self.random_member['ustar']} {self.random_member[self.sources[1]]}")
@@ -319,17 +331,7 @@ def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: s
                              'sum': sums[year], 'unfilled': int(unfilled[year])})
     members = pd.DataFrame(rows)
 
-    freq = df.index.to_series().diff().median()
-    table = {}
-    for year, m in members.groupby('year'):
-        full = pd.Timestamp(f"{year + 1}-01-01") - pd.Timestamp(f"{year}-01-01")
-        row = {'median': m['sum'].median(), 'min': m['sum'].min(), 'max': m['sum'].max(),
-               'n': int(m['sum'].notna().sum())}
-        row.update(_shares(m, ('ustar', second)))
-        row['complete'] = bool((years == year).sum() * freq >= full and not m['unfilled'].any())
-        table[year] = row
-    table = pd.DataFrame.from_dict(table, orient='index')
-    table.index.name = 'year'
+    table = _budget_table(members, ('ustar', second), df.index)
     sums_by_method, sums_scenario = None, None
     if second == 'gapfilling':
         sums_by_method, sums_scenario = _method_sums(data, found, gain)
@@ -431,6 +433,24 @@ def _random_sigma(data, ref: dict, drivers: dict | None) -> pd.Series:
     finally:
         set_verbosity(previous)
     return pas.randunc_series.reindex(fpc.index).where(measured.notna())
+
+
+def _budget_table(members: pd.DataFrame, sources: tuple, index: pd.DatetimeIndex) -> pd.DataFrame:
+    """One row per year: median, min, max, members, shares and whether the
+    year is complete. ``index`` is the time index of the data."""
+    years = index.year
+    freq = index.to_series().diff().median()
+    table = {}
+    for year, m in members.groupby('year'):
+        full = pd.Timestamp(f"{year + 1}-01-01") - pd.Timestamp(f"{year}-01-01")
+        row = {'median': m['sum'].median(), 'min': m['sum'].min(), 'max': m['sum'].max(),
+               'n': int(m['sum'].notna().sum())}
+        row.update(_shares(m, sources))
+        row['complete'] = bool((years == year).sum() * freq >= full and not m['unfilled'].any())
+        table[year] = row
+    table = pd.DataFrame.from_dict(table, orient='index')
+    table.index.name = 'year'
+    return table
 
 
 def _choose(requested, found: dict, what: str) -> list:
