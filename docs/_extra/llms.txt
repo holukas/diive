@@ -1,0 +1,44 @@
+# diive
+
+> diive is a Python library for time series of ecosystem data, mainly eddy covariance fluxes: quality control, outlier detection, USTAR filtering, gap-filling (XGBoost, random forest, MDS), NEE partitioning into GPP and RECO, and annual sums with their uncertainty. It starts from averaged flux data (for example EddyPro output), not from raw 10/20 Hz data. A PySide6 desktop GUI (`diive-gui`) is an optional extra.
+
+Notes for agents:
+
+- Install with `pip install diive`. The GUI is in the `gui` extra.
+- `import diive as dv` is lazy. Namespaces are `dv.flux`, `dv.gapfilling`, `dv.outliers`, `dv.qaqc`, `dv.corrections`, `dv.times`, `dv.variables`, `dv.analysis`, `dv.plotting`, `dv.events`.
+- The flux post-processing chain is `diive.flux.postprocessingchain`. Levels: L2 (quality flags), L3.1 (storage term), L3.2 (outliers), L3.3 (USTAR filter), L4.1 (gap-filling), L4.2 (partitioning).
+- To run the chain, prefer a TOML site file and the command line (`diive plan SITE.toml`, then `diive run SITE.toml`) over free-form code. A site file has the tables `[site]` (`id`, `lat`, `lon`, `utc_offset`), `[input]` (`files`, `filetype`, optional `decisions`), optional `[init]`, `[roles]` and `[input.derived]`, and one `[flux.<column>]` table per flux with the fields of `FluxConfig` and an optional `preset`. `diive plan` lists every missing setting or column without running the chain.
+- Presets: `'oneflux-1.3.7'` and `'reddyproc-1.3.4'` reproduce the reference processing (MDS as the main gap-filling method), `'diive'` uses XGBoost as the main method.
+- Units are stated, not checked. MDS and the partitioning ports take VPD in kPa. Roles (`[roles]`, `dv.flux.Roles.fluxnet()`) declare a column's unit once and convert it.
+- One dataset uses one UTC offset for all timestamps.
+- `pip install "diive[mcp]"` adds `diive-mcp`, a local MCP server (stdio). Its tools: `inspect_file`, `list_filetypes`, `config_fields` (every valid site-file setting), `plan_site_file`, `run_site_file`, `read_results`, `diff_runs`. Use `config_fields` instead of guessing setting names.
+- A run writes a result folder (`<site>.diive`) with `data.parquet`, `record.json` (settings, versions, input hashes, thresholds, record counts, annual budget), `report.md` and `report.html` (methods text with references). `diive diff OLD NEW` lists what changed between two runs.
+
+## Docs
+
+- [Getting started](https://diive.readthedocs.io/en/stable/getting_started.html): installation and first steps
+- [Flux post-processing](https://diive.readthedocs.io/en/stable/flux_postprocessing.html): the levels of the chain, the methods and their settings
+- [Validation](https://diive.readthedocs.io/en/stable/validation.html): parity of the ONEFlux and REddyProc ports with the reference code
+- [FAQ](https://diive.readthedocs.io/en/stable/faq.html): common questions about gap-filling, USTAR and partitioning
+- [Examples](https://diive.readthedocs.io/en/stable/examples.html): gallery of runnable examples, one year of data each
+
+## API
+
+- [Flux](https://diive.readthedocs.io/en/stable/api/flux.html): `FluxConfig`, `init_flux_data`, `run_chain`, `Roles`, USTAR detection, partitioning, footprint, uncertainty
+- [Gap-filling](https://diive.readthedocs.io/en/stable/api/gapfilling.html): `FluxMDS`, random forest, XGBoost, `FeatureEngineer`
+- [Outliers](https://diive.readthedocs.io/en/stable/api/outliers.html): Hampel, z-score, local SD, absolute limits, manual removal, `StepwiseOutlierDetection`
+- [Quality control](https://diive.readthedocs.io/en/stable/api/qaqc.html): `FlagQCF`, EddyPro quality flags
+- [Times](https://diive.readthedocs.io/en/stable/api/times.html): frequency detection, timestamp conventions, resampling
+- [Variables](https://diive.readthedocs.io/en/stable/api/variables.html): potential radiation, VPD, day/night flags
+
+## Source
+
+- [Site file format](https://github.com/holukas/diive/blob/main/diive/flux/postprocessingchain/site.py): module docstring with a full example site file
+- [FluxConfig](https://github.com/holukas/diive/blob/main/diive/flux/postprocessingchain/container.py): every chain setting with its docstring
+- [Command line](https://github.com/holukas/diive/blob/main/diive/cli.py): `diive run`, `diive plan`, `diive diff`
+- [Changelog](https://github.com/holukas/diive/blob/main/CHANGELOG.md): changes per release, entries that change results are marked
+
+## Optional
+
+- [Examples catalog](https://github.com/holukas/diive/blob/main/examples/CATALOG.md): every example with a one-line description
+- [Cookbook](https://github.com/holukas/diive/blob/main/examples/COOKBOOK.md): short recipes for common tasks

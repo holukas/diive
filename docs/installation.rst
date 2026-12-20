@@ -129,6 +129,9 @@ few smaller packages. This is sufficient for using diive in scripts. The other p
      - Adds access to InfluxDB v2 databases (``influxdb-client``)
    * - ``"diive[all]"``
      - All of the above, plus JupyterLab for the database notebooks
+   * - ``"diive[mcp]"``
+     - Adds the local MCP server ``diive-mcp``, so that an AI assistant can inspect data files,
+       check and run site files and read the results (not part of ``all``)
 
 Keep the double quotes around names with brackets. Some shells need them.
 

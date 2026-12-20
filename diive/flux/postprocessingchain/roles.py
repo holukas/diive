@@ -248,13 +248,19 @@ def _match(role: str, entry: RoleEntry, columns: list[str]) -> str | None:
         return entry.name
     if entry.name in columns:
         return entry.name
-    pattern = re.compile(rf"^{re.escape(entry.name)}(_\d+_\d+_\d+|_\d+)$")
-    found = [c for c in columns if pattern.match(c)]
+    found = qualified_matches(entry.name, columns)
     if len(found) > 1:
         raise ValueError(
             f"Role {role!r}: the convention name {entry.name!r} matches {len(found)} "
             f"columns {found}. Choose one, e.g. roles.set({role}={found[0]!r}).")
     return found[0] if found else None
+
+
+def qualified_matches(name: str, columns) -> list:
+    """The columns named ``name`` with a position qualifier (``TA_1_1_1``,
+    ``TA_1``), in the order of ``columns``."""
+    pattern = re.compile(rf"^{re.escape(name)}(_\d+_\d+_\d+|_\d+)$")
+    return [c for c in map(str, columns) if pattern.match(c)]
 
 
 def add_role_columns(df, matched: tuple[RoleColumn, ...]):

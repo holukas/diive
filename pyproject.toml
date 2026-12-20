@@ -50,6 +50,11 @@ gui = [
 db = [
     "influxdb-client>=1.37.0",
 ]
+# Local MCP server for AI assistants (diive-mcp, stdio, data stay on the machine).
+# Install with: pip install "diive[mcp]"  (or: uv sync --extra mcp).
+mcp = [
+    "mcp>=2.0",
+]
 # Everything for the working group: desktop app, InfluxDB and JupyterLab for the
 # database notebooks. JupyterLab has no extra of its own, because public users
 # bring their own notebook setup. Its pin matches the dev group's.
@@ -62,6 +67,7 @@ all = [
 [project.scripts]
 diive = "diive.cli:_main"
 diive-gui = "diive.gui._cli:_gui_main"
+diive-mcp = "diive.mcpserver:main"
 
 # Shown in the sidebar of the PyPI project page.
 [project.urls]

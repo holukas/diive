@@ -133,6 +133,10 @@ site, with source-area contour lines.*
   the share of spikes found (by size, day and night), the real records the settings remove and the
   good records next to a spike that are removed with it. The data are not changed
   ([#462](https://github.com/holukas/diive/issues/462)).
+- **Agent interface:** `diive-mcp` (extra `mcp`) is a local MCP server for AI assistants, with
+  tools to inspect a data file, list the valid settings, check and run a site file, read the
+  results and compare two runs. The docs get an `llms.txt` file
+  ([#470](https://github.com/holukas/diive/issues/470)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with

@@ -66,6 +66,8 @@ html_theme_options = {
     },
 }
 html_static_path = ["_static"]
+# Files copied to the site root as they are: llms.txt for AI assistants (llmstxt.org).
+html_extra_path = ["_extra"]
 html_css_files = ["custom.css"]
 html_logo = None
 
