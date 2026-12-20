@@ -74,6 +74,8 @@ site, with source-area contour lines.*
   their values ([#466](https://github.com/holukas/diive/issues/466)).
 - **Settings file:** `FluxConfig.to_toml()` writes the configuration to a TOML file and
   `FluxConfig.from_toml()` reads it back ([#463](https://github.com/holukas/diive/issues/463)).
+- **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
+  screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with
   a month below `min_month_coverage` (default 50 %).
 - **Examples:** new examples show the flux footprint, wet-night gap-filling, USTAR data loss and

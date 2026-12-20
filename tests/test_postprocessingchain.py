@@ -2404,6 +2404,43 @@ class TestChainPresets(unittest.TestCase):
             run_chain(data, cfg)  # no preset: constant mode needs thresholds
 
 
+class TestRunChainStorageOptions(unittest.TestCase):
+    """run_chain passes the FluxConfig storage options to run_level31."""
+
+    def test_storage_fields_reach_run_level31(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from diive.flux.postprocessingchain import FluxConfig, run_chain
+
+        class _Stop(Exception):
+            pass
+
+        def _fake_level31(data, **kwargs):
+            raise _Stop(kwargs)
+
+        cfg = FluxConfig(
+            fluxcol='FC', ustar_thresholds=[0.1], ustar_labels=['CUT_50'],
+            gapfill_mds=False, gapfill_rf=False,
+            storage_col='co2_strg', screen_storage_term=True,
+            storage_screening={'n_sigma': 7},
+            storage_concentration_col='CO2_MOLAR_DENSITY',
+            storage_restart_screening={'skip_after_gaps': 3},
+            storage_concentration_valid='CO2_VALID')
+        data = SimpleNamespace(meta=SimpleNamespace(fluxcol='FC'))
+        mod = 'diive.flux.postprocessingchain.run_chain'
+        with mock.patch(f'{mod}.run_level2', side_effect=lambda d, **kw: d), \
+                mock.patch(f'{mod}.run_level31', side_effect=_fake_level31), \
+                self.assertRaises(_Stop) as ctx:
+            run_chain(data, cfg)
+        kwargs = ctx.exception.args[0]
+        self.assertEqual(kwargs['strgcol'], 'co2_strg')
+        self.assertTrue(kwargs['screen_storage_term'])
+        self.assertEqual(kwargs['storage_screening'], {'n_sigma': 7})
+        self.assertEqual(kwargs['concentration_col'], 'CO2_MOLAR_DENSITY')
+        self.assertEqual(kwargs['restart_screening'], {'skip_after_gaps': 3})
+        self.assertEqual(kwargs['concentration_valid'], 'CO2_VALID')
+
+
 class TestFluxConfigToml(unittest.TestCase):
     """FluxConfig.to_toml / from_toml round trip (#463)."""
 
@@ -2433,6 +2470,9 @@ class TestFluxConfigToml(unittest.TestCase):
             gapfilling_features=['TA_1_1_1', 'SW_IN_1_1_1'],
             outlier_sigma_daytime=5.0,
             outlier_window_length=624,
+            screen_storage_term=True,
+            storage_screening={'n_sigma': 7, 'max_run': 5},
+            storage_concentration_col='CO2_MOLAR_DENSITY',
             gapfill_rf=False,
             mds_swin='SW_IN "1" \\ x',
             mds_mode='oneflux',

@@ -117,7 +117,9 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
     ``threshold=60`` — sensible LI-7200-style defaults.
 
     *Level-3.1 (storage correction)* — controlled by
-    ``config.set_storage_to_zero`` and ``config.gapfill_storage_term``.
+    ``config.set_storage_to_zero`` and ``config.gapfill_storage_term``, with
+    the optional ``storage_col``, spike screening (``screen_storage_term``)
+    and restart screening (``storage_concentration_col``) fields.
 
     *Level-3.2 (outlier detection)* — **unconditional in ``run_chain``**
     because L3.3 USTAR filtering depends on outlier-screened data. Uses a
@@ -544,6 +546,12 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
         data,
         gapfill_storage_term=config.gapfill_storage_term,
         set_storage_to_zero=config.set_storage_to_zero,
+        strgcol=config.storage_col,
+        screen_storage_term=config.screen_storage_term,
+        storage_screening=config.storage_screening,
+        concentration_col=config.storage_concentration_col,
+        restart_screening=config.storage_restart_screening,
+        concentration_valid=config.storage_concentration_valid,
     )
 
     # -------------------------------------------------------------- Level-3.2

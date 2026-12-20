@@ -359,6 +359,34 @@ class FluxConfig:
     raw (non-gap-filled) storage term — any nighttime record with missing
     storage then becomes NaN. Ignored when ``set_storage_to_zero=True``."""
 
+    storage_col: str | None = None
+    """Storage-term column in ``data.full_df``. ``None`` (default) detects it
+    from the flux name (``FC`` -> ``SC_SINGLE``, ...). ``strgcol`` in
+    :func:`run_level31`."""
+
+    screen_storage_term: bool = False
+    """Replace short spike runs in the storage term before it is added (needs
+    ``gapfill_storage_term=True``). See :func:`run_level31`."""
+
+    storage_screening: dict | None = None
+    """Settings that replace the screening defaults, e.g. ``{'n_sigma': 7}``.
+    See :func:`run_level31`."""
+
+    storage_concentration_col: str | None = None
+    """Concentration column the storage term is calculated from. When given,
+    storage values after analyser restarts are discarded and filled (needs
+    ``gapfill_storage_term=True``). ``concentration_col`` in
+    :func:`run_level31`."""
+
+    storage_restart_screening: dict | None = None
+    """Settings that replace the restart screening defaults, e.g.
+    ``{'n_sigma': 4}``. ``restart_screening`` in :func:`run_level31`."""
+
+    storage_concentration_valid: str | None = None
+    """Boolean column in ``data.full_df``, True where the concentration reading
+    is valid. Needs ``storage_concentration_col``. ``concentration_valid`` in
+    :func:`run_level31`."""
+
     outlier_window_length: int | None = None
     """Hampel filter rolling window length override, **expressed as a record
     count** (not a duration).
