@@ -875,7 +875,7 @@ def plot_gapfilled_cumulative(data, gain: float = 1, units: str = "",
                               end_year: int | None = None,
                               show_reference: bool = True,
                               excl_years_from_reference: list | None = None,
-                              showplot: bool = True) -> None:
+                              showplot: bool = True):
     """Plot cumulative sums of the gap-filled fluxes.
 
     Two views. ``per_year=True`` draws one panel per gap-filled variable, side by side on a
@@ -905,6 +905,11 @@ def plot_gapfilled_cumulative(data, gain: float = 1, units: str = "",
             (``per_year`` only, with at least two years).
         excl_years_from_reference: Years to leave out of that reference.
         showplot: Call ``plt.show()`` after rendering. Set False for headless use.
+
+    Returns:
+        With ``showplot=False`` the matplotlib figure, e.g. to save it with
+        ``fig.savefig(...)``. With ``showplot=True`` None, so a notebook does
+        not show the figure a second time.
     """
     import matplotlib.pyplot as plt
     import numpy as np
@@ -1024,6 +1029,8 @@ def plot_gapfilled_cumulative(data, gain: float = 1, units: str = "",
                         "comparable with full years." + (f" {incomplete_txt}" if incomplete_txt else ""))
     if showplot:
         plt.show()
+        return None
+    return fig
 
 
 def _gap_lengths(measured: "pd.Series") -> "pd.Series":

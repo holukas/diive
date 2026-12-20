@@ -107,6 +107,9 @@ site, with source-area contour lines.*
   decision (high QCF rejection, long gaps, a wide spread of the annual sums, years without a u*
   threshold), ranked by the number of records they affect. Each item gives the arguments for a
   decision log entry ([#465](https://github.com/holukas/diive/issues/465)).
+- **Figures in the run report:** `diive run` and `run_site` add the annual budget and the
+  cumulative sums of each flux to the report, as PNG files linked in `report.md` and embedded in
+  `report.html`. `--no-figures` (`figures=False`) leaves them out.
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with

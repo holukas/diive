@@ -4,9 +4,10 @@ CLI: DIIVE COMMAND LINE
 
 Backs the ``diive`` console script and ``python -m diive``.
 
-- ``diive run SITE_FILE [--flux FC] [--out FOLDER] [--until L3.3]`` runs the
-  flux post-processing chain from a site file and writes the result folder
-  (see :mod:`diive.flux.postprocessingchain.site`).
+- ``diive run SITE_FILE [--flux FC] [--out FOLDER] [--until L3.3] [--no-figures]``
+  runs the flux post-processing chain from a site file and writes the result
+  folder with the report and its figures (see
+  :mod:`diive.flux.postprocessingchain.site`).
 - ``diive plan SITE_FILE [--flux FC] [--until L3.3]`` checks the site file and
   its input and shows what ``diive run`` would do, without running it.
 - ``diive diff OLD NEW`` lists what changed between two runs: two result
@@ -36,6 +37,8 @@ def _parser() -> argparse.ArgumentParser:
                           'Default: all.')
     run.add_argument('--out', metavar='FOLDER',
                      help='Result folder. Default: <site id>.diive next to the site file.')
+    run.add_argument('--no-figures', dest='figures', action='store_false',
+                     help='Write the report without figures.')
     until_help = f"Stop after this level: {', '.join(_LEVELS)}. Default: all."
     run.add_argument('--until', choices=_LEVELS, metavar='LEVEL', help=until_help)
     plan = sub.add_parser('plan', help='Show what diive run would do, without running it.')
@@ -56,10 +59,12 @@ def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     from diive.core.utils.console import error, success
     if args.command == 'run':
+        import matplotlib
+        matplotlib.use('Agg')  # figures go to files, never to a window
         from diive.flux.postprocessingchain.site import run_site
         try:
             folder = run_site(args.site_file, fluxes=args.flux, outdir=args.out,
-                              until=args.until)
+                              until=args.until, figures=args.figures)
         except (ValueError, KeyError, FileNotFoundError) as err:
             error(str(err))
             return 1

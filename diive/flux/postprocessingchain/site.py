@@ -53,15 +53,20 @@ fluxes, ``project.json``), a copy of the site file (``site.toml``) and of the
 decision file (``decisions.toml``), the run
 record of each flux (``record.json``, see ``record.py``) and the run report
 with a methods paragraph, references and the annual sums with their range
-(``report.md``, ``report.html``).
+(``report.md``, ``report.html``). With ``figures=True`` (default) the report
+shows the annual budget and the cumulative sums of each flux, saved as PNG
+files in ``figures/``: ``report.md`` links them, ``report.html`` embeds them,
+so the HTML file alone shows the run.
 
 Part of the diive library: https://github.com/holukas/diive
 """
 from __future__ import annotations
 
+import base64
 import dataclasses
 import html
 import json
+import re
 import shutil
 import time
 import tomllib
@@ -73,7 +78,7 @@ from typing import Mapping
 
 import pandas as pd
 
-from diive.core.utils.console import info, rule
+from diive.core.utils.console import info, rule, warn
 from diive.flux.postprocessingchain.container import FluxConfig
 from diive.flux.postprocessingchain.roles import Roles
 
@@ -253,7 +258,8 @@ def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
     return df.drop(columns=removed), removed
 
 
-def run_site(site, fluxes=None, outdir=None, until: str | None = None) -> Path:
+def run_site(site, fluxes=None, outdir=None, until: str | None = None,
+             figures: bool = True) -> Path:
     """Run the chain for the fluxes of a site file and write the result folder.
 
     Args:
@@ -264,6 +270,8 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None) -> Path:
             the site file. An existing diive project there is updated.
         until: Last level to run (``'L2'``, ``'L3.1'``, ``'L3.2'``, ``'L3.3'``,
             ``'L4.1'`` or ``'L4.2'``), see ``run_chain``. ``None``: all.
+        figures: Save the figures of each flux to ``figures/`` and show them
+            in the report.
 
     Returns:
         The result folder.
@@ -301,6 +309,7 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None) -> Path:
                               utc_offset=site.utc_offset, roles=site.roles,
                               decisions=site.decisions, **site.init)
         data = run_chain(data, spec.config, preset=spec.preset, until=until)
+        images = _flux_figures(data, name, outdir) if figures else []
         if combined is None:
             combined = data.full_df.copy()
         new = [c for c in data.fpc_df.columns if c not in combined.columns]
@@ -309,7 +318,7 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None) -> Path:
         config, _ = config_with_roles(config, data.meta.roles)
         runs.append({'name': name, 'preset': spec.preset, 'config': config,
                      'levels': list(data.level_ids), 'columns': new,
-                     'seconds': time.time() - tic_flux,
+                     'seconds': time.time() - tic_flux, 'figures': images,
                      'record': run_record(data, config=config, preset=spec.preset,
                                           inputs=site.input_paths())})
 
@@ -329,7 +338,8 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None) -> Path:
                                         encoding='utf-8')
     blocks = _report_blocks(site, df, removed, runs, started, time.time() - tic, until)
     (outdir / 'report.md').write_text(_to_markdown(blocks), encoding='utf-8')
-    (outdir / 'report.html').write_text(_to_html(blocks, site.site_id), encoding='utf-8')
+    (outdir / 'report.html').write_text(_to_html(blocks, site.site_id, root=outdir),
+                                        encoding='utf-8')
     info(f"Results: {outdir}")
     return outdir
 
@@ -514,7 +524,53 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
 # ------------------------------------------------------------------ report
 # A report is a list of blocks, rendered once as Markdown and once as HTML:
 # ('h1'|'h2'|'p', text), ('table', [(key, value), ...]), ('list', [item, ...]),
-# ('code', text), ('refs', [text, ...]), ('grid', (header, rows)) for a table with a header.
+# ('code', text), ('refs', [text, ...]), ('grid', (header, rows)) for a table with a header,
+# ('image', (caption, path)) with the path relative to the result folder.
+
+FIGURES_DIR = 'figures'
+
+
+def _flux_figures(data, name: str, outdir: Path) -> list:
+    """Save the figures of one flux as PNG files in ``outdir/figures`` and
+    return ``[(caption, relative path), ...]``: the annual budget of each
+    variable and the cumulative sums of the gap-filled fluxes. Empty before
+    Level 4.1. A figure that fails gives a warning, so the run results are
+    still saved."""
+    import matplotlib.pyplot as plt
+    from matplotlib.figure import Figure
+    from diive.flux.postprocessingchain.budget import annual_units, chain_budgets
+    from diive.flux.postprocessingchain.reports import plot_gapfilled_cumulative
+
+    if not data.levels.has_level41():
+        return []
+    folder = outdir / FIGURES_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    out = []
+
+    def save(fig, key, caption):
+        rel = f"{FIGURES_DIR}/{_file_stem(name)}_{_file_stem(key)}.png"
+        fig.savefig(outdir / rel, dpi=100, bbox_inches='tight')  # keep long titles whole
+        out.append((caption, rel))
+
+    try:
+        for var, budget in chain_budgets(data).items():
+            fig = Figure(figsize=(9, 3.2), layout='constrained')
+            budget.plot(ax=fig.add_subplot(), showplot=False)
+            save(fig, f"budget_{var}", f"Annual {var}: range over all members and per source.")
+        gain, units = annual_units(data) or (1, '')
+        fig = plot_gapfilled_cumulative(data, gain=gain, units=units, showplot=False)
+        try:
+            save(fig, 'cumulative', 'Cumulative sums of the gap-filled fluxes, one line per year.')
+        finally:
+            plt.close(fig)
+    except Exception as err:  # a figure must not cost the results of the run
+        warn(f"{name}: figures stopped after {len(out)}: {type(err).__name__}: {err}")
+    return out
+
+
+def _file_stem(text: str) -> str:
+    return re.sub(r'[^\w.-]', '_', str(text))
+
 
 def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
                    started: datetime, seconds: float, until: str | None = None) -> list:
@@ -575,6 +631,7 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
                        ('p', 'References:'), ('refs', references(run['record']))]
         blocks += _decision_blocks(run['record'].get('decisions') or [])
         blocks += _budget_blocks(run['record'].get('budget') or {})
+        blocks += [('image', image) for image in run.get('figures', [])]
         blocks += [('p', 'Columns:'), ('list', run['columns'])]
     return blocks
 
@@ -653,10 +710,15 @@ def _to_markdown(blocks: list) -> str:
             out.append('\n'.join(['| ' + ' | '.join(map(_md_cell, header)) + ' |',
                                    '|' + '---|' * len(header),
                                    *('| ' + ' | '.join(map(_md_cell, r)) + ' |' for r in rows)]))
+        elif kind == 'image':
+            caption, path = content
+            out.append(f"![{caption}]({path})\n\n*{caption}*")
     return '\n\n'.join(out) + '\n'
 
 
-def _to_html(blocks: list, title: str) -> str:
+def _to_html(blocks: list, title: str, root: Path | None = None) -> str:
+    """HTML page of the blocks. With ``root`` (the result folder), images are
+    embedded as data URIs, so the page needs no other file. Without, they are linked."""
     e = html.escape
     body = []
     for kind, content in blocks:
@@ -679,9 +741,18 @@ def _to_html(blocks: list, title: str) -> str:
             cells = ''.join('<tr>' + ''.join(f"<td>{e(str(c))}</td>" for c in r) + '</tr>'
                             for r in rows)
             body.append(f"<table><tr>{head}</tr>{cells}</table>")
+        elif kind == 'image':
+            caption, path = content
+            src = path
+            if root is not None:
+                src = ('data:image/png;base64,'
+                       + base64.b64encode((Path(root) / path).read_bytes()).decode('ascii'))
+            body.append(f"<figure><img src=\"{e(src)}\" alt=\"{e(caption)}\">"
+                        f"<figcaption>{e(caption)}</figcaption></figure>")
     style = ("body{font-family:sans-serif;max-width:60rem;margin:2rem auto;color:#263238}"
              "th{text-align:left;padding-right:1.5rem;vertical-align:top}"
-             "pre{background:#ECEFF1;padding:0.8rem;overflow-x:auto}")
+             "pre{background:#ECEFF1;padding:0.8rem;overflow-x:auto}"
+             "figure{margin:1rem 0}img{max-width:100%}figcaption{font-size:0.9rem}")
     return ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
             f"<title>diive run: {e(title)}</title><style>{style}</style></head>"
             f"<body>\n{chr(10).join(body)}\n</body></html>\n")
