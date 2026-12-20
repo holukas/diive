@@ -183,6 +183,8 @@ site, with source-area contour lines.*
   lines on the plots.
 - **Windows app, several cores:** the footprint climatology and USTAR detection run on several cores
   and no longer open a second window.
+- **N2O example of `FluxConfig`:** the example uses the flux column `FN2O`, so it no longer raises
+  a KeyError ([#458](https://github.com/holukas/diive/issues/458)).
 
 ## [0.92.0] - 2026-10-21
 

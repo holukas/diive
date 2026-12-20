@@ -130,7 +130,7 @@ class FluxConfig:
         )
 
         n2o_cfg = FluxConfig(
-            fluxcol='N2O',
+            fluxcol='FN2O',
             ustar_thresholds=[0.30],
             ustar_labels=['CUT_50'],
             outlier_sigma_daytime=4.0,    # chosen by inspecting the N2O record
@@ -165,7 +165,7 @@ class FluxConfig:
 
     # ------------------------------------------------------------------ required
     fluxcol: str
-    """Target flux column (e.g. ``'FC'``, ``'H'``, ``'N2O'``)."""
+    """Target flux column (e.g. ``'FC'``, ``'H'``, ``'FN2O'``)."""
 
     # ------------------------------------------------------------------ optional
     # Each field below is only consulted when the corresponding feature is
