@@ -28,6 +28,7 @@ from diive.flux.partitioning import partition_nee
 from diive.flux.postprocessingchain import (
     FluxConfig,
     FluxLevelData,
+    Roles,
     add_driver,
     init_flux_data,
     run_chain,
@@ -80,6 +81,7 @@ __all__ = [
     'partition_nee',
     'FluxConfig',
     'FluxLevelData',
+    'Roles',
     'add_driver',
     'init_flux_data',
     'run_chain',

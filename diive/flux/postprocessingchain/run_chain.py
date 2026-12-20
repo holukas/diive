@@ -103,6 +103,15 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
     REF only on input that ONEFlux filtered, because diive keeps the first
     record after a period with low u* (L74).
 
+    Roles
+    -----
+
+    If ``data`` was built with ``init_flux_data(roles=...)``, the empty
+    column fields of ``config`` for the enabled features are filled from the
+    roles after the preset (MDS drivers, ML features, u* detection drivers,
+    partitioning drivers). A field set on ``config`` keeps its value. See
+    :func:`~diive.flux.postprocessingchain.roles.config_with_roles`.
+
     Per-level behaviour
     -------------------
 
@@ -270,6 +279,13 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
         info(f"run_chain: preset {preset!r}"
              + (f", user settings kept: {', '.join(kept)}" if kept else ""))
 
+    if getattr(data.meta, "roles", ()):
+        from diive.flux.postprocessingchain.roles import config_with_roles
+        config, filled = config_with_roles(config, data.meta.roles)
+        if filled:
+            info("run_chain: from the roles: "
+                 + ", ".join(f"{f}={getattr(config, f)!r}" for f in filled))
+
     if data.meta.fluxcol != config.fluxcol:
         raise ValueError(
             f"data.meta.fluxcol={data.meta.fluxcol!r} does not match "
@@ -403,7 +419,8 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
         raise ValueError(
             "FluxConfig is missing field(s) required by the enabled features:\n"
             + "\n".join(f"  - {m}" for m in _missing)
-            + "\nEither set them on the FluxConfig, or disable the matching "
+            + "\nEither set them on the FluxConfig, declare the driver roles in "
+              "init_flux_data(roles=...), or disable the matching "
               "flag (gapfill_mds=False / gapfill_rf=False / gapfill_xgb=False). "
               "L3.2 cannot be disabled from run_chain — use the composable "
               "per-level API if you genuinely need to skip outlier removal."

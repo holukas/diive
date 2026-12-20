@@ -187,6 +187,7 @@ from diive.flux.postprocessingchain.record import (
     RecordChange, compare_records, format_changes, methods_text, read_records, references,
     run_record,
 )
+from diive.flux.postprocessingchain.roles import Roles, RoleColumn, config_with_roles
 from diive.flux.postprocessingchain.site import (
     FluxSpec, SiteFile, load_site_input, read_site_file, run_site,
 )
@@ -209,6 +210,10 @@ __all__ = [
     'apply_preset',
     'get_preset',
     'preset_overrides',
+    # Driver roles and units
+    'Roles',
+    'RoleColumn',
+    'config_with_roles',
     # Site file and command line
     'SiteFile',
     'FluxSpec',

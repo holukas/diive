@@ -2662,6 +2662,110 @@ mds_vpd = "VPD_kPa"
         self.assertEqual(main(['run', str(bad)]), 1)
 
 
+class TestRoles(unittest.TestCase):
+    """Variable roles and units declared once (#467)."""
+
+    COLUMNS = ['FC', 'USTAR', 'TA', 'TA_1_1_1', 'SW_IN_1_1_1', 'VPD', 'TA_F', 'VPD_F',
+               'SW_IN_F', 'SW_IN_F_QC', 'TA_F_QC']
+
+    def test_resolve_fluxnet(self):
+        from diive.flux.postprocessingchain import Roles
+        got = {m.role: (m.column, m.unit, m.chain_column)
+               for m in Roles.fluxnet().resolve(self.COLUMNS)}
+        self.assertEqual(got, {
+            'ustar': ('USTAR', 'm s-1', 'USTAR'),
+            'ta': ('TA', 'degC', 'TA'),  # the unqualified name wins over TA_1_1_1
+            'ta_f': ('TA_F', 'degC', 'TA_F'),
+            'sw_in': ('SW_IN_1_1_1', 'W m-2', 'SW_IN_1_1_1'),  # one qualified column
+            'sw_in_f': ('SW_IN_F', 'W m-2', 'SW_IN_F'),
+            'vpd': ('VPD', 'hPa', 'VPD_kPa'),
+            'vpd_f': ('VPD_F', 'hPa', 'VPD_F_kPa'),
+            'ta_f_qc': ('TA_F_QC', '-', 'TA_F_QC'),
+            'sw_in_f_qc': ('SW_IN_F_QC', '-', 'SW_IN_F_QC'),
+        })
+
+    def test_set_and_errors(self):
+        from diive.flux.postprocessingchain import Roles
+        roles = Roles.fluxnet().set(ta='TA_1_1_1', vpd_f=('VPD_F', 'kPa'), vpd=None)
+        got = {m.role: (m.column, m.chain_column) for m in roles.resolve(self.COLUMNS)}
+        self.assertEqual(got['ta'], ('TA_1_1_1', 'TA_1_1_1'))
+        self.assertEqual(got['vpd_f'], ('VPD_F', 'VPD_F'))
+        self.assertNotIn('vpd', got)
+        self.assertEqual(Roles().set(ta=('T_K', 'K')).resolve(['T_K'])[0].chain_column,
+                         'T_K_degC')
+        with self.assertRaisesRegex(ValueError,
+                                    r"matches 2 columns \['SW_IN_1_1_1', 'SW_IN_1_2_1'\]"):
+            Roles.fluxnet().resolve(['SW_IN_1_1_1', 'SW_IN_1_2_1'])
+        with self.assertRaisesRegex(KeyError, "'TA_X' is not in the data"):
+            Roles().set(ta='TA_X').resolve(self.COLUMNS)
+        with self.assertRaisesRegex(ValueError, 'Unknown role'):
+            Roles().set(rh='RH')
+        with self.assertRaisesRegex(ValueError, "unknown unit 'F'"):
+            Roles().set(ta=('TA', 'F'))
+
+    def test_dict_round_trip(self):
+        from diive.flux.postprocessingchain import Roles
+        roles = Roles.fluxnet().set(ta_f='TA_1_1_1', vpd_f=('VPD_EP', 'hPa'), vpd=None)
+        d = roles.to_dict()
+        self.assertEqual(d, {'convention': 'fluxnet',
+                             'ta_f': {'column': 'TA_1_1_1', 'unit': 'degC'},
+                             'vpd': False,
+                             'vpd_f': {'column': 'VPD_EP', 'unit': 'hPa'}})
+        self.assertEqual(Roles.from_dict(d), roles)
+        self.assertEqual(Roles.from_dict({'ta': 'T'}).entries['ta'].unit, 'degC')
+        with self.assertRaisesRegex(ValueError, 'Unknown roles convention'):
+            Roles.from_dict({'convention': 'icos'})
+
+    def test_init_flux_data(self):
+        import pandas as pd
+        from diive.flux.postprocessingchain import Roles, init_flux_data
+        df = _eddypro_input()
+        roles = Roles.fluxnet().set(ta_f='TA_1_1_1', sw_in_f='SW_IN_1_1_1',
+                                    vpd_f=('VPD_EP', 'hPa'))
+        data = init_flux_data(df=df, fluxcol='FC', site_lat=46.583056, site_lon=9.790639,
+                              utc_offset=1, roles=roles)
+        self.assertEqual(data.meta.ustarcol, 'USTAR')
+        self.assertEqual({m.role: m.chain_column for m in data.meta.roles},
+                         {'ustar': 'USTAR', 'ta': 'TA_1_1_1', 'ta_f': 'TA_1_1_1',
+                          'sw_in': 'SW_IN_1_1_1', 'sw_in_f': 'SW_IN_1_1_1',
+                          'vpd_f': 'VPD_EP_kPa'})
+        pd.testing.assert_series_equal(data.full_df['VPD_EP_kPa'],
+                                       data.full_df['VPD_EP'] * 0.1, check_names=False)
+        self.assertNotIn('VPD_EP_kPa', df.columns)  # the caller's frame is not changed
+        df['VPD_EP_kPa'] = 1.0
+        with self.assertRaisesRegex(ValueError, "converted column 'VPD_EP_kPa' is already"):
+            init_flux_data(df=df, fluxcol='FC', site_lat=46.583056, site_lon=9.790639,
+                           utc_offset=1, roles=roles)
+
+    def test_config_with_roles(self):
+        from diive.flux.postprocessingchain import FluxConfig, Roles, config_with_roles
+        matched = Roles.fluxnet().resolve(self.COLUMNS)
+        cfg, filled = config_with_roles(
+            FluxConfig(fluxcol='FC', mds_ta='TA_OWN', gapfill_rf=False), matched)
+        # MDS only. The given mds_ta wins, and its QC flag is not taken from the roles.
+        self.assertEqual(filled, ['mds_swin', 'mds_vpd', 'mds_swin_qc'])
+        self.assertEqual((cfg.mds_swin, cfg.mds_ta, cfg.mds_vpd, cfg.mds_swin_qc, cfg.mds_ta_qc),
+                         ('SW_IN_F', 'TA_OWN', 'VPD_F_kPa', 'SW_IN_F_QC', None))
+        self.assertIsNone(cfg.partition_ta)
+        cfg, filled = config_with_roles(
+            FluxConfig(fluxcol='FC', gapfill_mds=False, gapfill_rf=True,
+                       ustar_detection_mode='bootstrap', partition_method='daytime'), matched)
+        self.assertEqual(cfg.gapfilling_features, ['TA_F', 'SW_IN_F', 'VPD_F_kPa'])
+        self.assertEqual((cfg.ustar_bootstrap_ta_col, cfg.ustar_bootstrap_swin_col),
+                         ('TA', 'SW_IN_1_1_1'))
+        self.assertEqual((cfg.partition_ta, cfg.partition_sw_in, cfg.partition_ta_f,
+                          cfg.partition_sw_in_f, cfg.partition_vpd_f),
+                         ('TA', 'SW_IN_1_1_1', 'TA_F', 'SW_IN_F', 'VPD_F_kPa'))
+        self.assertIsNone(cfg.mds_ta)
+        cfg, _ = config_with_roles(
+            FluxConfig(fluxcol='FC', gapfill_mds=False, gapfill_rf=False,
+                       partition_daytime_reddyproc=True, partition_vpd_in_kpa=False), matched)
+        self.assertIsNone(cfg.partition_vpd_f)  # the roles give kPa, the config wants hPa
+        cfg, filled = config_with_roles(FluxConfig(fluxcol='FC', ustar_nighttime_only=True,
+                                                   gapfill_mds=False, gapfill_rf=False),
+                                        matched)
+        self.assertEqual((filled, cfg.ustar_swin_col), (['ustar_swin_col'], 'SW_IN_1_1_1'))
+
 
 class TestMethodsText(unittest.TestCase):
     """Each sentence of methods_text follows its record value."""

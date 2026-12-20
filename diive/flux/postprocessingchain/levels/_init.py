@@ -28,7 +28,8 @@ def init_flux_data(
         nighttime_threshold: float = 20,
         daytime_accept_qcf_below: int = 2,
         nighttime_accept_qcf_below: int = 2,
-        ustarcol: str = 'USTAR',
+        ustarcol: str | None = None,
+        roles=None,
         **legacy,
 ) -> FluxLevelData:
     """
@@ -76,7 +77,15 @@ def init_flux_data(
         nighttime_accept_qcf_below: Same as ``daytime_accept_qcf_below`` but
             applied to nighttime records.  Defaults to 2, the conventional
             FLUXNET treatment.
-        ustarcol: Name of the friction velocity column. Defaults to 'USTAR'.
+        ustarcol: Name of the friction velocity column. ``None`` (default):
+            the column of the ``ustar`` role, else ``'USTAR'``.
+        roles: Optional :class:`~diive.flux.postprocessingchain.roles.Roles`
+            that say which column holds which driver, and in which unit.
+            They are matched to the columns of ``df`` and printed. A role in
+            another unit than the chain's gets a converted column in
+            ``full_df`` (``VPD_F`` in hPa gives ``VPD_F_kPa``). The matched
+            roles are kept in ``data.meta.roles``, and ``run_chain`` fills
+            the empty column fields of ``FluxConfig`` from them.
 
     Returns:
         FluxLevelData ready to be passed to run_level2().
@@ -119,6 +128,21 @@ def init_flux_data(
     if legacy:
         raise TypeError(f"init_flux_data() got an unexpected keyword argument "
                         f"'{next(iter(legacy))}'")
+
+    matched = ()
+    if roles is not None:
+        from diive.flux.postprocessingchain.roles import add_role_columns
+        matched = roles.resolve(df.columns)
+        df = add_role_columns(df, matched)
+        if matched:
+            info("Roles" + (f" ({roles.convention} names)" if roles.convention else "") + ": "
+                 + ", ".join(f"{m.role} = {m.column} ({m.unit})"
+                             + (f" -> {m.chain_column}" if m.chain_column != m.column else "")
+                             for m in matched))
+        else:
+            info("Roles: no role matches a column of the data")
+    if ustarcol is None:
+        ustarcol = next((m.column for m in matched if m.role == 'ustar'), 'USTAR')
 
     required = [fluxcol, ustarcol]
     missing = [c for c in required if c not in df.columns]
@@ -256,6 +280,7 @@ def init_flux_data(
         daytime_accept_qcf_below=daytime_accept_qcf_below,
         nighttime_accept_qcf_below=nighttime_accept_qcf_below,
         outname=outname,
+        roles=matched,
     )
 
     return FluxLevelData(

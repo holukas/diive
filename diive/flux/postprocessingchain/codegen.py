@@ -37,9 +37,12 @@ _RESERVED = ("SW_IN_POT", "DAYTIME", "NIGHTTIME")
 
 def _init_defaults() -> dict:
     from diive.flux.postprocessingchain.levels import init_flux_data
-    return {p.name: p.default
-            for p in inspect.signature(init_flux_data).parameters.values()
-            if p.default is not inspect.Parameter.empty}
+    defaults = {p.name: p.default
+                for p in inspect.signature(init_flux_data).parameters.values()
+                if p.default is not inspect.Parameter.empty}
+    # Without roles, ustarcol=None means 'USTAR'; keep it out of generated scripts.
+    defaults['ustarcol'] = 'USTAR'
+    return defaults
 
 
 def _config_defaults() -> dict:

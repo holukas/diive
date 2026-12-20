@@ -641,6 +641,8 @@ class FluxMeta:
     nighttime_accept_qcf_below: int
     outname: str
     night_col: str = NIGHTTIME_COL
+    # Driver roles matched by init_flux_data(roles=...): a tuple of RoleColumn.
+    roles: tuple = ()
 
 
 @dataclass
