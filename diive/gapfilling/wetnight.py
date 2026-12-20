@@ -58,7 +58,8 @@ class LongTermGapFillingXGBoostWetNightTS(LongTermGapFillingXGBoostTS):
                  verbose: int = 0,
                  test_size: float = 0.25,
                  below_zero: str = None,
-                 test_records: pd.Index = None,
+                 test_records: pd.Index | pd.DataFrame = None,
+                 test_split: str = 'gaps',
                  **kwargs):
         """Long-term XGBoost gap-filling with a Lloyd-Taylor fill of the wet night gaps.
 
@@ -81,7 +82,8 @@ class LongTermGapFillingXGBoostWetNightTS(LongTermGapFillingXGBoostTS):
                 previous hours, a wet-window signal of the analyser, an overcast sky). Which
                 conditions count is the caller's choice.
             ta: Air temperature (degC) for the Lloyd-Taylor model.
-            night: Boolean series, True at night.
+            night: Boolean series, True at night. Also used for the day and night rows of
+                ``scores_traintest_by_class_``.
             dry: Boolean series, True for the measured nights the model is fitted to.
                 Default: the records that are not wet.
             min_records: Fewest dry measured nights for a reference respiration of its own
@@ -97,7 +99,7 @@ class LongTermGapFillingXGBoostWetNightTS(LongTermGapFillingXGBoostTS):
         """
         super().__init__(input_df=input_df, target_col=target_col, verbose=verbose,
                          test_size=test_size, below_zero=below_zero, test_records=test_records,
-                         **kwargs)
+                         test_split=test_split, night=night, **kwargs)
         idx = input_df.index
         self.wet = _as_bool(wet, idx, 'wet')
         self.night = _as_bool(night, idx, 'night')

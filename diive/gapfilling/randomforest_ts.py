@@ -32,6 +32,8 @@ class RandomForestTS(MlRegressorGapFillingBase):
                  verbose: bool = True,
                  test_size: float = 0.25,
                  below_zero: str = None,
+                 test_split: str = 'gaps',
+                 night: Series = None,
                  **kwargs):
         """Gap-filling for time series using Random Forest regression.
 
@@ -48,6 +50,11 @@ class RandomForestTS(MlRegressorGapFillingBase):
                     Default: True (equivalent to 1).
             test_size: Fraction of complete data for testing (0.0-1.0).
                       Default: 0.25. Only complete rows used for split.
+            test_split: ``'gaps'`` (default) or ``'random'``: how the test records are
+                       selected. ``'gaps'`` holds out artificial gaps with the lengths of
+                       the real gaps of the target. See MlRegressorGapFillingBase.
+            night: Optional flag, 1 at night and 0 by day, for the day and night rows of
+                   ``scores_traintest_by_class_``.
             below_zero: How to treat predicted values below zero for variables that
                        cannot be negative (e.g. VPD, SW_IN, PPFD).
                        None (default): keep as-is. 'zero': clip to 0.
@@ -85,6 +92,8 @@ class RandomForestTS(MlRegressorGapFillingBase):
             verbose=verbose,
             test_size=test_size,
             below_zero=below_zero,
+            test_split=test_split,
+            night=night,
             **kwargs
         )
 

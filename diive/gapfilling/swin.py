@@ -886,6 +886,9 @@ class SWINGapFillerXGBoost:
             verbose=sub_v,
             below_zero='zero',
             shap_max_rows=self._SHAP_MAX_ROWS,
+            # The model trains on daytime records only. Gaps on this index would join
+            # across the nights, so the test records stay a random share.
+            test_split='random',
             **self.kwargs,
         )
 

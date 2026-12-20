@@ -35,6 +35,7 @@ from diive.core.utils.console import (
     warn,
 )
 from diive.core.ml.scores import prediction_scores
+from diive.core.ml.splits import describe_test_gaps, gap_class_scores, gap_shaped_test_records
 
 shap = import_shap()
 
@@ -50,7 +51,9 @@ class MlRegressorGapFillingBase:
                  test_size: float = 0.25,
                  below_zero: str = None,
                  shap_max_rows: int = None,
-                 test_records: pd.Index = None,
+                 test_records: pd.Index | DataFrame = None,
+                 test_split: str = 'gaps',
+                 night: pd.Series = None,
                  **kwargs):
         """
         Base class for machine-learning gap-filling using Random Forest or XGBoost.
@@ -88,12 +91,7 @@ class MlRegressorGapFillingBase:
                 - Smaller test_size: more training data, noisier test scores
                 - Larger test_size: less training data, more stable test scores
                 Standard value 0.25 balances both considerations.
-                The test set is sampled RANDOMLY across the record, not as a
-                temporal block. This reproduces the gap-filling task: gaps lie
-                between observed data and are filled from drivers measured at the
-                same timestamps. A block split would measure transferability to an
-                unseen period instead. See the train/test split in this
-                constructor.
+                How the test records are selected is set by ``test_split``.
 
             below_zero:
                 How to treat predicted values below zero for variables that cannot be negative
@@ -118,13 +116,39 @@ class MlRegressorGapFillingBase:
                 differently sized records.
 
             test_records:
-                Timestamps to hold out as the test set, instead of a random draw of
-                ``test_size``. The test set is then the complete records at these
-                timestamps, and the training set all other complete records. Used by
-                the long-term models, which give every yearly model the same
-                timestamps, so that no model trains on a test record of another
-                (:class:`~diive.gapfilling.longterm.LongTermGapFillingBase`).
-                None (default): random draw of ``test_size``.
+                Timestamps to hold out as the test set, instead of a new draw. The
+                test set is then the complete records at these timestamps, and the
+                training set all other complete records. Used by the long-term
+                models, which give every yearly model the same timestamps, so that no
+                model trains on a test record of another
+                (:class:`~diive.gapfilling.longterm.LongTermGapFillingBase`). A
+                DataFrame from
+                :func:`~diive.core.ml.splits.gap_shaped_test_records` also gives the
+                gap of each test record, for ``scores_traintest_by_class_``.
+                None (default): a new draw as set by ``test_split``.
+
+            test_split:
+                How the test records are selected when ``test_records`` is None.
+
+                - ``'gaps'`` (default): artificial gaps with the lengths of the real
+                  gaps of the target, which hold ``test_size`` of the measured records
+                  (:func:`~diive.core.ml.splits.gap_shaped_test_records`). The test
+                  scores then describe the error for gaps like the real gaps.
+                  ``scores_traintest_by_class_`` gives the scores per gap length. If
+                  no artificial gap fits into the record, the split is random.
+                - ``'random'``: a random share ``test_size`` of the complete records,
+                  the split of diive 0.92 and earlier. The measured neighbours of most
+                  test records are in the training data, so the test scores are better
+                  than the scores for real gaps of hours or days. At 8 test sites the
+                  RMSE was 1 % to 23 % lower than with ``'gaps'``.
+
+                The final gap-filling model always trains on all complete records.
+                The split changes the gap-filled values only through the steps that
+                use the training records: feature reduction and early stopping.
+
+            night:
+                Optional flag, 1 at night and 0 by day, for the day and night rows of
+                ``scores_traintest_by_class_``.
 
             **kwargs:
                 Regressor-specific hyperparameters passed to the sklearn regressor.
@@ -137,10 +161,12 @@ class MlRegressorGapFillingBase:
             feature_importances_: SHAP feature importance from gap-filling model.
             feature_importances_traintest_: SHAP feature importance from train/test model.
             scores_: Model performance metrics (MAE, RMSE, R²) for gap-filling.
-            scores_traintest_: Held-out performance metrics from the train/test
-                split (the honest generalization estimate). The split is random
-                (scattered in time), not temporal, because that matches the
-                gap-filling task. See the split in __init__.
+            scores_traintest_: Scores on the held-out test records (see
+                ``test_split``).
+            scores_traintest_by_class_: Scores on the test records per gap length,
+                for day and night (``test_split='gaps'`` only).
+            test_gaps_: ``GAP_ID`` and ``GAP_LENGTH`` of each test record
+                (``test_split='gaps'`` only).
 
         For Feature Engineering Parameters:
             See diive.core.ml.feature_engineer.FeatureEngineer for comprehensive documentation
@@ -213,21 +239,29 @@ class MlRegressorGapFillingBase:
             warn("Not all target values can be predicted based on the full model.",
                  verbose=self.verbose)
 
-        # Train/test split for the held-out generalization estimate.
-        #
-        # The split is RANDOM (shuffle=True), drawn from the COMPLETE rows only
-        # (target observed AND all features present — `.dropna()`); gaps and rows
-        # with any missing predictor are in neither set. The test set is therefore
-        # observed target values at timestamps scattered across the whole record.
-        #
-        # A random (not temporal/block) split is the correct validation for
-        # GAP-FILLING: gaps lie between observed data and each gap record is
-        # predicted from the drivers measured at the same timestamp, so a random
-        # hold-out reproduces the actual task. A temporal/block split would
-        # instead measure transferability to an unseen period (the right question
-        # for forecasting or driver attribution). This holds for long gaps too:
-        # driver-based models often fill them better than MDS. Keep this random
-        # split unless the goal changes.
+        # Train/test split for the held-out test scores. Only the complete rows
+        # (target and all features present) are in the training or the test set.
+        # 'random' scatters single test records over the record, and their measured
+        # neighbours stay in the training data. 'gaps' holds out artificial gaps with
+        # the lengths of the real gaps of the target (#461). The gaps come from the
+        # target only: records with a missing feature go to the fallback model.
+        if test_split not in ('random', 'gaps'):
+            raise ValueError(f"test_split must be 'random' or 'gaps', got {test_split!r}.")
+        self.test_split = test_split
+        self._night = night
+        self._test_gaps = None
+        if test_records is None and test_split == 'gaps':
+            test_records = gap_shaped_test_records(self.model_df[self.target_col],
+                                                   test_size=self.test_size,
+                                                   random_state=self._random_state)
+            if test_records.index.isin(self.model_df.dropna().index).sum() == 0:
+                warn("No artificial gap fits into the record: the test records are a random "
+                     "share of the complete records.", verbose=self.verbose)
+                test_records = None
+                self.test_split = 'random'
+        if isinstance(test_records, DataFrame):
+            self._test_gaps = test_records
+            test_records = test_records.index
         _temp_df = self.model_df.copy().dropna()
 
         if test_records is None:
@@ -254,6 +288,8 @@ class MlRegressorGapFillingBase:
         self._feature_importances_reduction = pd.DataFrame()
         self._scores = dict()
         self._scores_traintest = dict()
+        self._scores_traintest_by_class = None
+        self._test_predictions = None
         self._accepted_features = []
         self._rejected_features = []
         self._n_trees = None  # set by trainmodel() when early stopping is used
@@ -310,18 +346,35 @@ class MlRegressorGapFillingBase:
 
     @property
     def scores_traintest_(self) -> dict:
-        """Held-out generalization scores: model trained on the training split,
-        scored on the unseen test split.
+        """Scores on the held-out test records, of the model trained on the training records.
 
-        The test split is a RANDOM subset (``test_size``, default 25%) of the
-        complete rows, scattered across the record, not a temporal block. This
-        is the correct validation for gap-filling, where each gap record is
-        predicted from the drivers measured at the same timestamp. A block split
-        would measure transferability to an unseen period instead. See the
-        train/test split in ``__init__`` for the full rationale."""
+        ``test_split`` sets how the test records are selected. With ``'random'`` the
+        scores are better than the scores for real gaps of hours or days."""
         if not self._scores_traintest:
             raise Exception(f'Not available: model scores for gap-filling.')
         return self._scores_traintest
+
+    @property
+    def scores_traintest_by_class_(self) -> DataFrame:
+        """Scores on the test records per gap length, for day and night.
+
+        Only with ``test_split='gaps'`` (or ``test_records`` from
+        :func:`~diive.core.ml.splits.gap_shaped_test_records`), after :meth:`trainmodel`.
+        See :func:`~diive.core.ml.splits.gap_class_scores` for the table."""
+        if self._scores_traintest_by_class is None:
+            raise Exception("Not available: scores per gap length. They need test_split='gaps' "
+                            "and trainmodel().")
+        return self._scores_traintest_by_class
+
+    @property
+    def test_gaps_(self) -> DataFrame | None:
+        """``GAP_ID`` and ``GAP_LENGTH`` of each test record, or None for a random split."""
+        return self._test_gaps
+
+    @property
+    def test_predictions_(self) -> pd.Series:
+        """Predictions of the training model for the test records, after :meth:`trainmodel`."""
+        return self._test_predictions
 
     @property
     def gapfilling_df_(self) -> DataFrame:
@@ -616,6 +669,25 @@ class MlRegressorGapFillingBase:
             table.add_row(name, valstr, desc)
         _console.print(table)
 
+    def _log_class_scores_table(self) -> None:
+        """Print the test scores per gap length and for day and night (test_split='gaps')."""
+        tab = self._scores_traintest_by_class
+        if self.verbose < VERBOSE_PROGRESS or tab is None:
+            return
+        table = Table(title="Held-out test scores per gap length", title_style="bold blue",
+                      header_style="bold", expand=False, border_style="grey50")
+        for col, justify in (("period", "left"), ("gap length", "left"), ("gaps", "right"),
+                             ("records", "right"), ("RMSE", "right"), ("MAE", "right"),
+                             ("bias", "right")):
+            table.add_column(col, justify=justify)
+        for (period, cls), row in tab.iterrows():
+            style = "dim" if row['few_gaps'] else None
+            table.add_row(period, cls, f"{row['n_gaps']}", f"{row['n']}", f"{row['RMSE']:.4g}",
+                          f"{row['MAE']:.4g}", f"{row['bias']:.3g}", style=style)
+        _console.print(table)
+        _console.print("[dim]bias = mean of predicted minus measured. Dim rows: fewer than "
+                       "5 gaps.[/dim]")
+
     def _log_importances_table(self, fi, title: str, top_n: int = 15) -> None:
         """Print a coloured table of the strongest SHAP feature importances."""
         if self.verbose < VERBOSE_PROGRESS or not isinstance(fi, pd.DataFrame) \
@@ -681,12 +753,9 @@ class MlRegressorGapFillingBase:
         """
         Train the model for gap-filling and score it on the held-out test set.
 
-        No gap-filling is done here, only the model is trained (on ``train_df``)
-        and evaluated on the unseen ``test_df``. That test set is a **random**
-        subset of the complete rows (scattered in time, not a temporal block).
-        This is the correct validation for gap-filling, where each gap record is
-        predicted from the drivers measured at the same timestamp. See the
-        train/test split in :meth:`__init__` for the rationale.
+        No gap-filling is done here. The model trains on ``train_df`` and predicts
+        the held-out ``test_df``. ``test_split`` sets how the test records are
+        selected.
 
         Args:
             showplot_scores: shows plot of predicted vs observed
@@ -701,10 +770,7 @@ class MlRegressorGapFillingBase:
              f"({self.model_df.index[0]} to {self.model_df.index[-1]})", verbose=self.verbose)
         info(f"Train/test split: {len(self.train_df):,} train / {len(self.test_df):,} test "
              f"({self.test_size * 100:.0f}% held out)", verbose=self.verbose)
-        info("[dim]Test set is a RANDOM subset of the complete records, not a temporal "
-             "block. This reproduces the gap-filling task: gaps lie between observed "
-             "records and are filled from the drivers at the same timestamp.[/dim]",
-             verbose=self.verbose)
+        info(f"[dim]Test records: {self._describe_test_set()}.[/dim]", verbose=self.verbose)
         self._log_config()
         idtxt = f"TRAIN & TEST "
 
@@ -741,6 +807,12 @@ class MlRegressorGapFillingBase:
         # Scores
         detail(f"Calculating prediction scores for {self.target_col} ...", verbose=self.verbose)
         self._scores_traintest = prediction_scores(predictions=pred_y_test, targets=y_test)
+        self._test_predictions = pd.Series(pred_y_test, index=self.test_df.index,
+                                           name=self.target_col)
+        if self._test_gaps is not None:
+            self._scores_traintest_by_class = gap_class_scores(
+                observed=self.test_df[self.target_col], predicted=self._test_predictions,
+                test_gaps=self._test_gaps, night=self._night)
 
         if showplot_scores:
             info("Plotting observed vs predicted values ...", verbose=self.verbose)
@@ -767,9 +839,18 @@ class MlRegressorGapFillingBase:
 
         # Formatted, coloured summary for the console / GUI Log tab.
         self._log_scores_table(self._scores_traintest, "Held-out test scores")
+        self._log_class_scores_table()
         self._log_importances_table(self._feature_importances_traintest,
                                     "Top feature importances (held-out test)")
         success("Training complete.", verbose=self.verbose)
+
+    def _describe_test_set(self) -> str:
+        """One line on how the test records were selected, for the console and reports."""
+        if self._test_gaps is None:
+            return ("a random share of the complete records. Their measured neighbours are "
+                    "in the training data, so the test scores are better than for real gaps")
+        gaps = self._test_gaps.loc[self._test_gaps.index.isin(self.test_df.index)]
+        return describe_test_gaps(gaps, n_measured=int(self.model_df[self.target_col].notna().sum()))
 
     def report_traintest(self):
         """Results from model training on test data"""
@@ -792,6 +873,7 @@ class MlRegressorGapFillingBase:
             f"between {self.train_df.index[0]} and {self.train_df.index[-1]}\n"
             f"  > testing on {len(self.test_df)} unseen records ({test_size_perc:.1f}%) "
             f"of {self.target_col} between {self.test_df.index[0]} and {self.test_df.index[-1]}\n"
+            f"  > test records: {self._describe_test_set()}\n"
             f"\n"
             f"## MODEL\n"
             f"  > estimator:  {self.model_}\n"
@@ -813,6 +895,9 @@ class MlRegressorGapFillingBase:
             f"  > MAPE:  {self.scores_traintest_['mape']:.3f} (mean absolute percentage error)\n"
             f"  > R2:    {self.scores_traintest_['r2']}\n"
         )
+        if self._scores_traintest_by_class is not None:
+            _console.print(f"## MODEL SCORES PER GAP LENGTH (bias = predicted minus measured)\n"
+                           f"{self._scores_traintest_by_class}\n")
 
     def fillgaps(self,
                  showplot_scores: bool = True,

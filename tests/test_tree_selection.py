@@ -83,6 +83,8 @@ class TestLongTermSplit(unittest.TestCase):
 
     def _instance(self, **kwargs):
         from diive.gapfilling.longterm import LongTermGapFillingXGBoostTS
+        # These tests check the random split; test_ml_splits checks the artificial gaps.
+        kwargs = {'test_split': 'random', **kwargs}
         gf = LongTermGapFillingXGBoostTS(input_df=_synthetic_years(), target_col='y', verbose=0,
                                          n_estimators=15, max_depth=3, **kwargs)
         gf.create_yearpools()

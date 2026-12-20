@@ -10,7 +10,7 @@ Feature engineering pipeline and model scoring included.
 Part of the diive library: https://github.com/holukas/diive
 """
 import xgboost as xgb
-from pandas import DataFrame
+from pandas import DataFrame, Series
 
 from diive.core.ml.common import MlRegressorGapFillingBase
 
@@ -23,7 +23,8 @@ class XGBoostTS(MlRegressorGapFillingBase):
 
     def __init__(self, input_df: DataFrame, target_col: str or tuple, verbose: int = 0,
                  test_size: float = 0.25, below_zero: str = None,
-                 shap_max_rows: int = None, **kwargs):
+                 shap_max_rows: int = None, test_split: str = 'gaps',
+                 night: Series = None, **kwargs):
         """Gap-filling for time series using XGBoost gradient boosting.
 
         Trains an XGBoost model on complete observations to predict missing values.
@@ -39,6 +40,11 @@ class XGBoostTS(MlRegressorGapFillingBase):
                     Default: 0.
             test_size: Fraction of complete data for testing (0.0-1.0).
                       Default: 0.25. Only complete rows used for split.
+            test_split: ``'gaps'`` (default) or ``'random'``: how the test records are
+                       selected. ``'gaps'`` holds out artificial gaps with the lengths of
+                       the real gaps of the target. See MlRegressorGapFillingBase.
+            night: Optional flag, 1 at night and 0 by day, for the day and night rows of
+                   ``scores_traintest_by_class_``.
             below_zero: How to treat predicted values below zero for variables that
                        cannot be negative (e.g. VPD, SW_IN, PPFD).
                        None (default): keep as-is. 'zero': clip to 0.
@@ -81,6 +87,8 @@ class XGBoostTS(MlRegressorGapFillingBase):
             test_size=test_size,
             below_zero=below_zero,
             shap_max_rows=shap_max_rows,
+            test_split=test_split,
+            night=night,
             **kwargs
         )
 

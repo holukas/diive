@@ -17,9 +17,10 @@ from sklearn.ensemble import RandomForestRegressor
 from xgboost import XGBRegressor
 
 from diive.core.ml.common import MlRegressorGapFillingBase
+from diive.core.ml.splits import gap_class_scores, gap_shaped_test_records
 from diive.core.plotting.styles.LightTheme import colorwheel_48
 from diive.core.times.neighbors import neighboring_years
-from diive.core.utils.console import Progress, detail, info
+from diive.core.utils.console import Progress, detail, info, warn
 
 #: Seed of the long-term models when the caller gives no ``random_state``.
 DEFAULT_RANDOM_STATE = 42
@@ -40,7 +41,9 @@ class LongTermGapFillingBase:
                  verbose: int = 0,
                  test_size: float = 0.25,
                  below_zero: str = None,
-                 test_records: pd.Index = None,
+                 test_records: pd.Index | DataFrame = None,
+                 test_split: str = 'gaps',
+                 night: Series = None,
                  **kwargs):
         """
         Gap-fill each year based on data from the respective year and the two closest neighboring years
@@ -48,10 +51,8 @@ class LongTermGapFillingBase:
         The neighbouring-year pools overlap, so a record is in the pools of up to
         three yearly models. Every yearly model therefore holds out the complete
         records at the same timestamps (``test_records_``), and no model trains on
-        a record that another model tests on. The split stays random in time, as
-        the gap-filling task needs (see
-        :class:`~diive.core.ml.common.MlRegressorGapFillingBase`). It is drawn once
-        per instance and kept when the models are set up again
+        a record that another model tests on. The test records are drawn once per
+        instance, as set by ``test_split``, and kept when the models are set up again
         (:meth:`use_features`, :meth:`initialize_yearly_models`). The test share of
         each model is close to ``test_size``, not exactly ``test_size``.
 
@@ -69,11 +70,20 @@ class LongTermGapFillingBase:
             below_zero: How to treat predicted values below zero for variables that
                        cannot be negative (e.g. VPD, SW_IN, PPFD).
                        None (default): keep as-is. 'zero': clip to 0.
-            test_records: Timestamps held out as test records. None (default) draws
-                them once: each timestamp of ``input_df`` is a test record with
-                probability ``test_size``, from ``random_state``. Pass the
-                ``test_records_`` of another instance to hold out the same records,
-                e.g. for several targets on the same timestamps.
+            test_records: Timestamps held out as test records, as an index or as the
+                DataFrame of :func:`~diive.core.ml.splits.gap_shaped_test_records`.
+                Pass the ``test_records_`` of another instance to hold out the same
+                records, for example for several targets on the same timestamps.
+                None (default) draws them once, as set by ``test_split``.
+            test_split: How the test records are drawn when ``test_records`` is None.
+                ``'gaps'`` (default): artificial gaps with the lengths of the real gaps
+                of the target, over all years
+                (:func:`~diive.core.ml.splits.gap_shaped_test_records`). ``'random'``:
+                each timestamp of ``input_df`` is a test record with probability
+                ``test_size``. Both draws use ``random_state``. See
+                :class:`~diive.core.ml.common.MlRegressorGapFillingBase`.
+            night: Optional flag, 1 at night and 0 by day, for the day and night rows of
+                ``scores_traintest_by_class_``.
             **kwargs: Hyperparameters of the regressor. Without ``random_state`` the
                 models use ``random_state=42`` (``DEFAULT_RANDOM_STATE``), so identical
                 runs give identical results. Pass ``random_state=None`` for an
@@ -85,6 +95,8 @@ class LongTermGapFillingBase:
             results_yearly_: dict, detailed results for each year
             scores_: dict, in-sample scores for each year
             scores_traintest_: dict, held-out test scores for each year
+            scores_traintest_by_class_: DataFrame, test scores per gap length of all
+                years (``test_split='gaps'`` only)
             feature_importances_yearly_: dict, feature importances for each year
         """
         self.regressor = regressor
@@ -96,6 +108,18 @@ class LongTermGapFillingBase:
         self.below_zero = below_zero
         self.kwargs = {'random_state': DEFAULT_RANDOM_STATE, **kwargs}
 
+        if test_split not in ('random', 'gaps'):
+            raise ValueError(f"test_split must be 'random' or 'gaps', got {test_split!r}.")
+        self.test_split = test_split
+        self.night = night
+        if test_records is None and test_split == 'gaps':
+            test_records = gap_shaped_test_records(input_df[target_col], test_size=test_size,
+                                                   random_state=self.kwargs['random_state'])
+            if test_records.empty:
+                warn("No artificial gap fits into the record: the test records are a random "
+                     "share of the records.", verbose=verbose)
+                test_records = None
+                self.test_split = 'random'
         if test_records is None:
             rng = np.random.default_rng(self.kwargs['random_state'])
             test_records = input_df.index[rng.random(len(input_df.index)) < test_size]
@@ -119,9 +143,30 @@ class LongTermGapFillingBase:
         self._init_input_df()
 
     @property
-    def test_records_(self) -> pd.Index:
-        """Timestamps held out as test records in every yearly model."""
+    def test_records_(self) -> pd.Index | DataFrame:
+        """Test records of every yearly model: timestamps, or with ``test_split='gaps'``
+        the DataFrame of :func:`~diive.core.ml.splits.gap_shaped_test_records`."""
         return self._test_records
+
+    @property
+    def scores_traintest_by_class_(self) -> DataFrame:
+        """Test scores per gap length and for day and night, from all years.
+
+        Each yearly model scores the test records of its own year, so each test record
+        counts once. Only with ``test_split='gaps'``, after :meth:`fillgaps`."""
+        if not isinstance(self._test_records, DataFrame) or not self._results_yearly:
+            raise Exception("Not available: scores per gap length. They need test_split='gaps' "
+                            "and fillgaps().")
+        observed, predicted = [], []
+        for year, model in self._results_yearly.items():
+            pred = model.test_predictions_
+            if pred is None:
+                raise Exception("Not available: scores per gap length. Run fillgaps() first.")
+            own = pred.index.year == int(year)
+            predicted.append(pred[own])
+            observed.append(model.test_df.loc[own, self.target_col])
+        return gap_class_scores(observed=pd.concat(observed), predicted=pd.concat(predicted),
+                                test_gaps=self._test_records, night=self.night)
 
     @property
     def gapfilling_df_(self) -> DataFrame:
@@ -290,6 +335,7 @@ class LongTermGapFillingBase:
                 test_size=self.test_size,
                 below_zero=self.below_zero,
                 test_records=self._test_records,
+                night=self.night,
                 **self.kwargs
             )
             self._results_yearly[year] = model
@@ -437,7 +483,9 @@ class LongTermGapFillingRandomForestTS(LongTermGapFillingBase):
                  verbose: int = 0,
                  test_size: float = 0.25,
                  below_zero: str = None,
-                 test_records: pd.Index = None,
+                 test_records: pd.Index | DataFrame = None,
+                 test_split: str = 'gaps',
+                 night: Series = None,
                  **kwargs):
         """Long-term Random Forest gap-filling with per-year models.
 
@@ -451,6 +499,9 @@ class LongTermGapFillingRandomForestTS(LongTermGapFillingBase):
                        None (default): keep as-is. 'zero': clip to 0.
             test_records: Timestamps held out as test records, see
                 :class:`LongTermGapFillingBase`.
+            test_split: ``'gaps'`` (default) or ``'random'``, see
+                :class:`LongTermGapFillingBase`.
+            night: Optional day and night flag for ``scores_traintest_by_class_``.
             **kwargs: Random Forest hyperparameters passed to RandomForestRegressor.
                 Without ``random_state``, 42 is used.
         """
@@ -462,6 +513,8 @@ class LongTermGapFillingRandomForestTS(LongTermGapFillingBase):
             test_size=test_size,
             below_zero=below_zero,
             test_records=test_records,
+            test_split=test_split,
+            night=night,
             **kwargs
         )
 
@@ -475,7 +528,9 @@ class LongTermGapFillingXGBoostTS(LongTermGapFillingBase):
                  verbose: int = 0,
                  test_size: float = 0.25,
                  below_zero: str = None,
-                 test_records: pd.Index = None,
+                 test_records: pd.Index | DataFrame = None,
+                 test_split: str = 'gaps',
+                 night: Series = None,
                  **kwargs):
         """Long-term XGBoost gap-filling with per-year models.
 
@@ -489,6 +544,9 @@ class LongTermGapFillingXGBoostTS(LongTermGapFillingBase):
                        None (default): keep as-is. 'zero': clip to 0.
             test_records: Timestamps held out as test records, see
                 :class:`LongTermGapFillingBase`.
+            test_split: ``'gaps'`` (default) or ``'random'``, see
+                :class:`LongTermGapFillingBase`.
+            night: Optional day and night flag for ``scores_traintest_by_class_``.
             **kwargs: XGBoost hyperparameters passed to XGBRegressor.
                 Without ``random_state``, 42 is used.
         """
@@ -500,5 +558,7 @@ class LongTermGapFillingXGBoostTS(LongTermGapFillingBase):
             test_size=test_size,
             below_zero=below_zero,
             test_records=test_records,
+            test_split=test_split,
+            night=night,
             **kwargs
         )
