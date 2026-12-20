@@ -97,6 +97,28 @@ def _scores_frame(scores: dict) -> DataFrame:
         return DataFrame.from_dict(scores, orient='index')
 
 
+_ML_LEVELS = ('level41_rf', 'level41_xgb', 'level41_xgbwn')
+
+
+def _test_split(data) -> str:
+    """'gaps' if any ML gap-filling model of the chain used artificial gaps as test records."""
+    for attr in _ML_LEVELS:
+        for inst in getattr(data.levels, attr, {}).values():
+            if getattr(inst, 'test_split', 'random') == 'gaps':
+                return 'gaps'
+    return 'random'
+
+
+_TEST_NOTE = {
+    'random': "Test set: a random share of the complete records, not used in training. Their "
+              "measured neighbours are in the training data, so the scores are better than for "
+              "real gaps of hours or days.",
+    'gaps': "Test set: artificial gaps with the lengths of the real gaps, not used in training "
+            "(test_split='gaps'). report_traintest_scores_by_gap_length gives the scores per gap "
+            "length and for day and night.",
+}
+
+
 def _table() -> Table:
     """Table in the style of the QCF reports. Rich falls back to ASCII lines on a cp1252 stdout."""
     return Table(box=box.SIMPLE_HEAD, show_edge=False, pad_edge=False, header_style="bold")
@@ -306,10 +328,10 @@ def report_traintest_model_scores(data, outpath: str | None = None,
                                   verbose: int | bool | None = None) -> None:
     """Report held-out test scores per year, per method and USTAR scenario.
 
-    These come from a random train/test split of the complete rows, which is the
-    split that reproduces the gap-filling task. MDS has no such split and is
-    reported as unavailable. The table shows R², RMSE, MAE, MedAE and the
-    maximum error; the CSV files hold every metric.
+    The test records are a random share of the complete records, or with
+    ``test_split='gaps'`` artificial gaps with the lengths of the real gaps. MDS has
+    no such split and is reported as unavailable. The table shows R², RMSE, MAE,
+    MedAE and the maximum error. The CSV files hold every metric.
 
     Args:
         data: Chain container after at least one ``run_level41_*``.
@@ -317,9 +339,55 @@ def report_traintest_model_scores(data, outpath: str | None = None,
         verbose: Verbosity for the console helpers.
     """
     _report_scores(data, 'scores_traintest_', "Held-out test scores",
-                   ["Test set: a random share of the complete records, not used in training.",
-                    "Errors are in the units of the flux."],
+                   [_TEST_NOTE[_test_split(data)], "Errors are in the units of the flux."],
                    'traintest_model_scores', outpath, verbose)
+
+
+def report_traintest_scores_by_gap_length(data, verbose: int | bool | None = None) -> DataFrame:
+    """Report the held-out test scores per gap length and for day and night.
+
+    One table per ML method and USTAR scenario. Each yearly model scores the test records of
+    its own year, so each test record counts once. The gap length is the length of the gap
+    that the model sees: the artificial gap together with the real gaps it touches. Day and
+    night come from the ``NIGHTTIME`` flag of the chain. Needs ``run_level41_rf`` or
+    ``run_level41_xgb`` with ``test_split='gaps'``.
+
+    Args:
+        data: Chain container after ``run_level41_rf`` or ``run_level41_xgb``.
+        verbose: Verbosity for the console helpers.
+
+    Returns:
+        DataFrame with the index levels ``method``, ``USTAR``, ``period`` and ``gap_class``,
+        and the columns of :func:`~diive.core.ml.splits.gap_class_scores`.
+    """
+    from diive.core.ml.splits import describe_test_gaps
+    title = "Held-out test scores per gap length"
+    frames = {}
+    for attr in _ML_LEVELS:
+        for sc, inst in getattr(data.levels, attr, {}).items():
+            tab = _optional(inst, 'scores_traintest_by_class_')
+            if tab is not None:
+                frames[(attr.removeprefix('level41_'), sc)] = (inst, tab)
+    if not frames:
+        _print_report(title, None, ["No scores per gap length: run run_level41_rf or "
+                                    "run_level41_xgb with test_split='gaps'."], verbose=verbose)
+        return DataFrame()
+    for (method, sc), (inst, tab) in frames.items():
+        table = _table()
+        for col in ('period', 'gap length', 'gaps', 'records', 'RMSE', 'MAE', 'bias'):
+            table.add_column(col, justify="left" if col in ('period', 'gap length') else "right",
+                             no_wrap=True)
+        for (period, cls), r in tab.iterrows():
+            mark = "*" if r['few_gaps'] else ""
+            table.add_row(period, cls, f"{int(r['n_gaps']):,}{mark}", f"{int(r['n']):,}",
+                          f"{r['RMSE']:.3g}", f"{r['MAE']:.3g}", f"{r['bias']:.2g}")
+        n_measured = int(inst.input_df[inst.target_col].notna().sum())
+        notes = [f"Test records: {describe_test_gaps(inst.test_records_, n_measured)}.",
+                 "bias = mean of predicted minus measured. Errors are in the units of the flux. "
+                 "* = fewer than 5 gaps."]
+        _print_report(f"{title}: {_label(method)}, {_scenario_name(data, sc)}", table, notes,
+                      verbose=verbose)
+    return pd.concat({k: tab for k, (_, tab) in frames.items()}, names=['method', 'USTAR'])
 
 
 def report_traintest_details(data, outpath: str | None = None,
@@ -538,8 +606,12 @@ def report_model_overview(data, verbose: int | bool | None = None) -> DataFrame:
     test_pct = 100 * out['test'].sum() / (out['train'].sum() + out['test'].sum())
     notes = [
         "Each year has its own model, trained on that year and its neighbours ('trained on').",
-        f"train / test: a random {100 - test_pct:.0f} / {test_pct:.0f} % split of the complete "
-        f"records; the test scores come from the {test_pct:.0f} %, which the model did not see.",
+        (f"train / test: a random {100 - test_pct:.0f} / {test_pct:.0f} % split of the complete "
+         f"records; the test scores come from the {test_pct:.0f} %, which the model did not see."
+         if _test_split(data) == 'random' else
+         f"train / test: {100 - test_pct:.0f} / {test_pct:.0f} % of the complete records; the "
+         f"test records are artificial gaps with the lengths of the real gaps, which the model "
+         f"did not see."),
     ]
     early_stopping = any(p.get('early_stopping_rounds') for p in params.values())
     selection = _tree_selection(data)
@@ -584,8 +656,9 @@ def report_tree_selection(data, verbose: int | bool | None = None) -> DataFrame:
 
     One row per yearly pool of the scenario the selection ran on: the records, the RMSE, MAE
     and R² on held-out blocks of days at the chosen number of trees, and, for comparison, the
-    scores on the random test records of the models of that pool. The blocked scores describe
-    gaps of the block length; the random scores describe single missing half-hours. Needs
+    scores on the test records of the models of that pool. The blocked scores describe gaps of
+    the block length. The test scores describe single missing half-hours (``random``) or gaps
+    like the real gaps (``gaps``, with ``test_split='gaps'``). Needs
     ``run_level41_xgb(..., n_estimators_cv=True)``.
 
     Args:
@@ -605,19 +678,20 @@ def report_tree_selection(data, verbose: int | bool | None = None) -> DataFrame:
     random_scores = {}
     for year, label in _pool_labels(inst).items():
         random_scores.setdefault(label, []).append(inst.results_yearly_[year].scores_traintest_)
+    split = getattr(inst, 'test_split', 'random')
     out = selection.scores.copy()
-    out['random RMSE'] = {k: sum(s['rmse'] for s in v) / len(v) for k, v in random_scores.items()}
-    out['random R2'] = {k: sum(s['r2'] for s in v) / len(v) for k, v in random_scores.items()}
+    out[f'{split} RMSE'] = {k: sum(s['rmse'] for s in v) / len(v) for k, v in random_scores.items()}
+    out[f'{split} R2'] = {k: sum(s['r2'] for s in v) / len(v) for k, v in random_scores.items()}
     out.index.name = 'pool'
 
     table = _table()
     table.add_column("pool", no_wrap=True)
-    for col in ('records', 'blocked\nRMSE', 'blocked\nMAE', 'blocked\nR²', 'random\nRMSE',
-                'random\nR²'):
+    for col in ('records', 'blocked\nRMSE', 'blocked\nMAE', 'blocked\nR²', f'{split}\nRMSE',
+                f'{split}\nR²'):
         table.add_column(col, justify="right", no_wrap=True)
     for pool, r in out.iterrows():
         table.add_row(str(pool), f"{int(r['records']):,}", f"{r['rmse']:.2f}", f"{r['mae']:.2f}",
-                      f"{r['r2']:.3f}", f"{r['random RMSE']:.2f}", f"{r['random R2']:.3f}")
+                      f"{r['r2']:.3f}", f"{r[f'{split} RMSE']:.2f}", f"{r[f'{split} R2']:.3f}")
     rule = (f"the smallest number at which the median error curve of the pools is within "
             f"{100 * selection.tolerance:g} % of its minimum" if selection.tolerance
             else "the minimum of the median error curve of the pools, rounded to ten")
@@ -627,9 +701,11 @@ def report_tree_selection(data, verbose: int | bool | None = None) -> DataFrame:
         f"blocked: {selection.n_folds}-fold cross-validation on the training records of each pool, "
         f"holding out whole {selection.block_days:g}-day blocks, at the chosen number of trees. "
         f"R² from the RMSE and the variance of the target.",
-        "random: the test records of the models of that pool, random single half-hours that the "
-        "models did not see. The difference shows how much harder gaps of days are than single "
-        "missing records.",
+        ("random: the test records of the models of that pool, random single half-hours that the "
+         "models did not see. The difference shows how much harder gaps of days are than single "
+         "missing records." if split == 'random' else
+         "gaps: the test records of the models of that pool, artificial gaps with the lengths of "
+         "the real gaps, which the models did not see."),
     ]
     _print_report("Number of trees from blocked cross-validation", table, notes, verbose=verbose)
     return out
@@ -680,14 +756,15 @@ def plot_tree_selection(data, showplot: bool = True):
     ax_c.legend(frameon=False, fontsize=8.5, loc='upper right')
 
     x = np.arange(len(scores))
+    split = 'gaps' if 'gaps RMSE' in scores.columns else 'random'
     ax_s.bar(x - 0.2, scores['rmse'].to_numpy(), 0.4, color=cp.CLEANED,
              label=f'held-out {selection.block_days:g}-day blocks')
-    ax_s.bar(x + 0.2, scores['random RMSE'].to_numpy(), 0.4, color=cp.KEPT,
-             label='random test records')
+    ax_s.bar(x + 0.2, scores[f'{split} RMSE'].to_numpy(), 0.4, color=cp.KEPT,
+             label='test records, artificial gaps' if split == 'gaps' else 'random test records')
     ax_s.set_xticks(x, [str(p) for p in scores.index], rotation=45, ha='right')
     ax_s.set_ylabel('RMSE')
     # Room above the bars for the legend.
-    ax_s.set_ylim(0, 1.25 * float(np.nanmax(scores[['rmse', 'random RMSE']].to_numpy())))
+    ax_s.set_ylim(0, 1.25 * float(np.nanmax(scores[['rmse', f'{split} RMSE']].to_numpy())))
     cp.style_axes(ax_s)
     cp.panel_label(ax_s, f"RMSE at {selection.n_estimators} trees")
     ax_s.legend(frameon=False, fontsize=8.5, loc='upper right', ncol=2)
@@ -995,6 +1072,10 @@ def _same_record_skill(data, ustar_scenario: str, methods: tuple) -> dict | None
     if getattr(mds, 'mode', 'diive') != 'diive':
         return None
     ml_inst = getattr(data.levels, f'level41_{ml}')[ustar_scenario]
+    if getattr(ml_inst, 'test_split', 'random') == 'gaps':
+        # MDS leaves out only the record itself. Inside an artificial gap it still uses the
+        # measured neighbours that the ML model did not see, so the comparison would favour MDS.
+        return None
     yearly = _optional(ml_inst, 'results_yearly_')
     if not yearly:
         return None
@@ -1105,6 +1186,13 @@ def report_gapfilling_comparison(data, methods: tuple = ('mds', 'xgb'), gain: fl
         notes.append(f"No scores on the same held-out records: MDS (mode='{mode}') uses each "
                      f"measured record in its own prediction, so its scores there would be "
                      f"in-sample. Only mode='diive' leaves the record out.")
+    ml_methods = [m for m in methods if m != 'mds']
+    if 'mds' in methods and any(getattr(inst, 'test_split', 'random') == 'gaps'
+                                for m in ml_methods
+                                for inst in getattr(data.levels, f'level41_{m}', {}).values()):
+        notes.append("No scores on the same held-out records: with test_split='gaps', MDS still "
+                     "uses the measured records next to a test record inside an artificial gap, "
+                     "so its scores there would be too good.")
     if 'test records' in out.columns:
         for sc, r in out.iterrows():
             notes.append(f"{_scenario_name(data, sc)}, same {int(r['test records']):,} held-out records: "

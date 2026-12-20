@@ -173,6 +173,7 @@ from diive.flux.postprocessingchain.reports import (
     report_nighttime_negatives,
     report_traintest_details,
     report_traintest_model_scores,
+    report_traintest_scores_by_gap_length,
     report_tree_selection,
 )
 from diive.flux.postprocessingchain.codegen import (
@@ -234,6 +235,7 @@ __all__ = [
     'report_annual_sums',
     'report_gapfilling_model_scores',
     'report_traintest_model_scores',
+    'report_traintest_scores_by_gap_length',
     'report_traintest_details',
     'report_gapfilling_feature_importances',
     'report_gapfilling_poolyears',

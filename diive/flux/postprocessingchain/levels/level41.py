@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Callable
 import pandas as pd
 
 from diive.core.utils.console import detail, info, rule, warn
-from diive.flux.postprocessingchain.container import FluxLevelData
+from diive.flux.postprocessingchain.container import NIGHTTIME_COL, FluxLevelData
 from diive.flux.postprocessingchain.levels._rerun import (
     clear_ustar_reference,
     drop_columns_for_key,
@@ -319,12 +319,21 @@ def _run_level41_ml(
     engineered = engineer.fit_transform(data.full_df[features].copy())
 
     # Every model of every scenario holds out the same timestamps as test
-    # records: the first instance draws them, the others take them over. No
-    # model, feature selection or tree selection then trains on a record that
-    # another model tests on.
+    # records: the instance of the middle scenario draws them, the others take
+    # them over. No model, feature selection or tree selection then trains on a
+    # record that another model tests on. With test_split='gaps' the artificial
+    # gaps thus follow the gaps of the middle scenario, whatever the scenario order.
+    model_kwargs = dict(model_kwargs)
+    factory_keywords = getattr(model_factory, 'keywords', {})
+    if 'night' not in model_kwargs and 'night' not in factory_keywords \
+            and NIGHTTIME_COL in fpc_df.columns:
+        model_kwargs['night'] = fpc_df[NIGHTTIME_COL]
+    middle = middle_scenario(data, filteredseries_l33)
+    order = [middle] + [s for s in filteredseries_l33 if s != middle]
     instances = {}
     test_records = None
-    for ustar_scen, ustar_flux in filteredseries_l33.items():
+    for ustar_scen in order:
+        ustar_flux = filteredseries_l33[ustar_scen]
         assert_aligned_index(engineered, fpc_df[ustar_flux.name],
                              context=f"_run_level41_ml[{ustar_scen!r}] scen_df build")
         scen_df = pd.concat([engineered, fpc_df[ustar_flux.name]], axis=1).copy()
@@ -342,6 +351,7 @@ def _run_level41_ml(
         if reduce_features:
             instance.reduce_features_across_years()
         instances[ustar_scen] = instance
+    instances = {s: instances[s] for s in filteredseries_l33}
 
     # One feature set for all scenarios: the features any scenario selected.
     # With a set of its own per scenario, the spread between the scenarios
@@ -355,8 +365,7 @@ def _run_level41_ml(
             instance.use_features(shared)
 
     if n_estimators_cv:
-        _set_n_estimators_from_blocked_cv(instances, n_estimators_cv, verbose,
-                                          middle=middle_scenario(data, instances))
+        _set_n_estimators_from_blocked_cv(instances, n_estimators_cv, verbose, middle=middle)
 
     for ustar_scen, ustar_flux in filteredseries_l33.items():
         instance = instances[ustar_scen]
@@ -495,8 +504,12 @@ def run_level41_rf(
             (``n_estimators``, ``max_depth``, ``min_samples_split``, ...).
             Without ``random_state`` the models use ``random_state=42``, so
             identical runs give identical results. All yearly models of all
-            scenarios hold out the same random test records (see
+            scenarios hold out the same test records (see
             :class:`~diive.gapfilling.longterm.LongTermGapFillingBase`).
+            ``test_split='gaps'`` holds out artificial gaps with the lengths of
+            the real gaps of the middle scenario, and the models then give
+            ``scores_traintest_by_class_`` for day and night (``NIGHTTIME``).
+            ``test_size`` sets the share of the test records (default 0.25).
 
     Returns:
         Updated FluxLevelData; RF instances accessible via
@@ -558,7 +571,7 @@ def run_level41_xgb(
             and use it as a fixed ``n_estimators`` for every year and scenario, with no
             early stopping. It runs after the feature selection, on the training records
             of each yearly pool of one scenario, holding out whole blocks of days. All
-            yearly models of all scenarios hold out the same random test records, so
+            yearly models of all scenarios hold out the same test records, so
             neither the feature selection nor the tree selection sees a record that a
             model is tested on, and the test scores stay out-of-sample.
             ``n_estimators`` sets the largest number tested. True uses the defaults
@@ -574,6 +587,7 @@ def run_level41_xgb(
             Without ``random_state`` the models use ``random_state=42``, so
             identical runs give identical results (see
             :class:`~diive.gapfilling.longterm.LongTermGapFillingBase`).
+            ``test_split`` and ``test_size``: as in :func:`run_level41_rf`.
 
     Returns:
         Updated FluxLevelData; XGBoost instances accessible via

@@ -167,12 +167,9 @@ class _PerformanceHero(QFrame):
         test_chip.setToolTip(
             "R² / RMSE / MAE / MAPE / MAXE are computed on a held-out test split "
             "(default 25% of complete records), not on the training data.\n\n"
-            "The split is RANDOM (scattered in time), not a temporal block — this is "
-            "the right test for gap-filling: real gaps are short and scattered among "
-            "observed data, so a random hold-out reproduces the actual task of "
-            "interpolating an isolated timestamp from present neighbours. A temporal/"
-            "block split would instead measure extrapolation skill (relevant for "
-            "forecasting or driver analysis), which understates gap-filling performance.")
+            "The test records are artificial gaps with the lengths of the real gaps "
+            "of the variable. The scores thus describe the error for gaps like the "
+            "real gaps, which are often hours or days long.")
         idrow.addWidget(test_chip)
         idrow.addStretch(1)
         lay.addLayout(idrow)

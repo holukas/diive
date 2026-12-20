@@ -1955,13 +1955,22 @@ class TestModelOverview(unittest.TestCase):
         engineer = FeatureEngineer(target_col='_target_', features_lag=[-1, 1], verbose=0)
         data = run_level41_xgb(self.data, features=['TA_1_1_1', 'SW_IN_1_1_1', 'VPD_kPa'],
                                engineer=engineer, n_estimators=20, test_size=0.4,
-                               random_state=42, verbose=0)
+                               random_state=42, verbose=0, test_split='random')
         with mock.patch.object(reports, '_print_report') as printed:
             out = reports.report_model_overview(data, verbose=0)
         test_pct = 100 * out['test'].sum() / (out['train'].sum() + out['test'].sum())
         self.assertGreater(test_pct, 35)
         note = printed.call_args.args[2][1]
         self.assertIn(f"{100 - test_pct:.0f} / {test_pct:.0f} % split", note)
+        # Artificial gaps: the note gives the shares and says how the records were selected.
+        data = run_level41_xgb(self.data, features=['TA_1_1_1', 'SW_IN_1_1_1', 'VPD_kPa'],
+                               engineer=engineer, n_estimators=20, random_state=42, verbose=0)
+        with mock.patch.object(reports, '_print_report') as printed:
+            out = reports.report_model_overview(data, verbose=0)
+        test_pct = 100 * out['test'].sum() / (out['train'].sum() + out['test'].sum())
+        note = printed.call_args.args[2][1]
+        self.assertIn(f"{100 - test_pct:.0f} / {test_pct:.0f} % of the complete records", note)
+        self.assertIn("artificial gaps", note)
 
     def test_cumulative_comparison_gives_each_method_its_own_hue(self):
         # RF and XGBoost were drawn in nearly the same blue (L430).
@@ -2019,6 +2028,16 @@ class TestModelOverview(unittest.TestCase):
             self.assertAlmostEqual(r['from day gaps'] + r['from night gaps'], r['difference'], places=6)
             self.assertAlmostEqual(sum(r[f'gaps {c}'] for c in ('1', '2-12', '13-48', '>48')),
                                    r['difference'], places=6)
+        # Artificial gaps (the default): MDS would still see the measured neighbours inside
+        # them, so there are no scores on the same records (#461).
+        self.assertNotIn('test records', out.columns)
+        # A random split: both methods are scored on the same held-out records.
+        from unittest import mock
+        insts = list(self.data.levels.level41_xgb.values())
+        with mock.patch.multiple(insts[0], test_split='random'), \
+                mock.patch.multiple(insts[1], test_split='random'):
+            out = report_gapfilling_comparison(self.data, methods=('mds', 'xgb'), verbose=0)
+        for _, r in out.iterrows():
             self.assertGreater(r['test records'], 0)
 
     def test_gapfilling_comparison_plot(self):
@@ -2266,7 +2285,7 @@ class TestBlockedTreeSelection(unittest.TestCase):
                 self.assertEqual(model.model_.n_estimators, sel.n_estimators)
         out = report_tree_selection(data, verbose=0)
         self.assertEqual(len(out), len(sel.scores))
-        self.assertTrue({'rmse', 'random RMSE', 'random R2'} <= set(out.columns))
+        self.assertTrue({'rmse', 'gaps RMSE', 'gaps R2'} <= set(out.columns))
         overview = report_model_overview(data, verbose=0)
         self.assertTrue((overview['trees'] == sel.n_estimators).all())
         try:
