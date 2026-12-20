@@ -42,6 +42,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from diive.flux.postprocessingchain.budget import chain_budgets
+
 RECORD_VERSION = 1
 
 # Packages whose versions can change results.
@@ -312,7 +314,9 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         ``preset``, ``config``, ``levels``,
         ``records``, ``quality_tests`` (Level 2), ``storage`` (Level 3.1),
         ``outliers`` (Level 3.2), ``ustar`` (Level 3.3), ``gapfilling`` (per
-        Level 4.1 method) and ``partitioning`` (per Level 4.2 variant). A
+        Level 4.1 method), ``partitioning`` (per Level 4.2 variant) and
+        ``budget`` (annual sums with their range and the shares per source,
+        see :func:`~diive.flux.postprocessingchain.budget.chain_budgets`). A
         level that did not run gives None or an empty value.
     """
     meta = data.meta
@@ -352,6 +356,7 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         'ustar': _ustar(levels),
         'gapfilling': _gapfilling(levels),
         'partitioning': _partitioning(levels, config),
+        'budget': {var: b.to_dict() for var, b in chain_budgets(data).items()},
     }
 
 

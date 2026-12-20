@@ -48,7 +48,8 @@ Result folder ``<id>.diive`` (next to the site file by default): the diive
 project files (``data.parquet`` with the input columns and the results of all
 fluxes, ``project.json``), a copy of the site file (``site.toml``), the run
 record of each flux (``record.json``, see ``record.py``) and the run report
-with a methods paragraph and references (``report.md``, ``report.html``).
+with a methods paragraph, references and the annual sums with their range
+(``report.md``, ``report.html``).
 
 Part of the diive library: https://github.com/holukas/diive
 """
@@ -317,7 +318,7 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
 # ------------------------------------------------------------------ report
 # A report is a list of blocks, rendered once as Markdown and once as HTML:
 # ('h1'|'h2'|'p', text), ('table', [(key, value), ...]), ('list', [item, ...]),
-# ('code', text), ('refs', [text, ...]).
+# ('code', text), ('refs', [text, ...]), ('grid', (header, rows)) for a table with a header.
 
 def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
                    started: datetime, seconds: float) -> list:
@@ -375,7 +376,42 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
         if methods:
             blocks += [('p', 'Methods:'), ('p', methods),
                        ('p', 'References:'), ('refs', references(run['record']))]
+        blocks += _budget_blocks(run['record'].get('budget') or {})
         blocks += [('p', 'Columns:'), ('list', run['columns'])]
+    return blocks
+
+
+_SOURCE_NAMES = {'ustar': 'u*', 'gapfilling': 'gap-filling', 'partitioning': 'partitioning',
+                 'interaction': 'interaction'}
+
+
+def _budget_blocks(budget: dict) -> list:
+    """One table per variable: median, range and the shares of the variance."""
+    blocks = []
+
+    def fmt(v):
+        return '-' if v is None else f"{v:,.0f}"
+
+    def share(v):
+        return '-' if v is None else f"{v:.0%}"
+
+    for var, b in budget.items():
+        sources = list(b['levels']) + ['interaction']
+        header = ['Year', f"Median ({b['units']})", 'Range', 'Members',
+                  *(f"{_SOURCE_NAMES[s]} share" for s in sources)]
+        rows = []
+        for year, y in b['years'].items():
+            rows.append([year + ('' if y['complete'] else ' *'), fmt(y['median']),
+                         f"{fmt(y['min'])} to {fmt(y['max'])}", str(y['n']),
+                         *(share(y['shares'].get(s)) for s in sources)])
+        levels = '; '.join(
+            f"{_SOURCE_NAMES[s]}: " + (', '.join(map(str, v)) if len(v) <= 6
+                                       else f"{len(v)} scenarios, {v[0]} to {v[-1]}")
+            for s, v in b['levels'].items())
+        blocks += [('p', f"Annual {var} over the members ({levels}). The shares are "
+                         f"fractions of the variance across the members. "
+                         f"* Incomplete year or missing records."),
+                   ('grid', (header, rows))]
     return blocks
 
 
@@ -401,6 +437,11 @@ def _to_markdown(blocks: list) -> str:
             out.append('\n'.join(f"- {item}" for item in content))
         elif kind == 'code':
             out.append(f"```toml\n{content.rstrip()}\n```")
+        elif kind == 'grid':
+            header, rows = content
+            out.append('\n'.join(['| ' + ' | '.join(map(_md_cell, header)) + ' |',
+                                   '|' + '---|' * len(header),
+                                   *('| ' + ' | '.join(map(_md_cell, r)) + ' |' for r in rows)]))
     return '\n\n'.join(out) + '\n'
 
 
@@ -421,6 +462,12 @@ def _to_html(blocks: list, title: str) -> str:
             body.append(f"<ul>{''.join(f'<li>{e(str(i))}</li>' for i in content)}</ul>")
         elif kind == 'code':
             body.append(f"<pre><code>{e(content)}</code></pre>")
+        elif kind == 'grid':
+            header, rows = content
+            head = ''.join(f"<th>{e(str(h))}</th>" for h in header)
+            cells = ''.join('<tr>' + ''.join(f"<td>{e(str(c))}</td>" for c in r) + '</tr>'
+                            for r in rows)
+            body.append(f"<table><tr>{head}</tr>{cells}</table>")
     style = ("body{font-family:sans-serif;max-width:60rem;margin:2rem auto;color:#263238}"
              "th{text-align:left;padding-right:1.5rem;vertical-align:top}"
              "pre{background:#ECEFF1;padding:0.8rem;overflow-x:auto}")

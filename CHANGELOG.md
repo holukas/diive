@@ -90,6 +90,10 @@ site, with source-area contour lines.*
   `Roles.fluxnet()` finds FLUXNET/ICOS names, a VPD in hPa or Pa is converted to kPa once, and
   `run_chain` fills the empty driver settings of `FluxConfig` from the roles
   ([#467](https://github.com/holukas/diive/issues/467)).
+- **Annual budget with its range:** `annual_budget()` gives the annual sums of NEE, GPP or RECO
+  over all u* scenarios and gap-filling methods or partitioning variants of a run, with the
+  median, the range and the share of the spread from each source, plus a tornado plot. The run
+  record and the report of `diive run` include it ([#464](https://github.com/holukas/diive/issues/464)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with

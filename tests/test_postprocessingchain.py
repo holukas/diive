@@ -2652,6 +2652,10 @@ mds_vpd = "VPD_kPa"
         self.assertEqual(record['site']['time_resolution_minutes'], 30)
         self.assertIn('Hampel filter on the double differences of the flux', report)
         self.assertIn('window 13 days', report)
+        budget = record['budget']['NEE']
+        self.assertEqual(budget['units'], 'gC m-2')
+        self.assertEqual(budget['levels'], {'ustar': ['CUT_50'], 'gapfilling': ['mds']})
+        self.assertIn('| Year | Median (gC m-2) | Range | Members |', report)
 
     def test_cli(self):
         from diive.cli import main
