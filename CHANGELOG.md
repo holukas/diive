@@ -130,6 +130,9 @@ site, with source-area contour lines.*
   take a day/night flag in place of potential radiation.
 - **pyarrow:** diive needs pyarrow 23.0.1 or newer (was below 20), which fixes a security issue in
   pyarrow when it reads Arrow IPC files.
+- **Quality flag defaults (changes results):** `init_flux_data` and the flux chain tab of the GUI
+  keep records with QCF 0 and 1 by day and by night (was QCF 0 only), as `FlagQCF` and the notebook
+  do ([#457](https://github.com/holukas/diive/issues/457)).
 
 ### Deprecated
 

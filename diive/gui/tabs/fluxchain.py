@@ -505,9 +505,11 @@ class FluxChainTab(DiiveTab):
         form.addRow("Night threshold (W m⁻²)", self.nighttime_threshold)
         self.day_qcf = QComboBox()
         self.day_qcf.addItems(["1", "2"])
+        self.day_qcf.setCurrentText("2")  # as init_flux_data and FlagQCF
         form.addRow("Daytime accept QCF below", self.day_qcf)
         self.night_qcf = QComboBox()
         self.night_qcf.addItems(["1", "2"])
+        self.night_qcf.setCurrentText("2")
         form.addRow("Nighttime accept QCF below", self.night_qcf)
         form.addRow(self._level_run_button(0, "Initialize chain"))
         return box

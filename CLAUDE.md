@@ -102,7 +102,7 @@ L2 → L3.1 → L3.2 → L3.3 → L4.1 → L4.2 (optional). `run_chain(data, Flu
 - USTAR filtering applies only to CO2/CH4/N2O; for H/LE use `thresholds=[0], threshold_labels=['CUT_NONE']` and `run_level31(data, set_storage_to_zero=True)`.
 - **[DELIBERATE DEVIATION from ONEFlux — do not "fix"]** u\* filtering is `ustar >= threshold` only. ONEFlux also drops the first record above the threshold after a period below it; diive keeps it (L74). Missing u\* is rejected, as in ONEFlux.
 - Auto-generated threshold labels `CUT_0`, `CUT_1`, … (constant thresholds without labels) are positional, not percentiles.
-- Default `daytime_accept_qcf_below=1` is stricter than FLUXNET's `2`.
+- Default `daytime_accept_qcf_below`/`nighttime_accept_qcf_below` is `2` (QCF 0 and 1 kept), as in `FlagQCF`, the notebook and FLUXNET (#457).
 
 ## Desktop GUI (`diive.gui`)
 

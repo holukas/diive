@@ -614,7 +614,7 @@ class LevelResults:
     The corresponding columns in ``data.fpc_df`` carry the same distinction in
     their suffixes: ``..._QCF`` for the user-accepted series and ``..._QCF0``
     for the strictly-QCF=0 series.  With ``daytime_accept_qcf_below=1`` and
-    ``nighttime_accept_qcf_below=1`` (the defaults) the two contain identical
+    ``nighttime_accept_qcf_below=1`` (the defaults are 2) the two contain identical
     values, but the names stay distinct so that the
     *intent* of each column is preserved across re-runs with different
     thresholds.

@@ -96,9 +96,9 @@ encode *which* quality threshold was applied:
   (L4.1) uses the ``..._QCF`` series.
 
 With ``daytime_accept_qcf_below=1`` and ``nighttime_accept_qcf_below=1``
-(the defaults) the two contain identical values (both keep only QCF=0), but
-the column names still differ to preserve the *intent*. Re-run with ``2`` and
-they diverge without renaming.  The same
+the two contain identical values (both keep only QCF=0), but
+the column names still differ to preserve the *intent*. With ``2`` (the
+defaults) they diverge without renaming.  The same
 distinction shows up on ``LevelResults`` fields: ``filteredseries_*_qcf``
 (user-accepted) vs ``filteredseries_hq`` / ``filteredseries_level33_hq``
 (strictly QCF=0, "hq" = high-quality).

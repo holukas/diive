@@ -37,10 +37,10 @@ class TestFluxCodegen(unittest.TestCase):
         code = chain_to_code(
             init_kwargs=dict(fluxcol="FC", site_lat=46.6, site_lon=9.8, utc_offset=1,
                              nighttime_threshold=20,   # equals default -> omitted
-                             daytime_accept_qcf_below=2),  # differs -> kept
+                             daytime_accept_qcf_below=1),  # differs -> kept
             config_kwargs=dict(fluxcol="FC"))
         self.assertNotIn("nighttime_threshold", code)
-        self.assertIn("daytime_accept_qcf_below=2", code)
+        self.assertIn("daytime_accept_qcf_below=1", code)
         # Required init args are always present.
         self.assertIn("site_lat=46.6", code)
 

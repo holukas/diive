@@ -26,8 +26,8 @@ def init_flux_data(
         site_lon: float,
         utc_offset: int,
         nighttime_threshold: float = 20,
-        daytime_accept_qcf_below: int = 1,
-        nighttime_accept_qcf_below: int = 1,
+        daytime_accept_qcf_below: int = 2,
+        nighttime_accept_qcf_below: int = 2,
         ustarcol: str = 'USTAR',
         **legacy,
 ) -> FluxLevelData:
@@ -61,8 +61,8 @@ def init_flux_data(
             Records with QCF **below** this value are kept; those at or above
             are set to NaN.  Allowed values:
 
-            - ``1`` (default) — keep only QCF=0 (all tests pass).  Strictest.
-            - ``2`` — keep QCF=0 and QCF=1 (soft warnings tolerated).
+            - ``1`` — keep only QCF=0 (all tests pass).  Strictest.
+            - ``2`` (default) — keep QCF=0 and QCF=1 (soft warnings tolerated).
               This matches the conventional FLUXNET / Swiss FluxNet choice
               (Papale et al. 2006, Reichstein et al. 2005) and maximises
               data availability while still rejecting hard failures.
@@ -74,8 +74,8 @@ def init_flux_data(
             - ``QCF=2`` — at least one hard failure or many soft warnings; rejected.
 
         nighttime_accept_qcf_below: Same as ``daytime_accept_qcf_below`` but
-            applied to nighttime records.  Defaults to 1.  Set to 2 for the
-            conventional FLUXNET treatment.
+            applied to nighttime records.  Defaults to 2, the conventional
+            FLUXNET treatment.
         ustarcol: Name of the friction velocity column. Defaults to 'USTAR'.
 
     Returns:
