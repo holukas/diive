@@ -733,10 +733,16 @@ def _config_from_toml(path, cls):
     import tomllib
     with open(path, 'rb') as f:
         raw = tomllib.load(f)
+    return _config_from_dict(raw, cls, source=str(path))
+
+
+def _config_from_dict(raw: dict, cls, source: str):
+    """``cls`` (``FluxConfig``) from a dict read from TOML. ``source`` names
+    the file (and table) in the error for an unknown key."""
     names = [f.name for f in dataclasses.fields(cls)]
     unknown = sorted(set(raw) - set(names))
     if unknown:
-        raise ValueError(f"{path}: unknown FluxConfig field(s) {unknown}. "
+        raise ValueError(f"{source}: unknown FluxConfig field(s) {unknown}. "
                          f"Valid fields: {names}.")
     defaults = _config_defaults()
     kwargs = {}

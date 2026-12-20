@@ -183,6 +183,9 @@ from diive.flux.postprocessingchain.codegen import (
 from diive.flux.postprocessingchain.presets import (
     PRESETS, ChainPreset, apply_preset, get_preset, preset_overrides,
 )
+from diive.flux.postprocessingchain.site import (
+    FluxSpec, SiteFile, load_site_input, read_site_file, run_site,
+)
 
 __all__ = [
     # Containers / config
@@ -202,6 +205,12 @@ __all__ = [
     'apply_preset',
     'get_preset',
     'preset_overrides',
+    # Site file and command line
+    'SiteFile',
+    'FluxSpec',
+    'read_site_file',
+    'load_site_input',
+    'run_site',
     # Reproducible-script codegen
     'chain_to_code',
     'level2_to_code',

@@ -2523,5 +2523,108 @@ class TestFluxConfigToml(unittest.TestCase):
             FluxConfig(fluxcol='FC', mds_mode=None).to_toml()
 
 
+class TestSiteFile(unittest.TestCase):
+    """Site file, run_site and the diive command line."""
+
+    SITE = """
+[site]
+id = "CH-AWS"
+lat = 46.583056
+lon = 9.790639
+utc_offset = 1
+
+[input]
+files = ["{pattern}"]
+filetype = "EDDYPRO-FLUXNET-CSV-30MIN"
+
+[input.derived]
+VPD_kPa = {{ from = "VPD_EP", factor = 0.1 }}
+
+[init]
+nighttime_threshold = 20
+
+[flux.FC]
+ustar_thresholds = [0.1]
+ustar_labels = ["CUT_50"]
+gapfill_rf = false
+mds_swin = "SW_IN_1_1_1"
+mds_ta = "TA_1_1_1"
+mds_vpd = "VPD_kPa"
+"""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from diive.configs.exampledata import DIR_PATH
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        pattern = (Path(DIR_PATH) / 'exampledata_EDDYPRO-FLUXNET-CSV-30MIN_CH-AWS_*.csv').as_posix()
+        self.site_text = self.SITE.format(pattern=pattern)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _site(self, text=None, name='CH-AWS.toml'):
+        path = self.tmp / name
+        path.write_text(text if text is not None else self.site_text, encoding='utf-8')
+        return path
+
+    def test_read_site_file(self):
+        from diive.flux.postprocessingchain import FluxConfig, read_site_file
+        site = read_site_file(self._site())
+        self.assertEqual((site.site_id, site.utc_offset), ('CH-AWS', 1))
+        self.assertEqual(dict(site.init), {'nighttime_threshold': 20})
+        self.assertEqual(site.fluxes['FC'].config,
+                         FluxConfig(fluxcol='FC', ustar_thresholds=[0.1], ustar_labels=['CUT_50'],
+                                    gapfill_rf=False, mds_swin='SW_IN_1_1_1',
+                                    mds_ta='TA_1_1_1', mds_vpd='VPD_kPa'))
+        self.assertIsNone(site.fluxes['FC'].preset)
+        self.assertEqual(len(site.input_paths()), 1)
+
+    def test_derived_column(self):
+        import pandas as pd
+        from diive.flux.postprocessingchain import load_site_input, read_site_file
+        df, removed = load_site_input(read_site_file(self._site()))
+        pd.testing.assert_series_equal(df['VPD_kPa'], df['VPD_EP'] * 0.1, check_names=False)
+        self.assertNotIn('SW_IN_POT', df.columns)
+        self.assertEqual(removed, ['SW_IN_POT'])
+
+    def test_errors(self):
+        from diive.flux.postprocessingchain import read_site_file
+        cases = {
+            'unknown FluxConfig': self.site_text + 'mds_mod = "oneflux"\n',
+            'Unknown preset': self.site_text + 'preset = "oneflux"\n',
+            'remove .fluxcol.': self.site_text + 'fluxcol = "FC"\n',
+            'unknown filetype': self.site_text.replace('EDDYPRO-FLUXNET-CSV-30MIN', 'EP'),
+            r"missing key\(s\) \['utc_offset'\]": self.site_text.replace('utc_offset = 1', ''),
+            r'\[init\]: unknown key': self.site_text.replace('nighttime_threshold', 'night'),
+        }
+        for msg, text in cases.items():
+            with self.subTest(msg), self.assertRaisesRegex(ValueError, msg):
+                read_site_file(self._site(text))
+        site = read_site_file(self._site(self.site_text.replace('CH-AWS_*', 'NOPE_*')))
+        with self.assertRaises(FileNotFoundError):
+            site.input_paths()
+
+    def test_run_site_writes_project(self):
+        from diive.core.io.project import load_project
+        from diive.flux.postprocessingchain import run_site
+        with self.assertRaisesRegex(ValueError, 'no \\[flux'):
+            run_site(self._site(), fluxes=['LE'])
+        folder = run_site(self._site())
+        self.assertEqual(folder, self.tmp / 'CH-AWS.diive')
+        for f in ('data.parquet', 'project.json', 'site.toml', 'report.md', 'report.html'):
+            self.assertTrue((folder / f).is_file(), f)
+        project = load_project(folder)
+        self.assertEqual(project.extras['site']['latitude'], 46.583056)
+        self.assertIn('VPD_kPa', project.data.columns)  # input columns are kept
+        self.assertTrue(any(str(c).endswith('_gfMDS') or 'gfMDS' in str(c)
+                            for c in project.data.columns))
+        report = (folder / 'report.md').read_text(encoding='utf-8')
+        self.assertIn('## Flux FC', report)
+        self.assertIn('L4.1', report)
+        self.assertIn('VPD_kPa = VPD_EP * 0.1', report)
+
+
 if __name__ == '__main__':
     unittest.main()

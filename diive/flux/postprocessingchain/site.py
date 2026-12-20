@@ -1,0 +1,390 @@
+"""
+POSTPROCESSINGCHAIN.SITE: RUN THE CHAIN FROM A SITE FILE
+========================================================
+
+One TOML file per site declares the site, the input files and one
+``FluxConfig`` per flux. :func:`run_site` reads the files, runs
+``run_chain`` for each flux and writes the results to a diive project folder
+that the GUI can open. The command line runs it with
+``diive run CH-LAE.toml``.
+
+Site file::
+
+    [site]
+    id = "CH-LAE"
+    lat = 47.478333
+    lon = 8.364389
+    utc_offset = 1
+
+    [input]
+    files = ["data/eddypro_*_fluxnet_*.csv"]   # glob patterns, relative to this file
+    filetype = "EDDYPRO-FLUXNET-CSV-30MIN"     # a diive filetype, or "PARQUET"
+
+    [input.derived]                            # optional: new column = from * factor + offset
+    VPD_kPa = { from = "VPD_EP", factor = 0.1 }
+
+    [init]                                     # optional: init_flux_data settings
+    nighttime_threshold = 20
+
+    [flux.FC]                                  # one table per flux, named after the flux column
+    preset = "diive"                           # optional, see presets.py
+    mds_swin = "SW_IN_1_1_1"
+    mds_ta = "TA_1_1_1"
+    mds_vpd = "VPD_kPa"
+
+The keys of ``[init]`` are the optional arguments of ``init_flux_data``, the
+keys of a ``[flux.*]`` table are the ``FluxConfig`` fields (as written by
+``FluxConfig.to_toml``) plus ``preset``. Units are not converted unless
+``[input.derived]`` declares it.
+
+Result folder ``<id>.diive`` (next to the site file by default): the diive
+project files (``data.parquet`` with the input columns and the results of all
+fluxes, ``project.json``), a copy of the site file (``site.toml``) and the run
+report (``report.md``, ``report.html``).
+
+Part of the diive library: https://github.com/holukas/diive
+"""
+from __future__ import annotations
+
+import html
+import shutil
+import time
+import tomllib
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
+
+import pandas as pd
+
+from diive.core.utils.console import info, rule
+from diive.flux.postprocessingchain.container import FluxConfig
+
+#: Filetype name for diive parquet input (read with ``load_parquet_many``).
+PARQUET = 'PARQUET'
+
+_SITE_KEYS = ('id', 'lat', 'lon', 'utc_offset')
+_INPUT_KEYS = ('files', 'filetype', 'derived')
+_DERIVED_KEYS = ('from', 'factor', 'offset')
+_TOP_KEYS = ('site', 'input', 'init', 'flux')
+
+
+@dataclass(frozen=True)
+class FluxSpec:
+    """One ``[flux.*]`` table: the ``FluxConfig`` and the optional preset."""
+    config: FluxConfig
+    preset: str | None = None
+
+
+@dataclass(frozen=True)
+class SiteFile:
+    """The content of a site file, checked by :func:`read_site_file`."""
+    path: Path
+    site_id: str
+    lat: float
+    lon: float
+    utc_offset: int
+    files: tuple[str, ...]
+    filetype: str
+    derived: Mapping
+    init: Mapping
+    fluxes: Mapping
+
+    def input_paths(self) -> list[Path]:
+        """Files that match the ``files`` patterns, sorted. A pattern without a
+        match raises ``FileNotFoundError``."""
+        base = self.path.parent
+        found = []
+        for pattern in self.files:
+            p = Path(pattern)
+            matches = (sorted(Path(p.anchor).glob(str(p.relative_to(p.anchor))))
+                       if p.is_absolute() else sorted(base.glob(pattern)))
+            matches = [m for m in matches if m.is_file()]
+            if not matches:
+                raise FileNotFoundError(f"{self.path}: no file matches {pattern!r} "
+                                        f"(relative to {base}).")
+            found += [m for m in matches if m not in found]
+        return found
+
+
+def _check_keys(table: dict, allowed, where: str) -> None:
+    unknown = sorted(set(table) - set(allowed))
+    if unknown:
+        raise ValueError(f"{where}: unknown key(s) {unknown}. Valid keys: {list(allowed)}.")
+
+
+def _table(raw: dict, key: str, where: str) -> dict:
+    value = raw.get(key, {})
+    if not isinstance(value, dict):
+        raise ValueError(f"{where}: [{key}] must be a table.")
+    return value
+
+
+def read_site_file(path) -> SiteFile:
+    """Read and check a site file. See the module docstring for the format.
+
+    Args:
+        path: Path of the TOML site file.
+
+    Returns:
+        A :class:`SiteFile`. Raises ``ValueError`` for a missing or unknown key.
+    """
+    from diive.configs.filetypes import get_filetypes
+    from diive.flux.postprocessingchain.codegen import _config_from_dict, _init_defaults
+    from diive.flux.postprocessingchain.presets import get_preset
+
+    path = Path(path).resolve()
+    with open(path, 'rb') as f:
+        raw = tomllib.load(f)
+    where = str(path)
+    _check_keys(raw, _TOP_KEYS, where)
+
+    site = _table(raw, 'site', where)
+    _check_keys(site, _SITE_KEYS, f"{where} [site]")
+    missing = [k for k in _SITE_KEYS if k not in site]
+    if missing:
+        raise ValueError(f"{where} [site]: missing key(s) {missing}.")
+
+    inp = _table(raw, 'input', where)
+    _check_keys(inp, _INPUT_KEYS, f"{where} [input]")
+    if 'files' not in inp or 'filetype' not in inp:
+        raise ValueError(f"{where} [input]: needs 'files' and 'filetype'.")
+    files = (inp['files'],) if isinstance(inp['files'], str) else tuple(inp['files'])
+    filetypes = sorted(k for k, v in get_filetypes().items() if v.suffix == '.yml')
+    if inp['filetype'] not in (*filetypes, PARQUET):
+        raise ValueError(f"{where} [input]: unknown filetype {inp['filetype']!r}. "
+                         f"Valid: {[PARQUET, *filetypes]}.")
+    derived = {}
+    for name, spec in _table(inp, 'derived', f"{where} [input]").items():
+        w = f"{where} [input.derived] {name}"
+        if not isinstance(spec, dict) or 'from' not in spec:
+            raise ValueError(f"{w}: needs {{ from = \"<column>\", factor = ..., offset = ... }}.")
+        _check_keys(spec, _DERIVED_KEYS, w)
+        derived[name] = MappingProxyType({'from': spec['from'],
+                                          'factor': float(spec.get('factor', 1.0)),
+                                          'offset': float(spec.get('offset', 0.0))})
+
+    init = _table(raw, 'init', where)
+    _check_keys(init, _init_defaults(), f"{where} [init]")
+
+    fluxes = {}
+    for name, table in _table(raw, 'flux', where).items():
+        w = f"{where} [flux.{name}]"
+        if not isinstance(table, dict):
+            raise ValueError(f"{w}: must be a table.")
+        table = dict(table)
+        if 'fluxcol' in table:
+            raise ValueError(f"{w}: the table name is the flux column, remove 'fluxcol'.")
+        preset = table.pop('preset', None)
+        if preset is not None:
+            get_preset(preset)  # raises for an unknown name
+        config = _config_from_dict({'fluxcol': name, **table}, FluxConfig, source=w)
+        fluxes[name] = FluxSpec(config=config, preset=preset)
+    if not fluxes:
+        raise ValueError(f"{where}: needs at least one [flux.<column>] table.")
+
+    return SiteFile(path=path, site_id=str(site['id']), lat=float(site['lat']),
+                    lon=float(site['lon']), utc_offset=int(site['utc_offset']),
+                    files=files, filetype=inp['filetype'],
+                    derived=MappingProxyType(derived), init=MappingProxyType(dict(init)),
+                    fluxes=MappingProxyType(fluxes))
+
+
+def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
+    """Read the input files of ``site`` and add the derived columns.
+
+    Columns that ``init_flux_data`` calculates itself (``SW_IN_POT``,
+    ``DAYTIME``, ``NIGHTTIME``) are removed from the input.
+
+    Returns:
+        The data and the names of the removed columns.
+    """
+    from diive.flux.postprocessingchain.codegen import _RESERVED
+    paths = site.input_paths()
+    if site.filetype == PARQUET:
+        from diive.core.io.files import load_parquet_many
+        df = load_parquet_many([str(p) for p in paths])
+    else:
+        from diive.core.io.filereader import MultiDataFileReader
+        df = MultiDataFileReader(filepaths=[str(p) for p in paths],
+                                 filetype=site.filetype).data_df
+    for name, spec in site.derived.items():
+        if name in df.columns:
+            raise ValueError(f"{site.path} [input.derived]: column {name!r} is already "
+                             f"in the input data. Use another name.")
+        if spec['from'] not in df.columns:
+            raise KeyError(f"{site.path} [input.derived] {name}: column "
+                           f"{spec['from']!r} is not in the input data.")
+        df[name] = df[spec['from']] * spec['factor'] + spec['offset']
+    removed = [c for c in _RESERVED if c in df.columns]
+    return df.drop(columns=removed), removed
+
+
+def run_site(site, fluxes=None, outdir=None) -> Path:
+    """Run the chain for the fluxes of a site file and write the result folder.
+
+    Args:
+        site: Path of the site file, or a :class:`SiteFile`.
+        fluxes: Names of the ``[flux.*]`` tables to run. ``None`` (default)
+            runs all of them, in file order.
+        outdir: Result folder. ``None`` (default): ``<site id>.diive`` next to
+            the site file. An existing diive project there is updated.
+
+    Returns:
+        The result folder.
+    """
+    from diive.core.io.project import DiiveProject, project_name_to_dirname, save_project
+    from diive.flux.postprocessingchain.levels import init_flux_data
+    from diive.flux.postprocessingchain.presets import apply_preset
+    from diive.flux.postprocessingchain.run_chain import run_chain
+
+    if not isinstance(site, SiteFile):
+        site = read_site_file(site)
+    names = list(site.fluxes) if fluxes is None else list(fluxes)
+    unknown = [n for n in names if n not in site.fluxes]
+    if unknown:
+        raise ValueError(f"{site.path}: no [flux.*] table for {unknown}. "
+                         f"Available: {list(site.fluxes)}.")
+    outdir = (Path(outdir) if outdir is not None
+              else site.path.parent / project_name_to_dirname(site.site_id))
+
+    started = datetime.now()
+    tic = time.time()
+    rule(f"diive run: {site.site_id}")
+    df, removed = load_site_input(site)
+    info(f"Input: {len(site.input_paths())} file(s), {len(df)} records, "
+         f"{len(df.columns)} columns")
+
+    combined = None
+    runs = []
+    for name in names:
+        spec = site.fluxes[name]
+        tic_flux = time.time()
+        data = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
+                              utc_offset=site.utc_offset, **site.init)
+        data = run_chain(data, spec.config, preset=spec.preset)
+        if combined is None:
+            combined = data.full_df.copy()
+        new = [c for c in data.fpc_df.columns if c not in combined.columns]
+        combined = pd.concat([combined, data.fpc_df[new]], axis=1)
+        config = apply_preset(spec.config, spec.preset) if spec.preset else spec.config
+        runs.append({'name': name, 'preset': spec.preset, 'config': config,
+                     'levels': list(data.level_ids), 'columns': new,
+                     'seconds': time.time() - tic_flux})
+
+    extras = {
+        'site': {'name': site.site_id, 'latitude': site.lat, 'longitude': site.lon,
+                 'utc_offset': site.utc_offset, 'configured': True},
+        'diive_run': {'site_file': str(site.path), 'fluxes': names,
+                      'started': started.isoformat(timespec='seconds'),
+                      'report': 'report.md'},
+    }
+    save_project(outdir, DiiveProject(name=site.site_id, data=combined, extras=extras))
+    shutil.copyfile(site.path, outdir / 'site.toml')
+    blocks = _report_blocks(site, df, removed, runs, started, time.time() - tic)
+    (outdir / 'report.md').write_text(_to_markdown(blocks), encoding='utf-8')
+    (outdir / 'report.html').write_text(_to_html(blocks, site.site_id), encoding='utf-8')
+    info(f"Results: {outdir}")
+    return outdir
+
+
+# ------------------------------------------------------------------ report
+# A report is a list of blocks, rendered once as Markdown and once as HTML:
+# ('h1'|'h2'|'p', text), ('table', [(key, value), ...]), ('list', [item, ...]),
+# ('code', text).
+
+def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
+                   started: datetime, seconds: float) -> list:
+    from diive import __version__
+    idx = df.index
+    blocks = [
+        ('h1', f"diive run: {site.site_id}"),
+        ('table', [
+            ('Site', f"{site.site_id}, lat {site.lat}, lon {site.lon}, "
+                     f"UTC offset {site.utc_offset:+d} h"),
+            ('diive version', __version__),
+            ('Started', started.isoformat(sep=' ', timespec='seconds')),
+            ('Run time', f"{seconds:.1f} s"),
+            ('Site file', str(site.path)),
+        ]),
+        ('h2', 'Input'),
+        ('table', [
+            ('Filetype', site.filetype),
+            ('Records', f"{len(df)}, {idx.min()} to {idx.max()}" if len(df) else '0'),
+            ('Time resolution', str(getattr(idx, 'freqstr', None) or 'not detected')),
+            ('Columns', str(len(df.columns))),
+        ]),
+        ('p', 'Files:'),
+        ('list', [str(p) for p in site.input_paths()]),
+    ]
+    if site.derived:
+        blocks += [('p', 'Derived columns:'),
+                   ('list', [f"{n} = {s['from']}"
+                             + (f" * {s['factor']:g}" if s['factor'] != 1 else '')
+                             + (f" + {s['offset']:g}" if s['offset'] else '')
+                             for n, s in site.derived.items()])]
+    if removed:
+        blocks += [('p', f"Removed from the input, because init_flux_data calculates "
+                         f"them: {', '.join(removed)}.")]
+    for run in runs:
+        blocks += [
+            ('h2', f"Flux {run['name']}"),
+            ('table', [
+                ('Preset', run['preset'] or 'none'),
+                ('Levels', ', '.join(run['levels'])),
+                ('Run time', f"{run['seconds']:.1f} s"),
+                ('New columns', str(len(run['columns']))),
+            ]),
+            ('p', 'Settings (FluxConfig after the preset, fields that differ from the default):'),
+            ('code', run['config'].to_toml()),
+            ('p', 'Columns:'),
+            ('list', run['columns']),
+        ]
+    return blocks
+
+
+def _md_cell(text: str) -> str:
+    return str(text).replace('|', '\\|')
+
+
+def _to_markdown(blocks: list) -> str:
+    out = []
+    for kind, content in blocks:
+        if kind == 'h1':
+            out.append(f"# {content}")
+        elif kind == 'h2':
+            out.append(f"## {content}")
+        elif kind == 'p':
+            out.append(content)
+        elif kind == 'table':
+            out.append('\n'.join(['| | |', '|---|---|',
+                                  *(f"| {_md_cell(k)} | {_md_cell(v)} |" for k, v in content)]))
+        elif kind == 'list':
+            out.append('\n'.join(f"- `{item}`" for item in content) or '- none')
+        elif kind == 'code':
+            out.append(f"```toml\n{content.rstrip()}\n```")
+    return '\n\n'.join(out) + '\n'
+
+
+def _to_html(blocks: list, title: str) -> str:
+    e = html.escape
+    body = []
+    for kind, content in blocks:
+        if kind in ('h1', 'h2', 'p'):
+            body.append(f"<{kind}>{e(content)}</{kind}>")
+        elif kind == 'table':
+            rows = ''.join(f"<tr><th>{e(str(k))}</th><td>{e(str(v))}</td></tr>"
+                           for k, v in content)
+            body.append(f"<table>{rows}</table>")
+        elif kind == 'list':
+            items = ''.join(f"<li><code>{e(str(i))}</code></li>" for i in content)
+            body.append(f"<ul>{items or '<li>none</li>'}</ul>")
+        elif kind == 'code':
+            body.append(f"<pre><code>{e(content)}</code></pre>")
+    style = ("body{font-family:sans-serif;max-width:60rem;margin:2rem auto;color:#263238}"
+             "th{text-align:left;padding-right:1.5rem;vertical-align:top}"
+             "pre{background:#ECEFF1;padding:0.8rem;overflow-x:auto}")
+    return ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+            f"<title>diive run: {e(title)}</title><style>{style}</style></head>"
+            f"<body>\n{chr(10).join(body)}\n</body></html>\n")
