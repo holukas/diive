@@ -2634,5 +2634,121 @@ mds_vpd = "VPD_kPa"
         self.assertEqual(main(['run', str(bad)]), 1)
 
 
+
+class TestMethodsText(unittest.TestCase):
+    """Each sentence of methods_text follows its record value."""
+
+    @staticmethod
+    def _record(ustar=None, gapfilling=None):
+        return {'software': {'diive': '9.9.9'}, 'ustar': ustar, 'gapfilling': gapfilling or {}}
+
+    @staticmethod
+    def _ustar(**kw):
+        u = {'nighttime_only': False, 'source': 'detected', 'threshold_type': 'cut',
+             'percentiles': {'CUT_16': 16, 'CUT_50': 50, 'CUT_84': 84},
+             'thresholds': {'CUT_16': 0.07, 'CUT_50': 0.08, 'CUT_84': 0.092},
+             'main_labels': ['CUT_16', 'CUT_50', 'CUT_84'], 'n_reference_versions': 0,
+             'detection': {'mode': 'oneflux', 'n_iter': 100, 'random_state': 42}}
+        u.update(kw)
+        return u
+
+    def _text(self, **kw):
+        from diive.flux.postprocessingchain import methods_text
+        return methods_text(self._record(**kw))
+
+    def test_empty(self):
+        from diive.flux.postprocessingchain import methods_text, references
+        self.assertEqual(methods_text(self._record()), '')
+        self.assertEqual(references(self._record()), [])
+
+    def test_detection_modes(self):
+        cases = {
+            'oneflux': ('moving point method (Papale et al. 2006) and the change point method '
+                        '(Barr et al. 2013) as in ONEFlux 1.3.7', '100 bootstrap draws per method'),
+            'oneflux_mp': ('moving point method (Papale et al. 2006) as in ONEFlux 1.3.7',
+                           '100 bootstrap draws per year'),
+            'oneflux_cp': ('change point method (Barr et al. 2013) as in ONEFlux', 'per year'),
+            'reddyproc': ('as in REddyProc 1.3.4 (Wutzler et al. 2018)',
+                          '100 bootstrap samples per year'),
+        }
+        for mode, parts in cases.items():
+            with self.subTest(mode):
+                text = self._text(ustar=self._ustar(
+                    detection={'mode': mode, 'n_iter': 100, 'random_state': 42}))
+                for part in parts:
+                    self.assertIn(part, text)
+        self.assertNotIn('detected', self._text(ustar=self._ustar(detection=None)))
+
+    def test_threshold_types(self):
+        text = self._text(ustar=self._ustar())
+        self.assertIn('constant u* threshold (CUT) was used for all years, at the 16th, 50th '
+                      'and 84th percentiles of the bootstrap distribution (0.070, 0.080 and '
+                      '0.092 m s-1)', text)
+        vut = self._ustar(threshold_type='vut', percentiles={'VUT_50': 50},
+                          thresholds={'VUT_50': {'2023': 0.071, '2024': 0.08}},
+                          main_labels=['VUT_50'])
+        self.assertIn('variable u* threshold (VUT) was used, one per year, at the 50th '
+                      'percentile', self._text(ustar=vut))
+        self.assertIn('2023: 0.071, 2024: 0.080', self._text(ustar=vut))
+        given = self._ustar(threshold_type='constant', percentiles={},
+                            thresholds={'CUT_50': 0.1}, main_labels=['CUT_50'], detection=None)
+        self.assertIn('Given u* thresholds were used: 0.100 (CUT_50) m s-1.',
+                      self._text(ustar=given))
+        none = dict(given, thresholds={'CUT_NONE': 0.0}, main_labels=['CUT_NONE'])
+        self.assertIn('No u* filter was applied (threshold 0).', self._text(ustar=none))
+        self.assertNotIn('u* filter was applied to', self._text(ustar=none))
+
+    def test_nighttime_only_and_reference(self):
+        self.assertIn('applied to all records', self._text(ustar=self._ustar()))
+        self.assertIn('applied to nighttime records',
+                      self._text(ustar=self._ustar(nighttime_only=True)))
+        ref = self._ustar(n_reference_versions=40,
+                          reference={'label': 'CUT_REF', 'scenario': 'CUT_5125',
+                                     'percentile': 51.25, 'threshold': 0.081})
+        text = self._text(ustar=ref)
+        self.assertIn('reference scenario (CUT_REF) was selected by model efficiency among '
+                      '40 threshold percentiles', text)
+        self.assertIn('51.25th percentile', text)
+
+    def test_mds_modes(self):
+        def mds(mode, fill=True):
+            return {'mds': {'mode': mode, 'fill_long_gaps': fill, 'scenarios': ['CUT_50']}}
+        self.assertIn('symmetric mean of Vekuri et al. 2023', self._text(gapfilling=mds('diive')))
+        self.assertIn('(MDS, Reichstein et al. 2005) as in ONEFlux 1.3.7',
+                      self._text(gapfilling=mds('oneflux')))
+        self.assertIn('as in REddyProc 1.3.4', self._text(gapfilling=mds('reddyproc')))
+        self.assertNotIn('Long gaps', self._text(gapfilling=mds('oneflux')))
+        self.assertIn('Long gaps were left missing',
+                      self._text(gapfilling=mds('oneflux', fill=False)))
+
+    def test_ml_methods(self):
+        def ml(split='gaps', seed=42):
+            return {'random_state': seed, 'test_split': split, 'test_size': 0.25,
+                    'n_features': 12, 'features': [], 'scenarios': ['CUT_50']}
+        text = self._text(gapfilling={'rf': ml(), 'xgb': ml('random', None)})
+        self.assertIn('random forest models (Breiman 2001)', text)
+        self.assertIn('with 12 features', text)
+        self.assertIn('artificial gaps with the lengths of the real gaps (Irvin et al. 2021), '
+                      '25% of the records (random seed 42).', text)
+        self.assertIn('XGBoost models (Chen and Guestrin 2016)', text)
+        self.assertIn('on a random 25% of the records.', text)
+        self.assertIn('with 12 features selected from 30.',
+                      self._text(gapfilling={'rf': dict(ml(), n_candidate_features=30)}))
+        self.assertIn('Lloyd-Taylor respiration model (Lloyd and Taylor 1994)',
+                      self._text(gapfilling={'xgbwn': ml()}))
+
+    def test_references_match_citations(self):
+        from diive.flux.postprocessingchain import references
+        from diive.flux.postprocessingchain.record import _CITE, REFERENCES
+        record = self._record(ustar=self._ustar(), gapfilling={
+            'mds': {'mode': 'diive', 'fill_long_gaps': True, 'scenarios': []}})
+        refs = references(record)
+        self.assertEqual(refs, sorted(refs))
+        text = self._text(ustar=record['ustar'], gapfilling=record['gapfilling'])
+        cited = {k for k, c in _CITE.items() if c in text}
+        self.assertEqual(set(refs), {REFERENCES[k] for k in cited | {'diive'}})
+        self.assertIn('processed with diive 9.9.9', text)
+
+
 if __name__ == '__main__':
     unittest.main()
