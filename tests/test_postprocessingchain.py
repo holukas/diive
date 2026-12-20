@@ -2661,6 +2661,29 @@ mds_vpd = "VPD_kPa"
         bad = self._site(self.site_text.replace('id = ', 'name = '), name='bad.toml')
         self.assertEqual(main(['run', str(bad)]), 1)
 
+    def test_run_site_with_roles(self):
+        import json
+        from diive.flux.postprocessingchain import read_site_file, run_site
+        drivers = 'mds_swin = "SW_IN_1_1_1"\nmds_ta = "TA_1_1_1"\nmds_vpd = "VPD_kPa"\n'
+        self.assertIn(drivers, self.site_text)
+        text = self.site_text.replace(drivers, '') + (
+            '\n[roles]\nconvention = "fluxnet"\nta_f = "TA_1_1_1"\nsw_in_f = "SW_IN_1_1_1"\n'
+            'vpd_f = { column = "VPD_EP", unit = "hPa" }\n')
+        site = read_site_file(self._site(text))
+        self.assertEqual(site.roles.to_dict()['vpd_f'], {'column': 'VPD_EP', 'unit': 'hPa'})
+        folder = run_site(site)
+        record = json.loads((folder / 'record.json').read_text(encoding='utf-8'))['FC']
+        self.assertEqual(record['roles']['vpd_f'],
+                         {'column': 'VPD_EP', 'unit': 'hPa', 'chain_column': 'VPD_EP_kPa'})
+        self.assertEqual(record['roles']['ustar'], {'column': 'USTAR', 'unit': 'm s-1'})
+        self.assertEqual((record['config']['mds_ta'], record['config']['mds_vpd']),
+                         ('TA_1_1_1', 'VPD_EP_kPa'))
+        report = (folder / 'report.md').read_text(encoding='utf-8')
+        self.assertIn('vpd_f = VPD_EP (hPa) -> VPD_EP_kPa', report)
+        bad = text.replace('unit = "hPa"', 'unit = "mbar"')
+        with self.assertRaisesRegex(ValueError, r"\[roles\]: Role 'vpd_f': unknown unit"):
+            read_site_file(self._site(bad))
+
 
 class TestRoles(unittest.TestCase):
     """Variable roles and units declared once (#467)."""

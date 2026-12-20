@@ -308,7 +308,8 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
 
     Returns:
         Dict with the keys ``record_version``, ``created``, ``software``,
-        ``inputs``, ``site``, ``preset``, ``config``, ``levels``,
+        ``inputs``, ``site``, ``roles`` (driver roles of ``init_flux_data``),
+        ``preset``, ``config``, ``levels``,
         ``records``, ``quality_tests`` (Level 2), ``storage`` (Level 3.1),
         ``outliers`` (Level 3.2), ``ustar`` (Level 3.3), ``gapfilling`` (per
         Level 4.1 method) and ``partitioning`` (per Level 4.2 variant). A
@@ -337,6 +338,10 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
             'nighttime_accept_qcf_below': meta.nighttime_accept_qcf_below,
             'time_resolution_minutes': _time_resolution(data.fpc_df.index),
         }),
+        'roles': {m.role: {'column': m.column, 'unit': m.unit,
+                           **({'chain_column': m.chain_column}
+                              if m.chain_column != m.column else {})}
+                  for m in getattr(meta, 'roles', ())},
         'preset': preset,
         'config': _config_fields(config) if config is not None else None,
         'levels': list(data.level_ids),

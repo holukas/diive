@@ -85,6 +85,11 @@ site, with source-area contour lines.*
 - **Comparison of two runs:** `compare_records()` and `diive diff OLD NEW` list what changed
   between two runs: settings, preset, versions, input files, thresholds, seeds and record counts
   per level ([#468](https://github.com/holukas/diive/issues/468)).
+- **Driver roles:** declare once which column holds u*, TA, SW_IN and VPD (measured and gap-filled)
+  and in which unit, with `init_flux_data(roles=...)` or a `[roles]` table in the site file.
+  `Roles.fluxnet()` finds FLUXNET/ICOS names, a VPD in hPa or Pa is converted to kPa once, and
+  `run_chain` fills the empty driver settings of `FluxConfig` from the roles
+  ([#467](https://github.com/holukas/diive/issues/467)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with

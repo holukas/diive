@@ -26,16 +26,23 @@ Site file::
     [init]                                     # optional: init_flux_data settings
     nighttime_threshold = 20
 
+    [roles]                                    # optional: driver roles, see roles.py
+    convention = "fluxnet"                     # FLUXNET/ICOS names (TA, SW_IN, VPD in hPa, ...)
+    ta_f = "TA_1_1_1"                          # a column, unit of the convention
+    vpd_f = { column = "VPD_EP", unit = "hPa" }
+
     [flux.FC]                                  # one table per flux, named after the flux column
     preset = "diive"                           # optional, see presets.py
     mds_swin = "SW_IN_1_1_1"
     mds_ta = "TA_1_1_1"
     mds_vpd = "VPD_kPa"
 
-The keys of ``[init]`` are the optional arguments of ``init_flux_data``, the
-keys of a ``[flux.*]`` table are the ``FluxConfig`` fields (as written by
-``FluxConfig.to_toml``) plus ``preset``. Units are not converted unless
-``[input.derived]`` declares it.
+The keys of ``[init]`` are the optional arguments of ``init_flux_data``
+(except ``roles``), the keys of a ``[flux.*]`` table are the ``FluxConfig``
+fields (as written by ``FluxConfig.to_toml``) plus ``preset``. ``[roles]`` is
+read with ``Roles.from_dict`` and passed to ``init_flux_data(roles=...)``:
+``run_chain`` then fills the empty column fields of each flux from the roles.
+Units are converted only where ``[roles]`` or ``[input.derived]`` declare it.
 
 Result folder ``<id>.diive`` (next to the site file by default): the diive
 project files (``data.parquet`` with the input columns and the results of all
@@ -62,6 +69,7 @@ import pandas as pd
 
 from diive.core.utils.console import info, rule
 from diive.flux.postprocessingchain.container import FluxConfig
+from diive.flux.postprocessingchain.roles import Roles
 
 #: Filetype name for diive parquet input (read with ``load_parquet_many``).
 PARQUET = 'PARQUET'
@@ -69,7 +77,7 @@ PARQUET = 'PARQUET'
 _SITE_KEYS = ('id', 'lat', 'lon', 'utc_offset')
 _INPUT_KEYS = ('files', 'filetype', 'derived')
 _DERIVED_KEYS = ('from', 'factor', 'offset')
-_TOP_KEYS = ('site', 'input', 'init', 'flux')
+_TOP_KEYS = ('site', 'input', 'init', 'roles', 'flux')
 
 
 @dataclass(frozen=True)
@@ -92,6 +100,7 @@ class SiteFile:
     derived: Mapping
     init: Mapping
     fluxes: Mapping
+    roles: Roles | None = None
 
     def input_paths(self) -> list[Path]:
         """Files that match the ``files`` patterns, sorted. A pattern without a
@@ -168,7 +177,13 @@ def read_site_file(path) -> SiteFile:
                                           'offset': float(spec.get('offset', 0.0))})
 
     init = _table(raw, 'init', where)
-    _check_keys(init, _init_defaults(), f"{where} [init]")
+    _check_keys(init, [k for k in _init_defaults() if k != 'roles'], f"{where} [init]")
+    roles = None
+    if 'roles' in raw:
+        try:
+            roles = Roles.from_dict(_table(raw, 'roles', where))
+        except ValueError as e:
+            raise ValueError(f"{where} [roles]: {e}") from None
 
     fluxes = {}
     for name, table in _table(raw, 'flux', where).items():
@@ -190,7 +205,7 @@ def read_site_file(path) -> SiteFile:
                     lon=float(site['lon']), utc_offset=int(site['utc_offset']),
                     files=files, filetype=inp['filetype'],
                     derived=MappingProxyType(derived), init=MappingProxyType(dict(init)),
-                    fluxes=MappingProxyType(fluxes))
+                    fluxes=MappingProxyType(fluxes), roles=roles)
 
 
 def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
@@ -240,6 +255,7 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
     from diive.flux.postprocessingchain.levels import init_flux_data
     from diive.flux.postprocessingchain.presets import apply_preset
     from diive.flux.postprocessingchain.record import run_record
+    from diive.flux.postprocessingchain.roles import config_with_roles
     from diive.flux.postprocessingchain.run_chain import run_chain
 
     if not isinstance(site, SiteFile):
@@ -265,13 +281,14 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
         spec = site.fluxes[name]
         tic_flux = time.time()
         data = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
-                              utc_offset=site.utc_offset, **site.init)
+                              utc_offset=site.utc_offset, roles=site.roles, **site.init)
         data = run_chain(data, spec.config, preset=spec.preset)
         if combined is None:
             combined = data.full_df.copy()
         new = [c for c in data.fpc_df.columns if c not in combined.columns]
         combined = pd.concat([combined, data.fpc_df[new]], axis=1)
         config = apply_preset(spec.config, spec.preset) if spec.preset else spec.config
+        config, _ = config_with_roles(config, data.meta.roles)
         runs.append({'name': name, 'preset': spec.preset, 'config': config,
                      'levels': list(data.level_ids), 'columns': new,
                      'seconds': time.time() - tic_flux,
@@ -332,6 +349,12 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
                              + (f" * {s['factor']:g}" if s['factor'] != 1 else '')
                              + (f" + {s['offset']:g}" if s['offset'] else '')
                              for n, s in site.derived.items()])]
+    roles = runs[0]['record']['roles'] if runs else {}
+    if roles:
+        blocks += [('p', 'Driver roles:'),
+                   ('list', [f"{r} = {v['column']} ({v['unit']})"
+                             + (f" -> {v['chain_column']}" if 'chain_column' in v else '')
+                             for r, v in roles.items()])]
     if removed:
         blocks += [('p', f"Removed from the input, because init_flux_data calculates "
                          f"them: {', '.join(removed)}.")]
