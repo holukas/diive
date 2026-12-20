@@ -17,7 +17,19 @@ sources. The choices are varied together, not added in quadrature, because
 they are not independent (a higher u* threshold makes more gaps).
 
 The range is the spread over processing choices, not a statistical
-confidence interval. The random error of the flux is not part of the budget.
+confidence interval.
+
+With ``random_error=True`` the budget also gives the random error of the
+annual sum (``random_sd``, 1 sigma) for one reference member, from
+:class:`~diive.flux.lowres.uncertainty.RandomUncertaintyPAS20` (Pastorello et
+al. 2020). It is a statistical uncertainty and stays apart from the range and
+the shares, and no total is given. Only the measured records of the member
+count: their per-record errors are added in quadrature (independent errors).
+The filled records are left out, because their uncertainty is the gap-filling
+uncertainty. The spread over the gap-filling methods covers part of it, and
+the filled values come from models fitted to the noisy measured records, so
+they already hold part of the random error. A random error for the filled
+records would count it twice.
 
 Example::
 
@@ -26,6 +38,10 @@ Example::
     b = annual_budget(data, gain=12.011e-6 * 1800, units='gC m-2')
     print(b.table)
     b.plot(year=2024)
+
+    # With the random error of the reference member
+    b = annual_budget(data, gain=12.011e-6 * 1800, units='gC m-2', random_error=True)
+    print(b.table['random_sd'])
 
 Part of the diive library: https://github.com/holukas/diive
 """
@@ -40,7 +56,7 @@ import pandas as pd
 PARTITIONED = ('GPP', 'RECO')
 
 _COLORS = {'range': '#455A64', 'ustar': '#2196F3', 'gapfilling': '#FFC107',
-           'partitioning': '#F44336'}
+           'partitioning': '#F44336', 'random': '#9C27B0'}
 _NAMES = {'ustar': 'u* threshold', 'gapfilling': 'gap-filling method',
           'partitioning': 'partitioning variant'}
 
@@ -64,7 +80,12 @@ class AnnualBudget:
             (members), ``share_<source>`` for both sources and
             ``share_interaction`` (fractions of the variance, NaN when a
             member has no sum or all members are equal) and ``complete``
-            (False for a year with missing records or a part year).
+            (False for a year with missing records or a part year). With
+            the random error also ``random_sd``: the random error of the
+            reference member's annual sum (1 sigma, measured records only).
+        random_member: ``None`` without the random error. Else the reference
+            member: ``{'ustar': ..., <second source>: ..., 'column': ...,
+            'measured_column': ...}``.
     """
     variable: str
     units: str
@@ -72,6 +93,7 @@ class AnnualBudget:
     levels: dict
     members: pd.DataFrame
     table: pd.DataFrame
+    random_member: dict | None = None
 
     def level_means(self, year: int) -> dict:
         """Mean annual sum per level of each source in ``year``, the other
@@ -81,7 +103,9 @@ class AnnualBudget:
 
     def to_dict(self, decimals: int = 2) -> dict:
         """JSON-safe summary for the run record: units, levels and the table
-        per year (sums rounded to ``decimals``, shares to 3 digits)."""
+        per year (sums rounded to ``decimals``, shares to 3 digits). With the
+        random error also ``random_sd`` per year and ``random_error`` (method,
+        reference member and the records it covers)."""
         years = {}
         for year, row in self.table.iterrows():
             years[str(year)] = {
@@ -93,12 +117,20 @@ class AnnualBudget:
                 'shares': {k[len('share_'):]: _round(row[k], 3)
                            for k in self.table.columns if k.startswith('share_')},
             }
-        return {'units': self.units, 'levels': {k: list(v) for k, v in self.levels.items()},
-                'years': years}
+            if self.random_member is not None:
+                years[str(year)]['random_sd'] = _round(row['random_sd'], decimals)
+        out = {'units': self.units, 'levels': {k: list(v) for k, v in self.levels.items()},
+               'years': years}
+        if self.random_member is not None:
+            out['random_error'] = {'method': 'PAS20', 'sigma': 1, 'records': 'measured',
+                                   'member': dict(self.random_member)}
+        return out
 
     def plot(self, year: int | None = None, ax=None, showplot: bool = True):
         """Tornado plot of one year: the range of all members, and for each
         source the range of its level means, with the share of the variance.
+        With the random error, a last bar shows the median +/- ``random_sd``,
+        labelled as a statistical uncertainty.
 
         Args:
             year: Year to plot. ``None``: the last complete year, else the last year.
@@ -126,10 +158,18 @@ class AnnualBudget:
             values = list(means[s].values())
             bars.append((_NAMES[s], min(values), max(values), s, row[f'share_{s}']))
         u = f" {self.units}" if self.units else ""
+        if self.random_member is not None:
+            sd = row['random_sd']
+            bars.append(('random error (1 sigma)', row['median'] - sd, row['median'] + sd,
+                         'random', None))
         for i, (label, lo, hi, key, share) in enumerate(bars):
             y = len(bars) - 1 - i
             ax.barh(y, hi - lo, left=lo, height=0.55, color=_COLORS[key])
-            text = f"{lo:,.0f} to {hi:,.0f}{u}"
+            if key == 'random':
+                text = (f"+/-{(hi - lo) / 2:,.0f}{u}, statistical uncertainty "
+                        f"of {self.random_member['ustar']} {self.random_member[self.sources[1]]}")
+            else:
+                text = f"{lo:,.0f} to {hi:,.0f}{u}"
             if share is not None and np.isfinite(share):
                 text += f", {share:.0%} of the variance"
             ax.annotate(text, (hi, y), xytext=(6, 0), textcoords='offset points',
@@ -156,7 +196,9 @@ def _round(value, decimals):
 
 def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: str = '',
                   scenarios: list | None = None, methods: list | None = None,
-                  variants: list | None = None) -> AnnualBudget:
+                  variants: list | None = None, random_error: bool = False,
+                  random_member: tuple | None = None,
+                  random_drivers: dict | None = None) -> AnnualBudget:
     """Annual sums with the spread over the u* scenarios and the gap-filling
     methods or partitioning variants of a chain result.
 
@@ -177,6 +219,19 @@ def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: s
             ``'xgbwn'``). ``None``: all that ran.
         variants: Partitioning variants (``'nt_of'``, ...), for GPP and RECO.
             ``None``: all that ran.
+        random_error: Add the random error of the annual sum of the
+            reference member (``random_sd`` in the table, 1 sigma), from
+            :class:`~diive.flux.lowres.uncertainty.RandomUncertaintyPAS20`
+            on the measured records. Only for the gap-filled flux, not for
+            GPP and RECO. Default False: the budget is as without the option.
+        random_member: Reference member ``(scenario, method)``. ``None``: the
+            u* scenario the REF maps to (``run_level41_ustar_reference``), else
+            the scenario with the percentile nearest to 50, else the middle
+            scenario, and MDS, else the first method.
+        random_drivers: ``{'ta': ..., 'vpd': ..., 'swin': ...}`` columns of
+            ``data.full_df`` for the similarity of PAS20, with an optional
+            ``'vpd_in_kpa'`` (default True). ``None``: the drivers of the MDS
+            run of the reference scenario.
 
     Returns:
         :class:`AnnualBudget`.
@@ -186,6 +241,9 @@ def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: s
         ValueError: An unknown variable, scenario, method or variant.
     """
     var = variable or data.meta.outname
+    if random_error and var in PARTITIONED:
+        raise ValueError(f"annual_budget: the random error is defined for the measured "
+                         f"flux {data.meta.outname!r}, not for {var}.")
     if var in PARTITIONED:
         second = 'partitioning'
         found = data.partitioned_cols()
@@ -243,9 +301,80 @@ def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: s
         table[year] = row
     table = pd.DataFrame.from_dict(table, orient='index')
     table.index.name = 'year'
+    ref = None
+    if random_error:
+        ref = _random_member(data, random_member, scenarios, chosen)
+        ref['column'] = cols[(ref['gapfilling'], ref['ustar'])]
+        ref['measured_column'] = data.nongapfilled_cols()[ref['gapfilling']][ref['ustar']]
+        sigma = _random_sigma(data, ref, random_drivers)
+        variance = (sigma * gain) ** 2
+        table['random_sd'] = np.sqrt(variance.groupby(years).sum(min_count=1)).reindex(table.index)
     return AnnualBudget(variable=var, units=units, sources=('ustar', second),
                         levels={'ustar': list(scenarios), second: list(chosen)},
-                        members=members, table=table)
+                        members=members, table=table, random_member=ref)
+
+
+def _random_member(data, requested, scenarios: list, methods: list) -> dict:
+    """The reference member of the random error, see :func:`annual_budget`."""
+    if requested is not None:
+        scen, method = requested
+        if scen not in scenarios or method not in methods:
+            raise ValueError(f"annual_budget: random_member {tuple(requested)} is not a member. "
+                             f"Scenarios: {list(scenarios)}, methods: {list(methods)}.")
+        return {'ustar': scen, 'gapfilling': method}
+    method = 'mds' if 'mds' in methods else methods[0]
+    ref = getattr(data.levels, 'ustar_reference', None)
+    if ref is not None and ref.scenario in scenarios:
+        return {'ustar': ref.scenario, 'gapfilling': method}
+    sc = getattr(data.levels, 'ustar_scenarios', None)
+    pct = getattr(sc, 'percentiles', None) or {}
+    known = [s for s in scenarios if s in pct]
+    if known:
+        scen = min(known, key=lambda s: abs(pct[s] - 50))
+    else:
+        scen = scenarios[len(scenarios) // 2]
+    return {'ustar': scen, 'gapfilling': method}
+
+
+def _random_sigma(data, ref: dict, drivers: dict | None) -> pd.Series:
+    """PAS20 random error of each measured record of the reference member,
+    NaN at the filled records."""
+    from diive.core.utils.console import (VERBOSE_DEBUG, VERBOSE_ERROR, _vlevel,
+                                          get_verbosity, set_verbosity)
+    from diive.flux.lowres.uncertainty import RandomUncertaintyPAS20
+
+    if drivers is None:
+        mds = (getattr(data.levels, 'level41_mds', None) or {}).get(ref['ustar'])
+        if mds is None:
+            raise ValueError(f"annual_budget: no MDS run for {ref['ustar']!r} to take the "
+                             f"drivers from. Pass random_drivers={{'ta': ..., 'vpd': ..., "
+                             f"'swin': ...}}.")
+        drivers = {'ta': mds.ta, 'vpd': mds.vpd, 'swin': mds.swin, 'vpd_in_kpa': mds.vpd_in_kpa}
+    missing = [k for k in ('ta', 'vpd', 'swin') if k not in drivers]
+    if missing:
+        raise ValueError(f"annual_budget: random_drivers needs the key(s) {missing}.")
+    fpc, full = data.fpc_df, data.full_df
+    for col in (drivers['ta'], drivers['vpd'], drivers['swin']):
+        if col not in full.columns:
+            raise ValueError(f"annual_budget: driver {col!r} is not in data.full_df.")
+    measured = fpc[ref['measured_column']].astype(float)
+    frame = pd.DataFrame({'flux': measured,
+                          'flux_gf': fpc[ref['column']].astype(float),
+                          'ta': full[drivers['ta']].reindex(fpc.index),
+                          'vpd': full[drivers['vpd']].reindex(fpc.index),
+                          'swin': full[drivers['swin']].reindex(fpc.index)})
+    pas = RandomUncertaintyPAS20(df=frame, fluxcol='flux', fluxgapfilledcol='flux_gf',
+                                 tacol='ta', vpdcol='vpd', swincol='swin',
+                                 vpd_in_kpa=drivers.get('vpd_in_kpa', True))
+    # PAS20 reports the time of each of its methods; that is debug detail here.
+    previous = get_verbosity()
+    if _vlevel(None) < VERBOSE_DEBUG:
+        set_verbosity(VERBOSE_ERROR)
+    try:
+        pas.run()
+    finally:
+        set_verbosity(previous)
+    return pas.randunc_series.reindex(fpc.index).where(measured.notna())
 
 
 def _choose(requested, found: dict, what: str) -> list:

@@ -110,6 +110,10 @@ site, with source-area contour lines.*
 - **Figures in the run report:** `diive run` and `run_site` add the annual budget and the
   cumulative sums of each flux to the report, as PNG files linked in `report.md` and embedded in
   `report.html`. `--no-figures` (`figures=False`) leaves them out.
+- **Random error in the annual budget:** `annual_budget(random_error=True)` adds the PAS20
+  random uncertainty (1 sigma) of the annual sum of one reference member, from its measured
+  records, shown apart from the spread over processing choices
+  ([#464](https://github.com/holukas/diive/issues/464)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with
