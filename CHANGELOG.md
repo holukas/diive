@@ -74,6 +74,9 @@ site, with source-area contour lines.*
   their values ([#466](https://github.com/holukas/diive/issues/466)).
 - **Settings file:** `FluxConfig.to_toml()` writes the configuration to a TOML file and
   `FluxConfig.from_toml()` reads it back ([#463](https://github.com/holukas/diive/issues/463)).
+- **Site file and command line:** `diive run CH-LAE.toml` runs the flux chain for the fluxes in
+  a site file and writes a result folder that the GUI can open, with the data and a run report
+  in Markdown and HTML ([#463](https://github.com/holukas/diive/issues/463)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with

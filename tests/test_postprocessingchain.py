@@ -2625,6 +2625,14 @@ mds_vpd = "VPD_kPa"
         self.assertIn('L4.1', report)
         self.assertIn('VPD_kPa = VPD_EP * 0.1', report)
 
+    def test_cli(self):
+        from diive.cli import main
+        out = self.tmp / 'out.diive'
+        self.assertEqual(main(['run', str(self._site()), '--flux', 'FC', '--out', str(out)]), 0)
+        self.assertTrue((out / 'report.html').is_file())
+        bad = self._site(self.site_text.replace('id = ', 'name = '), name='bad.toml')
+        self.assertEqual(main(['run', str(bad)]), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

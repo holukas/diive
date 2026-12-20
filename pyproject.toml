@@ -60,6 +60,7 @@ all = [
 ]
 
 [project.scripts]
+diive = "diive.cli:_main"
 diive-gui = "diive.gui._cli:_gui_main"
 
 # Shown in the sidebar of the PyPI project page.
