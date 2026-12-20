@@ -2689,6 +2689,51 @@ mds_vpd = "VPD_kPa"
         bad = self._site(self.site_text.replace('id = ', 'name = '), name='bad.toml')
         self.assertEqual(main(['run', str(bad)]), 1)
 
+    def test_plan(self):
+        from diive.cli import main
+        from diive.flux.postprocessingchain import plan_site
+        plan = plan_site(self._site())
+        self.assertTrue(plan.ok)
+        self.assertEqual(plan.records, 1488)
+        flux = plan.fluxes['FC']
+        self.assertEqual(flux.levels, ('L2', 'L3.1', 'L3.2', 'L3.3', 'L4.1'))
+        self.assertEqual(dict(flux.steps)['L3.3'], 'given u* thresholds 0.1 (CUT_50)')
+        self.assertEqual(dict(flux.steps)['L4.1'], 'gap-filling MDS (diive)')
+        self.assertIn('Ready to run.', plan.text())
+        # Without the MDS drivers the run would stop, but not when it ends at L3.3
+        drivers = 'mds_swin = "SW_IN_1_1_1"\nmds_ta = "TA_1_1_1"\nmds_vpd = "VPD_kPa"\n'
+        no_drivers = self._site(self.site_text.replace(drivers, ''), name='nodrivers.toml')
+        plan = plan_site(no_drivers)
+        self.assertFalse(plan.ok)
+        self.assertIn('mds_swin / mds_ta / mds_vpd', plan.fluxes['FC'].problems[0])
+        self.assertIn('PROBLEM: FluxConfig is missing field(s)', plan.text())
+        plan = plan_site(no_drivers, until='L3.3')
+        self.assertTrue(plan.ok)
+        self.assertEqual(plan.fluxes['FC'].levels, ('L2', 'L3.1', 'L3.2', 'L3.3'))
+        missing = self._site(self.site_text.replace('CH-AWS_*', 'NOPE_*'), name='missing.toml')
+        plan = plan_site(missing)
+        self.assertFalse(plan.ok)
+        self.assertIn('NO FILE FOUND', plan.text())
+        self.assertEqual(plan.fluxes['FC'].steps, ())
+        self.assertEqual(main(['plan', str(self._site())]), 0)
+        self.assertEqual(main(['plan', str(no_drivers)]), 1)
+        self.assertEqual(main(['plan', str(no_drivers), '--until', 'L3.3']), 0)
+
+    def test_run_until(self):
+        import json
+        from diive.cli import main
+        from diive.flux.postprocessingchain import FluxConfig, init_flux_data, run_chain
+        out = self.tmp / 'until.diive'
+        self.assertEqual(main(['run', str(self._site()), '--until', 'L3.2', '--out', str(out)]), 0)
+        record = json.loads((out / 'record.json').read_text(encoding='utf-8'))['FC']
+        self.assertEqual(record['levels'], ['L2', 'L3.1', 'L3.2'])
+        self.assertEqual(record['budget'], {})
+        self.assertIn('| Stopped after | L3.2 |', (out / 'report.md').read_text(encoding='utf-8'))
+        data = init_flux_data(df=_eddypro_input(), fluxcol='FC', site_lat=46.583056,
+                              site_lon=9.790639, utc_offset=1)
+        with self.assertRaisesRegex(ValueError, 'until must be one of'):
+            run_chain(data, FluxConfig(fluxcol='FC', ustar_thresholds=[0.1]), until='L5')
+
     def test_run_site_with_roles(self):
         import json
         from diive.flux.postprocessingchain import read_site_file, run_site

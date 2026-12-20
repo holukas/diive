@@ -43,6 +43,9 @@ from diive.flux.postprocessingchain.levels import (
 )
 
 
+#: Levels of run_chain, in order (``until`` takes one of them).
+CHAIN_LEVELS = ('L2', 'L3.1', 'L3.2', 'L3.3', 'L4.1', 'L4.2')
+
 #: L4.2 partitioning: which FluxConfig driver-column fields each variant flag
 #: requires. The nighttime variants also need an L4.1 gap-filled NEE — that is
 #: validated separately against partition_gapfill_method.
@@ -57,218 +60,29 @@ _PARTITION_REQUIRED: dict[str, tuple[str, ...]] = {
                                 'partition_sw_in_f', 'partition_vpd_f'),
 }
 
-def _partition_flags(config: FluxConfig) -> list[str]:
-    """The partition_* flags in effect: those set on ``config`` plus the one
-    ``partition_method`` / ``partition_mode`` select, in the canonical order."""
-    flags = {flag for flag in _PARTITION_REQUIRED if getattr(config, flag)}
-    if config.partition_method is not None:
-        from diive.flux.partitioning.nee import PARTITION_METHODS, PARTITION_MODES
-        if config.partition_method not in PARTITION_METHODS:
-            raise ValueError(f"partition_method must be one of {PARTITION_METHODS} "
-                             f"or None, got {config.partition_method!r}.")
-        if config.partition_mode not in PARTITION_MODES:
-            raise ValueError(f"partition_mode must be one of {PARTITION_MODES}, "
-                             f"got {config.partition_mode!r}.")
-        # The flags are named partition_<method>_<mode>.
-        flags.add(f"partition_{config.partition_method}_{config.partition_mode}")
-    return [flag for flag in _PARTITION_REQUIRED if flag in flags]
+def _level_index(level: str | None) -> int:
+    if level is None:
+        return len(CHAIN_LEVELS) - 1
+    if level not in CHAIN_LEVELS:
+        raise ValueError(f"until must be one of {CHAIN_LEVELS} or None, got {level!r}.")
+    return CHAIN_LEVELS.index(level)
 
 
-def run_chain(data: FluxLevelData, config: FluxConfig, *,
-              preset: str | None = None) -> FluxLevelData:
-    """Drive the full post-processing chain (L2 -> L3.1 -> L3.2 -> L3.3 -> L4.1 -> L4.2).
+def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None = None,
+                  until: str | None = None) -> dict:
+    """Check ``config`` against ``data`` as ``run_chain`` does, without running a level.
 
-    Single-call convenience wrapper for the standard FLUXNET-style workflow.
-    Each step is the same composable callable you would otherwise call by hand;
-    this function only routes ``FluxConfig`` fields to the per-level arguments
-    it considers high-level enough to expose.
-
-    **``run_chain`` is intentionally simple.** It picks fixed defaults for
-    every per-level knob that is not on ``FluxConfig``. For full control over
-    detectors, model hyperparameters, MDS tolerances, etc., call the
-    per-level functions directly — they accept the full set of arguments that
-    ``run_chain`` hides.
-
-    Presets
-    -------
-
-    ``preset`` sets all method modes at once to reproduce a reference
-    processing: ``'oneflux-1.3.7'``, ``'reddyproc-1.3.4'`` or ``'diive'``
-    (see :mod:`~diive.flux.postprocessingchain.presets`). A field of
-    ``config`` that differs from its ``FluxConfig`` default is a user setting
-    and keeps its value, all other fields the preset sets get the preset
-    value. The column names and the other fields still come from ``config``.
-    Use :func:`~diive.flux.postprocessingchain.presets.apply_preset` to see the
-    resulting ``FluxConfig``. The REF of ``'oneflux-1.3.7'`` equals the ONEFlux
-    REF only on input that ONEFlux filtered, because diive keeps the first
-    record after a period with low u* (L74).
-
-    Roles
-    -----
-
-    If ``data`` was built with ``init_flux_data(roles=...)``, the empty
-    column fields of ``config`` for the enabled features are filled from the
-    roles after the preset (MDS drivers, ML features, u* detection drivers,
-    partitioning drivers). A field set on ``config`` keeps its value. See
-    :func:`~diive.flux.postprocessingchain.roles.config_with_roles`.
-
-    Per-level behaviour
-    -------------------
-
-    *Level-2 (quality flags)* — runs the tests listed in
-    ``config.level2_test_settings``; the always-on missing-values test
-    runs regardless. When ``level2_test_settings is None`` (default), the
-    chain applies the universal :data:`DEFAULT_LEVEL2_TEST_SETTINGS`
-    (``ssitc`` + ``gas_completeness`` + ``spectral_correction_factor`` +
-    ``raw_data_screening_vm97`` with spikes + dropout). Setting
-    ``config.signal_strength_col`` adds the analyzer-specific
-    ``signal_strength`` test on top with ``method='discard below'`` /
-    ``threshold=60`` — sensible LI-7200-style defaults.
-
-    *Level-3.1 (storage correction)* — controlled by
-    ``config.set_storage_to_zero`` and ``config.gapfill_storage_term``, with
-    the optional ``storage_col``, spike screening (``screen_storage_term``)
-    and restart screening (``storage_concentration_col``) fields.
-
-    *Level-3.2 (outlier detection)* — **unconditional in ``run_chain``**
-    because L3.3 USTAR filtering depends on outlier-screened data. Uses a
-    single Hampel filter that ships its own sensible defaults
-    (``window_length=48*13`` records = 13 days at 30-min sampling,
-    Papale 2006; ``n_sigma_daytime=n_sigma_nighttime=5.5``;
-    ``use_differencing=True``; ``separate_day_night=True``;
-    ``repeat=True``). The optional ``config.outlier_window_length`` /
-    ``outlier_sigma_daytime`` / ``outlier_sigma_nighttime`` fields are
-    *overrides* — set them only when you want to deviate from the defaults;
-    leave them ``None`` (the default) to defer to
-    :class:`~diive.preprocessing.outlier_detection.hampel.Hampel`. All
-    other Hampel knobs (``k``, ``use_differencing``, ``repeat``, ...) are
-    fixed at the underlying function's defaults. If you have screened
-    outliers upstream and genuinely want to skip L3.2, use the composable
-    per-level API instead of ``run_chain``.
-
-    *Level-3.3 (USTAR filtering)* — dispatches on
-    ``config.ustar_detection_mode``:
-
-    - ``'constant'`` (default) — apply pre-computed thresholds from
-      ``config.ustar_thresholds`` (e.g. produced by REddyProc externally).
-      A list goes to ``run_level33_constant_ustar`` with ``ustar_labels``. A
-      percentile-keyed dict (``{16: 0.18, 50: 0.22, 84: 0.27}``, per year for
-      VUT) goes to ``run_level33_ustar_detection(thresholds=...)`` and gets
-      the labels of detected thresholds (``CUT_16``, ...).
-    - ``'bootstrap'`` — detect thresholds from the data with the method in
-      ``config.ustar_bootstrap_detection_mode`` (ONEFlux by default). Requires
-      ``config.ustar_bootstrap_ta_col`` / ``..._swin_col``; thresholds and
-      ``CUT_<p>`` labels are generated from
-      ``config.ustar_bootstrap_percentiles`` (default ``(16, 50, 84)``). The
-      fitted :class:`UstarThresholdDetection` is attached to
-      ``data.levels.ustar_detection``.
-
-    With ``config.ustar_nighttime_only=True`` only nighttime records are
-    filtered (as REddyProc), otherwise day and night (as ONEFlux).
-    ``config.ustar_threshold_type='vut'`` applies one threshold per year
-    (``VUT_<p>``) instead of the constant CUT. ``config.ustar_reference=True``
-    adds the 40 ONEFlux REF percentiles as scenarios, and after MDS
-    ``run_level41_ustar_reference`` adds the REF series (``CUT_REF`` or
-    ``VUT_REF``).
-
-    *Level-4.1 (gap-filling)* — runs only the methods whose
-    ``config.gapfill_*`` flag is ``True``. MDS runs in ``config.mds_mode``
-    (default ``'diive'``) with the optional driver QC columns
-    ``config.mds_*_qc``. ``config.mds_fill_long_gaps`` keeps or removes the
-    long gaps (removed by default with ``mds_mode='oneflux'``, as in the
-    FLUXNET product of ONEFlux). MDS uses the :class:`FluxMDS` defaults for
-    tolerances and ``avg_min_n_vals``. RF and
-    XGBoost are built with a default ``FeatureEngineer`` that ships with
-    the symmetric lag window ``[-2, 2]``, first- and second-order
-    differencing, 4 / 12 / 48-record rolling median + std, and vectorized
-    timestamps (see ``_default_engineer`` for the full rationale). SHAP-based
-    feature reduction is **on by default** (controlled by
-    ``config.gapfill_reduce_features``) — set to ``False`` for a diagnostic
-    run with the raw engineered feature set. ``config.gapfill_xgb_wetnight``
-    adds the XGBoost fill whose wet night gaps (``config.wetnight_wet``) come
-    from a Lloyd-Taylor model, with the same engineer. Model hyperparameters
-    (``n_estimators``, ``max_depth``, ...) and custom ``FeatureEngineer``
-    configurations remain reachable only via the composable API.
-
-    *Level-4.2 (NEE partitioning)* — off by default. Runs each variant with
-    its ``config.partition_*`` flag set to ``True``, plus the one selected by
-    ``config.partition_method`` / ``config.partition_mode`` (``'diive'`` by
-    default). A variant selected both ways runs once.
-    ``config.partition_reference=True`` (with ``ustar_reference=True``) then
-    selects the REF of GPP and RECO for each variant with
-    ``run_level42_ustar_reference``, which partitions the 40 REF versions.
-
-    What ``run_chain`` does *not* expose
-    ------------------------------------
-
-    The following knobs are reachable only via the composable per-level API.
-    If you need any of them, build the chain step by step with
-    ``run_level2`` / ``run_level31`` / ``make_level32_detector`` +
-    ``run_level32`` / ``run_level33_constant_ustar`` (or
-    ``run_level33_ustar_detection``) / ``run_level41_mds`` /
-    ``run_level41_rf`` / ``run_level41_xgb`` / ``run_level42_partitioning``
-    instead.
-
-    - **L3.2** — non-Hampel detectors (z-score rolling, abslim, LocalSD,
-      manual removal), multi-step pipelines (Hampel + something else with
-      sequential ``addflag()``), and Hampel sub-options
-      (``use_differencing``, ``repeat``, ``k``, ``window_length`` per call).
-    - **L3.3** — diagnostic ``showplot=True`` and ``verbose=True`` (both
-      forced to ``False`` here for non-interactive use), extra
-      ``detection_kwargs`` in bootstrap mode.
-    - **L4.1 MDS** — ``swin_tol`` / ``ta_tol`` / ``vpd_tol`` /
-      ``avg_min_n_vals`` (fixed at :class:`FluxMDS` defaults).
-    - **L4.1 RF / XGBoost** — model hyperparameters (``n_estimators``,
-      ``max_depth``, ``learning_rate``, ...) and the ``FeatureEngineer``
-      itself (use ``engineer=`` on the per-level function for the full
-      8-stage configuration). SHAP feature reduction *is* reachable from
-      ``run_chain`` via ``config.gapfill_reduce_features``.
-
-    Contextual field validation
-    ---------------------------
-
-    ``FluxConfig`` makes most fields optional and ``run_chain`` validates
-    that each enabled feature has the fields it needs:
-    ``mds_swin`` / ``mds_ta`` /
-    ``mds_vpd`` are required when ``gapfill_mds=True``;
-    ``gapfilling_features`` is required when ``gapfill_rf``, ``gapfill_xgb``
-    or ``gapfill_xgb_wetnight`` is ``True``; ``wetnight_wet`` and
-    ``wetnight_ta`` (or ``mds_ta``) are required when
-    ``gapfill_xgb_wetnight=True``; ``ustar_thresholds`` is required in
-    ``'constant'`` mode; ``ustar_bootstrap_ta_col`` / ``..._swin_col`` are
-    required in ``'bootstrap'`` mode. Each enabled partitioning variant
-    needs its ``partition_*`` driver columns, and the nighttime variants need
-    the L4.1 method named by ``partition_gapfill_method`` to be on. A single
-    ``ValueError`` lists every missing field.
-
-    Args:
-        data: Initial container from ``init_flux_data()``.
-        config: Per-flux configuration object.
-        preset: Optional preset name. ``None`` (default) uses ``config`` as
-            it is.
+    Applies the preset and the roles, switches off the levels after
+    ``until`` and checks every field and column the remaining levels need.
 
     Returns:
-        New ``FluxLevelData`` with all requested levels populated.
+        Dict with ``config`` (the effective ``FluxConfig``), ``level2`` (the
+        Level 2 test settings), ``partitioning`` (the enabled
+        ``partition_*`` flags) and ``levels`` (the levels that will run).
 
     Raises:
-        ValueError: If ``config.fluxcol`` does not match
-            ``data.meta.fluxcol``, or if any enabled feature is missing the
-            fields it needs (see contextual-validation note above).
-
-    See also:
-        ``examples/flux/postprocessingchain/postprocessingchain_runchain.py``
-        for a runnable end-to-end example.
-
-    Example:
-        >>> import diive as dv
-        >>> cfg = dv.flux.FluxConfig(
-        ...     fluxcol='FC', ustar_thresholds=[0.18], ustar_labels=['CUT_50'],
-        ...     outlier_sigma_daytime=5.5, outlier_sigma_nighttime=5.5,
-        ...     gapfilling_features=['TA_1_1_1', 'SW_IN_1_1_1', 'VPD_kPa_1_1_1'],
-        ...     level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
-        ...     mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1', mds_vpd='VPD_kPa_1_1_1')
-        >>> data = dv.flux.init_flux_data(df, fluxcol='FC', site_lat=46.6, site_lon=9.8, utc_offset=1)
-        >>> data = dv.flux.run_chain(data, cfg)
+        ValueError: A required field is missing or a value is not valid.
+        KeyError: A column the levels need is not in ``data.full_df``.
     """
     if preset is not None:
         from diive.flux.postprocessingchain.presets import get_preset, preset_overrides
@@ -278,6 +92,16 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
         config = dataclasses.replace(config, **overrides)
         info(f"run_chain: preset {preset!r}"
              + (f", user settings kept: {', '.join(kept)}" if kept else ""))
+
+    # Levels after ``until`` do not run, so their settings are switched off
+    # here: they are neither checked nor filled from the roles.
+    stop = _level_index(until)
+    if stop < _level_index('L4.1'):
+        config = dataclasses.replace(config, gapfill_mds=False, gapfill_rf=False,
+                                     gapfill_xgb=False, gapfill_xgb_wetnight=False)
+    if stop < _level_index('L4.2'):
+        config = dataclasses.replace(config, partition_method=None, partition_reference=False,
+                                     **{flag: False for flag in _PARTITION_REQUIRED})
 
     if getattr(data.meta, "roles", ()):
         from diive.flux.postprocessingchain.roles import config_with_roles
@@ -316,7 +140,7 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
                 "ustar_thresholds keyed by percentile, including the 40 ONEFlux "
                 "percentiles (ONEFLUX_REF_PERCENTILES).")
     _missing: list[str] = []
-    if config.ustar_reference and not config.gapfill_mds:
+    if config.ustar_reference and not config.gapfill_mds and stop >= _level_index('L4.1'):
         _missing.append("gapfill_mds=True (ustar_reference=True selects the REF "
                         "among the MDS gap-filled scenarios)")
     if config.ustar_detection_mode == 'constant':
@@ -498,7 +322,7 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
             f"pass any descriptive name to make the scenario column "
             f"self-documenting.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=4,
         )
 
     # Resolve effective Level-2 test settings.
@@ -530,7 +354,7 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
                 "(ssitc + gas_completeness + spectral_correction_factor + "
                 "raw_data_screening_vm97), or supply your own dict.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=4,
             )
 
     if config.signal_strength_col:
@@ -543,7 +367,7 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
                 "field, drop the 'signal_strength' key from "
                 "level2_test_settings.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=4,
             )
         else:
             effective_l2['signal_strength'] = {
@@ -553,10 +377,251 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
                 'threshold': 60,
             }
 
+    stop = _level_index(until)
+    levels = [lvl for lvl in CHAIN_LEVELS[:stop + 1]
+              if (lvl != 'L4.1' or config.gapfill_mds or _gapfill_ml)
+              and (lvl != 'L4.2' or partition_enabled)]
+    return {'config': config, 'level2': effective_l2, 'partitioning': partition_enabled,
+            'levels': levels,
+            '_thr_by_percentile': _thr_by_percentile, '_gapfill_ml': _gapfill_ml,
+            '_wetnight_ta': _wetnight_ta}
+
+
+def _partition_flags(config: FluxConfig) -> list[str]:
+    """The partition_* flags in effect: those set on ``config`` plus the one
+    ``partition_method`` / ``partition_mode`` select, in the canonical order."""
+    flags = {flag for flag in _PARTITION_REQUIRED if getattr(config, flag)}
+    if config.partition_method is not None:
+        from diive.flux.partitioning.nee import PARTITION_METHODS, PARTITION_MODES
+        if config.partition_method not in PARTITION_METHODS:
+            raise ValueError(f"partition_method must be one of {PARTITION_METHODS} "
+                             f"or None, got {config.partition_method!r}.")
+        if config.partition_mode not in PARTITION_MODES:
+            raise ValueError(f"partition_mode must be one of {PARTITION_MODES}, "
+                             f"got {config.partition_mode!r}.")
+        # The flags are named partition_<method>_<mode>.
+        flags.add(f"partition_{config.partition_method}_{config.partition_mode}")
+    return [flag for flag in _PARTITION_REQUIRED if flag in flags]
+
+
+def run_chain(data: FluxLevelData, config: FluxConfig, *,
+              preset: str | None = None, until: str | None = None) -> FluxLevelData:
+    """Drive the full post-processing chain (L2 -> L3.1 -> L3.2 -> L3.3 -> L4.1 -> L4.2).
+
+    Single-call convenience wrapper for the standard FLUXNET-style workflow.
+    Each step is the same composable callable you would otherwise call by hand;
+    this function only routes ``FluxConfig`` fields to the per-level arguments
+    it considers high-level enough to expose.
+
+    **``run_chain`` is intentionally simple.** It picks fixed defaults for
+    every per-level knob that is not on ``FluxConfig``. For full control over
+    detectors, model hyperparameters, MDS tolerances, etc., call the
+    per-level functions directly — they accept the full set of arguments that
+    ``run_chain`` hides.
+
+    Presets
+    -------
+
+    ``preset`` sets all method modes at once to reproduce a reference
+    processing: ``'oneflux-1.3.7'``, ``'reddyproc-1.3.4'`` or ``'diive'``
+    (see :mod:`~diive.flux.postprocessingchain.presets`). A field of
+    ``config`` that differs from its ``FluxConfig`` default is a user setting
+    and keeps its value, all other fields the preset sets get the preset
+    value. The column names and the other fields still come from ``config``.
+    Use :func:`~diive.flux.postprocessingchain.presets.apply_preset` to see the
+    resulting ``FluxConfig``. The REF of ``'oneflux-1.3.7'`` equals the ONEFlux
+    REF only on input that ONEFlux filtered, because diive keeps the first
+    record after a period with low u* (L74).
+
+    Stopping early
+    --------------
+
+    ``until`` (``'L2'``, ``'L3.1'``, ``'L3.2'``, ``'L3.3'``, ``'L4.1'`` or
+    ``'L4.2'``) stops after that level. The settings of the later levels are
+    then not checked, so a config without gap-filling drivers can run up to
+    ``'L3.3'``. :func:`prepare_chain` runs the same checks without running a
+    level.
+
+    Roles
+    -----
+
+    If ``data`` was built with ``init_flux_data(roles=...)``, the empty
+    column fields of ``config`` for the enabled features are filled from the
+    roles after the preset (MDS drivers, ML features, u* detection drivers,
+    partitioning drivers). A field set on ``config`` keeps its value. See
+    :func:`~diive.flux.postprocessingchain.roles.config_with_roles`.
+
+    Per-level behaviour
+    -------------------
+
+    *Level-2 (quality flags)* — runs the tests listed in
+    ``config.level2_test_settings``; the always-on missing-values test
+    runs regardless. When ``level2_test_settings is None`` (default), the
+    chain applies the universal :data:`DEFAULT_LEVEL2_TEST_SETTINGS`
+    (``ssitc`` + ``gas_completeness`` + ``spectral_correction_factor`` +
+    ``raw_data_screening_vm97`` with spikes + dropout). Setting
+    ``config.signal_strength_col`` adds the analyzer-specific
+    ``signal_strength`` test on top with ``method='discard below'`` /
+    ``threshold=60`` — sensible LI-7200-style defaults.
+
+    *Level-3.1 (storage correction)* — controlled by
+    ``config.set_storage_to_zero`` and ``config.gapfill_storage_term``, with
+    the optional ``storage_col``, spike screening (``screen_storage_term``)
+    and restart screening (``storage_concentration_col``) fields.
+
+    *Level-3.2 (outlier detection)* — **unconditional in ``run_chain``**
+    because L3.3 USTAR filtering depends on outlier-screened data. Uses a
+    single Hampel filter that ships its own sensible defaults
+    (``window_length=48*13`` records = 13 days at 30-min sampling,
+    Papale 2006; ``n_sigma_daytime=n_sigma_nighttime=5.5``;
+    ``use_differencing=True``; ``separate_day_night=True``;
+    ``repeat=True``). The optional ``config.outlier_window_length`` /
+    ``outlier_sigma_daytime`` / ``outlier_sigma_nighttime`` fields are
+    *overrides* — set them only when you want to deviate from the defaults;
+    leave them ``None`` (the default) to defer to
+    :class:`~diive.preprocessing.outlier_detection.hampel.Hampel`. All
+    other Hampel knobs (``k``, ``use_differencing``, ``repeat``, ...) are
+    fixed at the underlying function's defaults. If you have screened
+    outliers upstream and genuinely want to skip L3.2, use the composable
+    per-level API instead of ``run_chain``.
+
+    *Level-3.3 (USTAR filtering)* — dispatches on
+    ``config.ustar_detection_mode``:
+
+    - ``'constant'`` (default) — apply pre-computed thresholds from
+      ``config.ustar_thresholds`` (e.g. produced by REddyProc externally).
+      A list goes to ``run_level33_constant_ustar`` with ``ustar_labels``. A
+      percentile-keyed dict (``{16: 0.18, 50: 0.22, 84: 0.27}``, per year for
+      VUT) goes to ``run_level33_ustar_detection(thresholds=...)`` and gets
+      the labels of detected thresholds (``CUT_16``, ...).
+    - ``'bootstrap'`` — detect thresholds from the data with the method in
+      ``config.ustar_bootstrap_detection_mode`` (ONEFlux by default). Requires
+      ``config.ustar_bootstrap_ta_col`` / ``..._swin_col``; thresholds and
+      ``CUT_<p>`` labels are generated from
+      ``config.ustar_bootstrap_percentiles`` (default ``(16, 50, 84)``). The
+      fitted :class:`UstarThresholdDetection` is attached to
+      ``data.levels.ustar_detection``.
+
+    With ``config.ustar_nighttime_only=True`` only nighttime records are
+    filtered (as REddyProc), otherwise day and night (as ONEFlux).
+    ``config.ustar_threshold_type='vut'`` applies one threshold per year
+    (``VUT_<p>``) instead of the constant CUT. ``config.ustar_reference=True``
+    adds the 40 ONEFlux REF percentiles as scenarios, and after MDS
+    ``run_level41_ustar_reference`` adds the REF series (``CUT_REF`` or
+    ``VUT_REF``).
+
+    *Level-4.1 (gap-filling)* — runs only the methods whose
+    ``config.gapfill_*`` flag is ``True``. MDS runs in ``config.mds_mode``
+    (default ``'diive'``) with the optional driver QC columns
+    ``config.mds_*_qc``. ``config.mds_fill_long_gaps`` keeps or removes the
+    long gaps (removed by default with ``mds_mode='oneflux'``, as in the
+    FLUXNET product of ONEFlux). MDS uses the :class:`FluxMDS` defaults for
+    tolerances and ``avg_min_n_vals``. RF and
+    XGBoost are built with a default ``FeatureEngineer`` that ships with
+    the symmetric lag window ``[-2, 2]``, first- and second-order
+    differencing, 4 / 12 / 48-record rolling median + std, and vectorized
+    timestamps (see ``_default_engineer`` for the full rationale). SHAP-based
+    feature reduction is **on by default** (controlled by
+    ``config.gapfill_reduce_features``) — set to ``False`` for a diagnostic
+    run with the raw engineered feature set. ``config.gapfill_xgb_wetnight``
+    adds the XGBoost fill whose wet night gaps (``config.wetnight_wet``) come
+    from a Lloyd-Taylor model, with the same engineer. Model hyperparameters
+    (``n_estimators``, ``max_depth``, ...) and custom ``FeatureEngineer``
+    configurations remain reachable only via the composable API.
+
+    *Level-4.2 (NEE partitioning)* — off by default. Runs each variant with
+    its ``config.partition_*`` flag set to ``True``, plus the one selected by
+    ``config.partition_method`` / ``config.partition_mode`` (``'diive'`` by
+    default). A variant selected both ways runs once.
+    ``config.partition_reference=True`` (with ``ustar_reference=True``) then
+    selects the REF of GPP and RECO for each variant with
+    ``run_level42_ustar_reference``, which partitions the 40 REF versions.
+
+    What ``run_chain`` does *not* expose
+    ------------------------------------
+
+    The following knobs are reachable only via the composable per-level API.
+    If you need any of them, build the chain step by step with
+    ``run_level2`` / ``run_level31`` / ``make_level32_detector`` +
+    ``run_level32`` / ``run_level33_constant_ustar`` (or
+    ``run_level33_ustar_detection``) / ``run_level41_mds`` /
+    ``run_level41_rf`` / ``run_level41_xgb`` / ``run_level42_partitioning``
+    instead.
+
+    - **L3.2** — non-Hampel detectors (z-score rolling, abslim, LocalSD,
+      manual removal), multi-step pipelines (Hampel + something else with
+      sequential ``addflag()``), and Hampel sub-options
+      (``use_differencing``, ``repeat``, ``k``, ``window_length`` per call).
+    - **L3.3** — diagnostic ``showplot=True`` and ``verbose=True`` (both
+      forced to ``False`` here for non-interactive use), extra
+      ``detection_kwargs`` in bootstrap mode.
+    - **L4.1 MDS** — ``swin_tol`` / ``ta_tol`` / ``vpd_tol`` /
+      ``avg_min_n_vals`` (fixed at :class:`FluxMDS` defaults).
+    - **L4.1 RF / XGBoost** — model hyperparameters (``n_estimators``,
+      ``max_depth``, ``learning_rate``, ...) and the ``FeatureEngineer``
+      itself (use ``engineer=`` on the per-level function for the full
+      8-stage configuration). SHAP feature reduction *is* reachable from
+      ``run_chain`` via ``config.gapfill_reduce_features``.
+
+    Contextual field validation
+    ---------------------------
+
+    ``FluxConfig`` makes most fields optional and ``run_chain`` validates
+    that each enabled feature has the fields it needs:
+    ``mds_swin`` / ``mds_ta`` /
+    ``mds_vpd`` are required when ``gapfill_mds=True``;
+    ``gapfilling_features`` is required when ``gapfill_rf``, ``gapfill_xgb``
+    or ``gapfill_xgb_wetnight`` is ``True``; ``wetnight_wet`` and
+    ``wetnight_ta`` (or ``mds_ta``) are required when
+    ``gapfill_xgb_wetnight=True``; ``ustar_thresholds`` is required in
+    ``'constant'`` mode; ``ustar_bootstrap_ta_col`` / ``..._swin_col`` are
+    required in ``'bootstrap'`` mode. Each enabled partitioning variant
+    needs its ``partition_*`` driver columns, and the nighttime variants need
+    the L4.1 method named by ``partition_gapfill_method`` to be on. A single
+    ``ValueError`` lists every missing field.
+
+    Args:
+        data: Initial container from ``init_flux_data()``.
+        config: Per-flux configuration object.
+        preset: Optional preset name. ``None`` (default) uses ``config`` as
+            it is.
+
+    Returns:
+        New ``FluxLevelData`` with all requested levels populated.
+
+    Raises:
+        ValueError: If ``config.fluxcol`` does not match
+            ``data.meta.fluxcol``, or if any enabled feature is missing the
+            fields it needs (see contextual-validation note above).
+
+    See also:
+        ``examples/flux/postprocessingchain/postprocessingchain_runchain.py``
+        for a runnable end-to-end example.
+
+    Example:
+        >>> import diive as dv
+        >>> cfg = dv.flux.FluxConfig(
+        ...     fluxcol='FC', ustar_thresholds=[0.18], ustar_labels=['CUT_50'],
+        ...     outlier_sigma_daytime=5.5, outlier_sigma_nighttime=5.5,
+        ...     gapfilling_features=['TA_1_1_1', 'SW_IN_1_1_1', 'VPD_kPa_1_1_1'],
+        ...     level2_test_settings={'ssitc': {'apply': True, 'setflag_timeperiod': None}},
+        ...     mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1', mds_vpd='VPD_kPa_1_1_1')
+        >>> data = dv.flux.init_flux_data(df, fluxcol='FC', site_lat=46.6, site_lon=9.8, utc_offset=1)
+        >>> data = dv.flux.run_chain(data, cfg)
+    """
+    prep = prepare_chain(data, config, preset=preset, until=until)
+    config, effective_l2 = prep['config'], prep['level2']
+    partition_enabled = prep['partitioning']
+    _thr_by_percentile, _gapfill_ml = prep['_thr_by_percentile'], prep['_gapfill_ml']
+    _wetnight_ta = prep['_wetnight_ta']
+    stop = _level_index(until)
+
     rule(f"run_chain: full pipeline for {config.fluxcol}")
 
     # ---------------------------------------------------------------- Level-2
     data = run_level2(data, **effective_l2)
+    if stop == _level_index('L2'):
+        return data
 
     # -------------------------------------------------------------- Level-3.1
     data = run_level31(
@@ -570,6 +635,8 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
         restart_screening=config.storage_restart_screening,
         concentration_valid=config.storage_concentration_valid,
     )
+    if stop == _level_index('L3.1'):
+        return data
 
     # -------------------------------------------------------------- Level-3.2
     # Single Hampel filter. Unconditional — L3.3 USTAR filtering depends on
@@ -596,6 +663,8 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
     sod.flag_outliers_hampel_test(**hampel_kwargs)
     sod.addflag()
     data = run_level32(data, outlier_detector=sod)
+    if stop == _level_index('L3.2'):
+        return data
 
     # -------------------------------------------------------------- Level-3.3
     if config.ustar_detection_mode == 'constant' and _thr_by_percentile:
@@ -639,6 +708,9 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
             showplot=False,
             verbose=False,
         )
+
+    if stop == _level_index('L3.3'):
+        return data
 
     # -------------------------------------------------------------- Level-4.1
     if config.gapfill_mds:

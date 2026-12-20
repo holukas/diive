@@ -59,6 +59,7 @@ Part of the diive library: https://github.com/holukas/diive
 """
 from __future__ import annotations
 
+import dataclasses
 import html
 import json
 import shutil
@@ -252,7 +253,7 @@ def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
     return df.drop(columns=removed), removed
 
 
-def run_site(site, fluxes=None, outdir=None) -> Path:
+def run_site(site, fluxes=None, outdir=None, until: str | None = None) -> Path:
     """Run the chain for the fluxes of a site file and write the result folder.
 
     Args:
@@ -261,6 +262,8 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
             runs all of them, in file order.
         outdir: Result folder. ``None`` (default): ``<site id>.diive`` next to
             the site file. An existing diive project there is updated.
+        until: Last level to run (``'L2'``, ``'L3.1'``, ``'L3.2'``, ``'L3.3'``,
+            ``'L4.1'`` or ``'L4.2'``), see ``run_chain``. ``None``: all.
 
     Returns:
         The result folder.
@@ -297,7 +300,7 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
         data = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
                               utc_offset=site.utc_offset, roles=site.roles,
                               decisions=site.decisions, **site.init)
-        data = run_chain(data, spec.config, preset=spec.preset)
+        data = run_chain(data, spec.config, preset=spec.preset, until=until)
         if combined is None:
             combined = data.full_df.copy()
         new = [c for c in data.fpc_df.columns if c not in combined.columns]
@@ -313,7 +316,7 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
     extras = {
         'site': {'name': site.site_id, 'latitude': site.lat, 'longitude': site.lon,
                  'utc_offset': site.utc_offset, 'configured': True},
-        'diive_run': {'site_file': str(site.path), 'fluxes': names,
+        'diive_run': {'site_file': str(site.path), 'fluxes': names, 'until': until,
                       'started': started.isoformat(timespec='seconds'),
                       'report': 'report.md', 'record': 'record.json'},
     }
@@ -324,11 +327,188 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
     records = {run['name']: run['record'] for run in runs}
     (outdir / 'record.json').write_text(json.dumps(records, indent=2, ensure_ascii=False) + '\n',
                                         encoding='utf-8')
-    blocks = _report_blocks(site, df, removed, runs, started, time.time() - tic)
+    blocks = _report_blocks(site, df, removed, runs, started, time.time() - tic, until)
     (outdir / 'report.md').write_text(_to_markdown(blocks), encoding='utf-8')
     (outdir / 'report.html').write_text(_to_html(blocks, site.site_id), encoding='utf-8')
     info(f"Results: {outdir}")
     return outdir
+
+
+# ------------------------------------------------------------------ plan
+
+@dataclass(frozen=True)
+class FluxPlan:
+    """What :func:`run_site` would do for one flux: the levels, one line per
+    level, and the problems that would stop the run."""
+    name: str
+    preset: str | None
+    levels: tuple
+    steps: tuple
+    problems: tuple
+
+
+@dataclass(frozen=True)
+class SitePlan:
+    """Result of :func:`plan_site`. ``problems`` lists what would stop the run;
+    :meth:`text` gives the plan as text."""
+    site: SiteFile
+    files: tuple
+    records: int
+    period: tuple
+    columns: int
+    roles: tuple
+    decisions: tuple
+    fluxes: Mapping
+    problems: tuple
+
+    @property
+    def ok(self) -> bool:
+        """True if no problem would stop the run."""
+        return not self.problems and not any(f.problems for f in self.fluxes.values())
+
+    def text(self) -> str:
+        s = self.site
+        lines = [f"Site {s.site_id}: lat {s.lat}, lon {s.lon}, UTC offset {s.utc_offset:+d} h",
+                 f"Site file: {s.path}", "Input:"]
+        for pattern, found in self.files:
+            lines.append(f"  {pattern}: {len(found)} file(s)" if found
+                         else f"  {pattern}: NO FILE FOUND")
+        if self.records:
+            lines.append(f"  {self.records} records, {self.period[0]} to {self.period[1]}, "
+                         f"{self.columns} columns")
+        if self.roles:
+            lines.append("Roles: " + ", ".join(
+                f"{m.role} = {m.column}" + (f" -> {m.chain_column}"
+                                            if m.chain_column != m.column else '')
+                for m in self.roles))
+        if s.decisions is not None:
+            lines.append(f"Decisions: {len(self.decisions)} in {s.decisions.name}")
+            for a in self.decisions:
+                d = a.decision
+                n = 'variable not in the data' if a.n_records is None else f"{a.n_records} records"
+                lines.append(f"  {d.variable} {d.start} to {d.end}: {d.action} ({n})")
+        for f in self.fluxes.values():
+            lines.append(f"Flux {f.name}" + (f" (preset {f.preset})" if f.preset else '') + ":")
+            lines += [f"  {level}: {text}" for level, text in f.steps]
+            lines += [f"  PROBLEM: {p}" for p in f.problems]
+        lines += [f"PROBLEM: {p}" for p in self.problems]
+        lines.append("Ready to run." if self.ok else "Not ready: fix the problems above.")
+        return '\n'.join(lines)
+
+
+_VARIANT_NAMES = {'partition_nighttime_oneflux': 'nighttime ONEFlux',
+                  'partition_nighttime_reddyproc': 'nighttime REddyProc',
+                  'partition_nighttime_diive': 'nighttime diive',
+                  'partition_daytime_oneflux': 'daytime ONEFlux',
+                  'partition_daytime_reddyproc': 'daytime REddyProc',
+                  'partition_daytime_diive': 'daytime diive'}
+
+
+def _steps(prep: dict, data) -> list:
+    c = prep['config']
+    steps = []
+    for level in prep['levels']:
+        if level == 'L2':
+            tests = [t for t, v in prep['level2'].items() if v.get('apply', True)]
+            text = 'quality tests ' + (', '.join(tests) if tests else 'none (missing values only)')
+        elif level == 'L3.1':
+            text = ('storage term set to zero' if c.set_storage_to_zero else
+                    f"storage term {c.storage_col or 'detected from the flux name'}"
+                    + (', gaps filled' if c.gapfill_storage_term else ''))
+        elif level == 'L3.2':
+            n = sum(1 for a in data.meta.decisions
+                    if a.decision.variable == c.fluxcol and a.decision.action == 'remove')
+            text = (f"manual removal ({n} period(s)), " if n else '') + 'Hampel filter'
+        elif level == 'L3.3':
+            if c.ustar_detection_mode == 'bootstrap':
+                text = (f"u* detection {c.ustar_bootstrap_detection_mode}, percentiles "
+                        f"{', '.join(map(str, c.ustar_bootstrap_percentiles))}")
+            elif isinstance(c.ustar_thresholds, dict):
+                text = f"given u* thresholds for percentiles {', '.join(map(str, c.ustar_thresholds))}"
+            else:
+                text = (f"given u* thresholds {', '.join(map(str, c.ustar_thresholds))}"
+                        + (f" ({', '.join(c.ustar_labels)})" if c.ustar_labels else ''))
+            if c.ustar_reference:
+                text += ', REF with the 40 ONEFlux percentiles'
+        elif level == 'L4.1':
+            methods = ([f"MDS ({c.mds_mode})"] if c.gapfill_mds else []) \
+                + (['random forest'] if c.gapfill_rf else []) \
+                + (['XGBoost'] if c.gapfill_xgb else []) \
+                + (['XGBoost wet nights'] if c.gapfill_xgb_wetnight else [])
+            text = 'gap-filling ' + ', '.join(methods)
+        else:
+            text = 'partitioning ' + ', '.join(_VARIANT_NAMES[f] for f in prep['partitioning'])
+            if c.partition_reference:
+                text += ', GPP and RECO REF'
+        steps.append((level, text))
+    return steps
+
+
+def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
+    """Check a site file and its input without running the chain.
+
+    Reads the input files, matches the roles and the decisions, and for each
+    flux runs the checks of ``run_chain`` (:func:`prepare_chain`): which
+    levels will run, and every missing setting or column that would stop the
+    run. ``diive plan SITE_FILE`` prints the result.
+
+    Args:
+        site: Path of the site file, or a :class:`SiteFile`.
+        fluxes: Names of the ``[flux.*]`` tables. ``None``: all.
+        until: Last level to run, as in :func:`run_site`.
+
+    Returns:
+        A :class:`SitePlan`. A site file that cannot be read raises
+        ``ValueError`` as in :func:`read_site_file`.
+    """
+    from diive.flux.postprocessingchain.levels import init_flux_data
+    from diive.flux.postprocessingchain.run_chain import prepare_chain
+
+    if not isinstance(site, SiteFile):
+        site = read_site_file(site)
+    names = list(site.fluxes) if fluxes is None else list(fluxes)
+    problems = [f"no [flux.*] table for {n!r}" for n in names if n not in site.fluxes]
+    names = [n for n in names if n in site.fluxes]
+
+    files = []
+    for pattern in site.files:
+        try:
+            found = tuple(dataclasses.replace(site, files=(pattern,)).input_paths())
+        except FileNotFoundError:
+            found = ()
+            problems.append(f"no file matches {pattern!r}")
+        files.append((pattern, found))
+
+    df = None
+    if not problems or all(found for _, found in files):
+        try:
+            df, _ = load_site_input(site)
+        except (ValueError, KeyError, FileNotFoundError) as err:
+            problems.append(str(err))
+
+    plans, roles, decisions = {}, (), ()
+    for name in names:
+        spec = site.fluxes[name]
+        steps, levels, flux_problems = (), (), []
+        if df is not None:
+            try:
+                data = init_flux_data(df=df, fluxcol=name, site_lat=site.lat,
+                                      site_lon=site.lon, utc_offset=site.utc_offset,
+                                      roles=site.roles, decisions=site.decisions, **site.init)
+                roles, decisions = data.meta.roles, data.meta.decisions
+                prep = prepare_chain(data, spec.config, preset=spec.preset, until=until)
+                levels, steps = tuple(prep['levels']), tuple(_steps(prep, data))
+            except (ValueError, KeyError) as err:
+                flux_problems.append(str(err.args[0] if isinstance(err, KeyError) else err))
+        plans[name] = FluxPlan(name=name, preset=spec.preset, levels=levels, steps=steps,
+                               problems=tuple(flux_problems))
+    idx = df.index if df is not None else None
+    return SitePlan(site=site, files=tuple(files),
+                    records=0 if idx is None else len(idx),
+                    period=() if idx is None or not len(idx) else (idx.min(), idx.max()),
+                    columns=0 if df is None else len(df.columns), roles=roles,
+                    decisions=decisions, fluxes=MappingProxyType(plans),
+                    problems=tuple(problems))
 
 
 # ------------------------------------------------------------------ report
@@ -337,7 +517,7 @@ def run_site(site, fluxes=None, outdir=None) -> Path:
 # ('code', text), ('refs', [text, ...]), ('grid', (header, rows)) for a table with a header.
 
 def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
-                   started: datetime, seconds: float) -> list:
+                   started: datetime, seconds: float, until: str | None = None) -> list:
     from diive import __version__
     idx = df.index
     blocks = [
@@ -349,6 +529,7 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
             ('Started', started.isoformat(sep=' ', timespec='seconds')),
             ('Run time', f"{seconds:.1f} s"),
             ('Site file', str(site.path)),
+            *([('Stopped after', until)] if until else []),
         ]),
         ('h2', 'Input'),
         ('table', [

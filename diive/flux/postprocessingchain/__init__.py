@@ -148,7 +148,7 @@ from diive.flux.postprocessingchain.levels import (
     run_level42_ustar_reference,
     ustar_scenario_labels,
 )
-from diive.flux.postprocessingchain.run_chain import run_chain
+from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS, prepare_chain, run_chain
 from diive.flux.postprocessingchain.reports import (
     gapfilled_variables,
     plot_feature_ranks_per_year,
@@ -193,7 +193,8 @@ from diive.flux.postprocessingchain.budget import (
 from diive.preprocessing.decisions import Decision, DecisionLog
 from diive.flux.postprocessingchain.roles import Roles, RoleColumn, config_with_roles
 from diive.flux.postprocessingchain.site import (
-    FluxSpec, SiteFile, load_site_input, read_site_file, run_site,
+    FluxPlan, FluxSpec, SiteFile, SitePlan, load_site_input, plan_site, read_site_file,
+    run_site,
 )
 
 __all__ = [
@@ -208,6 +209,8 @@ __all__ = [
     'PartitioningReference',
     # Single-call convenience driver
     'run_chain',
+    'prepare_chain',
+    'CHAIN_LEVELS',
     # Presets for reference processings
     'PRESETS',
     'ChainPreset',
@@ -232,6 +235,9 @@ __all__ = [
     'read_site_file',
     'load_site_input',
     'run_site',
+    'plan_site',
+    'SitePlan',
+    'FluxPlan',
     # Run record and methods text
     'run_record',
     'methods_text',

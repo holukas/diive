@@ -99,6 +99,10 @@ site, with source-area contour lines.*
   and the site file apply them on every run, removals of the flux as the first Level 3.2 test. A
   decision that matches no data gives a warning, and the record, methods text and report list
   the decisions ([#465](https://github.com/holukas/diive/issues/465)).
+- **Plan before a run:** `diive plan SITE_FILE` (`plan_site()`) reads the input and shows, per
+  flux, the levels that will run and every missing setting or column, without running the chain.
+  `run_chain(until=...)`, `run_site(until=...)` and `diive run --until L3.3` stop after a given
+  level ([#463](https://github.com/holukas/diive/issues/463)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with
