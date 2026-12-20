@@ -128,6 +128,11 @@ site, with source-area contour lines.*
   methods text names it first and the other methods as comparisons, and annual budgets list the
   annual sum of every method that ran (`method_sums`)
   ([#472](https://github.com/holukas/diive/issues/472)).
+- **Spike test of the outlier settings:** `spike_test()` adds synthetic spikes of known size to a
+  copy of the Level 3.2 input, runs the Hampel filter with the chain's settings on it and reports
+  the share of spikes found (by size, day and night), the real records the settings remove and the
+  good records next to a spike that are removed with it. The data are not changed
+  ([#462](https://github.com/holukas/diive/issues/462)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
   screening and the restart screening of `run_level31` from `FluxConfig`.
 - **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with
