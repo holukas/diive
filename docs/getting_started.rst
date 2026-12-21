@@ -4,45 +4,48 @@
 Getting Started
 ===============
 
-This guide introduces the core concepts of diive and shows the workflows most users
-start with: quality control, gap-filling, plotting and time series analysis.
+This guide gives the main concepts of diive and the workflows that most users start with:
+quality control, gap-filling, plots and time series analysis.
 
 ``import diive as dv`` gives access to ten domain namespaces: ``dv.outliers``,
 ``dv.gapfilling``, ``dv.flux``, ``dv.analysis``, ``dv.plotting``, ``dv.times``,
-``dv.variables``, ``dv.corrections``, ``dv.qaqc`` and ``dv.events``. A few utilities
-such as the example-data loaders sit directly on ``dv``. Every code sample below runs
-against the bundled example data.
+``dv.variables``, ``dv.corrections``, ``dv.qaqc`` and ``dv.events``. Some utilities, for
+example the loaders of the example data, are directly on ``dv``. All code samples below use
+the example data that comes with diive.
 
 Core Concepts
 =============
 
-**Feature Engineering**
-   The feature engineering pipeline builds 8 types of features from your data:
-   lag features, rolling statistics, differencing, EMA, polynomial terms, STL
-   decomposition, timestamp components and a record number. The result feeds the
-   machine learning gap-fillers.
+**Feature engineering**
+   ``FeatureEngineer`` makes 8 types of features from your data: lag features, rolling
+   statistics, differences, EMA (exponential moving average), polynomial terms, STL
+   decomposition, timestamp components and a record number. The machine learning
+   gap-filling models use these features.
 
-**Gap-Filling**
-   Gap-filling estimates missing values in a time series. diive provides Random
-   Forest, XGBoost, the MDS meteorological-similarity method and linear interpolation.
+**Gap-filling**
+   Gap-filling calculates values for the missing records of a time series. diive has
+   random forest, XGBoost, MDS (marginal distribution sampling, from records with similar
+   meteorological conditions) and linear interpolation. In the flux post-processing chain,
+   XGBoost is the main gap-filling method.
 
-**Quality Control & Outlier Detection**
-   Outliers and bad measurements are flagged before analysis. diive has eleven
-   detection methods, including Hampel filters, z-scores, local standard deviation and
-   Local Outlier Factor. Every detector returns both a flag series and a filtered
-   series, so nothing is deleted silently.
+**Quality control and outlier detection**
+   The outlier tests flag bad values before the analysis. diive has tests with absolute
+   limits, Hampel filters, z-scores, local standard deviation, Local Outlier Factor and
+   others. Each test gives a flag and a filtered series, so you can see which records it
+   removes.
 
-**Flux Post-Processing Chain**
-   For eddy covariance data, diive implements the Swiss FluxNet post-processing
-   workflow: Level 2 (quality flags), Level 3.1 (storage correction), Level 3.2
-   (outlier removal), Level 3.3 (u* filtering), Level 4.1 (gap-filling) and
-   Level 4.2 (NEE partitioning into GPP and RECO).
+**Flux post-processing chain**
+   For eddy covariance data, diive has the post-processing chain of Swiss FluxNet:
+   Level 2 (quality flags), Level 3.1 (storage term), Level 3.2 (outlier removal),
+   Level 3.3 (u* filter), Level 4.1 (gap-filling) and Level 4.2 (partitioning of NEE into
+   GPP and RECO). :doc:`flux_postprocessing` explains the methods. :doc:`command_line`
+   shows how to run the full chain from a site file, without Python code.
 
 Your First Analysis
 ===================
 
-A minimal end-to-end run: load data, remove outliers, engineer features, gap-fill,
-plot.
+A short run from start to end: load the data, remove outliers, make the features, fill the
+gaps and plot the result.
 
 .. code-block:: python
 
@@ -91,14 +94,14 @@ plot.
    dv.plotting.TimeSeries(series=gapfilled).plot(ax=ax)
    plt.show()
 
-``n_estimators=20`` keeps the sample fast. Use a few hundred trees for real work.
+``n_estimators=20`` makes the sample fast. For real data, use some hundred trees.
 
 Working with Data
 =================
 
 **Loading Data**
 
-The example datasets ship with the package and take no arguments:
+The example datasets come with the package. Their loaders have no arguments:
 
 .. code-block:: python
 
@@ -112,19 +115,20 @@ The example datasets ship with the package and take no arguments:
    # CH-LAE flux post-processing chain data, 2016-2017
    df_lae = dv.load_exampledata_parquet_lae()
 
-More loaders for specific file formats (EddyPro, FLUXNET, TOA5, ICOS, generic CSV)
-live in ``diive.configs.exampledata``.
+``diive.configs.exampledata`` has more loaders, for example files in the EddyPro, FLUXNET,
+TOA5, ICOS and generic CSV formats.
 
-For your own data, ``dv.load_parquet`` reads a parquet file and ``dv.ReadFileType``
-reads the supported text formats. Anything pandas can read works too, as long as the
-result ends up with a datetime index.
+For your own data, ``dv.load_parquet`` reads a parquet file and ``dv.ReadFileType`` reads
+the supported text formats. You can also read the data with pandas. The result must have a
+datetime index.
 
 **Data Structure**
 
-diive expects a pandas DataFrame with a datetime index named following the diive
-convention (``TIMESTAMP_MIDDLE``, ``TIMESTAMP_START`` or ``TIMESTAMP_END``).
-All timestamps of a dataset must use the same UTC offset. ``TimestampSanitizer`` checks the naming, detects the time resolution, removes
-duplicates and fills date gaps with NaN rows:
+diive uses a pandas DataFrame with a datetime index. The name of the index tells the
+position of the timestamp in the averaging period: ``TIMESTAMP_MIDDLE``, ``TIMESTAMP_START``
+or ``TIMESTAMP_END``. All timestamps of a dataset must use the same UTC offset.
+``TimestampSanitizer`` checks the name, finds the time resolution, removes duplicates and
+fills date gaps with NaN rows:
 
 .. code-block:: python
 
@@ -146,10 +150,10 @@ Common Workflows
 
 **Workflow 1: Quality Control**
 
-Outlier detectors take a Series, not a DataFrame. Call ``.calc()``, then read the
-results from ``.flag`` (0 = fine, 2 = outlier, NaN = no test possible) and
-``.filteredseries`` (the input with flagged records set to NaN). Chain tests by
-feeding the filtered series of one detector into the next:
+An outlier test takes a Series, not a DataFrame. Call ``.calc()``, then read the results
+from ``.flag`` (0 = good, 2 = outlier, NaN = no test possible) and ``.filteredseries`` (the
+input with the flagged records set to NaN). To use more tests one after the other, give the
+filtered series of one test to the next test:
 
 .. code-block:: python
 
@@ -177,17 +181,18 @@ feeding the filtered series of one detector into the next:
    n_removed = series.notna().sum() - cleaned.notna().sum()
    print(f"{n_removed} of {series.notna().sum()} measured records removed")
 
-``Hampel`` separates daytime and nighttime by default, which is why it needs ``lat``,
-``lon`` and ``utc_offset``: daytime records are compared with the daytime records of the
-window, nighttime records with the nighttime ones. To judge all records together with
-one threshold, pass ``separate_day_night=False``.
+By default, ``Hampel`` tests daytime and nighttime records separately. It compares a
+daytime record with the daytime records of the window, and a nighttime record with the
+nighttime records. For this, it needs ``lat``, ``lon`` and ``utc_offset``. To test all
+records together with one threshold, use ``separate_day_night=False``.
 
-For longer chains with a combined quality flag, use ``StepwiseOutlierDetection``
-from ``diive.preprocessing.outlier_detection`` together with ``dv.qaqc.FlagQCF``.
+For a longer sequence of tests with a combined quality flag, use
+``StepwiseOutlierDetection`` from ``diive.preprocessing.outlier_detection`` together with
+``dv.qaqc.FlagQCF``.
 
 **Workflow 2: Gap-Filling**
 
-Engineer the features once and reuse them across models:
+Make the features one time and use them for all models:
 
 .. code-block:: python
 
@@ -225,22 +230,21 @@ Engineer the features once and reuse them across models:
    flag = rf.results.flag  # 0 = observed, 1 = gap-filled, 2 = fallback
    print(f"{(flag > 0).sum()} of {len(flag)} records filled")
 
-``.run()`` is shorthand for ``.trainmodel()`` followed by ``.fillgaps()``. Results are
-collected in ``.results``: the gap-filled series, the flag, the in-sample scores
-(``.scores``), the held-out scores (``.scores_traintest``), the SHAP feature
-importances and the trained model.
+``.run()`` does ``.trainmodel()`` and then ``.fillgaps()``. ``.results`` holds the
+results: the gap-filled series, the flag, the in-sample scores (``.scores``), the held-out
+scores (``.scores_traintest``), the SHAP feature importances and the trained model.
 
-``.scores_traintest`` comes from artificial gaps with the lengths of the real gaps of the
-target (``test_split='gaps'``, default). The model property ``scores_traintest_by_class_``
-gives the scores per gap length. With ``test_split='random'`` the test records are a random
-share of the complete rows. Their measured neighbours are then in the training data, so the
+By default (``test_split='gaps'``), ``.scores_traintest`` comes from artificial gaps with
+the lengths of the real gaps of the target. The model property ``scores_traintest_by_class_``
+gives the scores per gap length. With ``test_split='random'``, the test records are a random
+part of the complete rows. Their measured neighbours are then in the training data. Thus the
 score is better than the score for real gaps of hours or days.
 
 **Workflow 3: Visualization**
 
-Plot classes are two-phase. The constructor takes data and computation parameters, and
-``plot()`` takes the axes and all styling. Chrome such as title, labels, units, font
-sizes and grid goes through ``FormatStyle``:
+A plot class works in two steps. The constructor takes the data and the calculation
+parameters. ``plot()`` takes the axes and the style. Use ``FormatStyle`` for the title,
+labels, units, font sizes and grid:
 
 .. code-block:: python
 
@@ -268,12 +272,12 @@ sizes and grid goes through ``FormatStyle``:
        ax=ax, agg='median', band='iqr', each_month=True)
    plt.show()
 
-Because ``plot()`` accepts an ``ax``, the same object can be drawn several times with
-different styling, and diive plots can be placed into your own matplotlib figures.
+``plot()`` takes an ``ax``. Thus you can draw the same object more than one time with a
+different style. You can also put diive plots into your own matplotlib figures.
 
 **Workflow 4: Time Series Analysis**
 
-Split a series into trend, seasonal and residual components:
+Divide a series into the trend, the seasonal component and the residual:
 
 .. code-block:: python
 
@@ -293,31 +297,31 @@ Split a series into trend, seasonal and residual components:
    print(stl.summary())
    print(f"Seasonality strength: {stl.seasonality_strength:.3f}")
 
-The components are computed on first access and cached. ``detrend()`` and
-``deseasonalize()`` return the series with one component removed.
+diive calculates the components when you use them first, and keeps them. ``detrend()``
+and ``deseasonalize()`` give the series without one component.
 
 Examples
 ========
 
-The repository ships runnable example scripts under
-`examples/ <https://github.com/holukas/diive/tree/main/examples>`__, grouped by topic:
+The repository has example scripts in
+`examples/ <https://github.com/holukas/diive/tree/main/examples>`__, sorted by topic:
 
 - **visualization**: time series, heatmaps, histograms, diel cycles, ridgelines, wind roses
 - **gapfilling**: Random Forest, XGBoost, MDS, linear interpolation, long-term filling
 - **preprocessing**: outlier detection, corrections, stepwise screening
 - **flux**: post-processing chain, u* threshold detection, NEE partitioning, uncertainty, flux footprint
 - **analysis**: correlation, decomposition, gap statistics, harmonic analysis
-- **times**, **features**, **fits**, **io**, **events**: supporting tools
+- **times**, **features**, **fits**, **io**, **events**: other tools
 
 `examples/CATALOG.md <https://github.com/holukas/diive/blob/main/examples/CATALOG.md>`_
-lists all of them. The same scripts are rendered as a gallery in the built
-documentation.
+lists all of them. The :ref:`Example Gallery <examples_gallery>` shows the same scripts
+with their output.
 
 API Reference
 =============
 
-See the :ref:`API Reference <api_reference>` for the full list of exported symbols,
-with one page per namespace:
+The :ref:`API Reference <api_reference>` lists all public classes and functions, with one
+page per namespace:
 
 - :ref:`dv.outliers <api_outliers>`: detection methods, including ``AbsoluteLimits`` and ``Hampel``
 - :ref:`dv.gapfilling <api_gapfilling>`: ``FeatureEngineer``, ``RandomForestTS``, ``XGBoostTS``, ``FluxMDS``
@@ -339,25 +343,25 @@ Helpful Resources
 Tips
 ====
 
-1. **Sanitize the timestamp first.** Almost every diive workflow assumes a regular,
-   correctly named datetime index.
+1. **Check the timestamp first.** Almost all workflows of diive need a regular datetime
+   index with a correct name.
 
-2. **Engineer features once.** The same engineered DataFrame can feed several
-   gap-filling models, which makes model comparison cheap and fair.
+2. **Make the features one time.** Many gap-filling models can use the same DataFrame of
+   features. The comparison of the models is then fast, and all models get the same input.
 
-3. **Start simple.** Absolute limits catch the obvious problems. Add the
-   statistics-based detectors afterwards and check what each one removes.
+3. **Start with simple tests.** Absolute limits find the large errors. Then add the
+   statistical tests, and look at what each test removes.
 
-4. **Read the docstrings.** Parameters, expected units and the day/night arguments are
-   documented on each class. Units are not validated at runtime.
+4. **Read the docstrings.** The docstring of each class gives the parameters, the units
+   and the day/night arguments. diive does not check the units.
 
-5. **Copy from the examples.** The scripts under ``examples/`` are kept runnable
-   against the current API.
+5. **Copy from the examples.** The scripts in ``examples/`` work with the current version.
 
 Next Steps
 ==========
 
-- Run the quality control workflow above on one of your own variables
-- Browse `examples/ <https://github.com/holukas/diive/tree/main/examples>`__ for your use case
-- Read the :ref:`API Reference <api_reference>` for the full symbol list
-- Check the :ref:`FAQ <faq>` if something does not behave as expected
+- Use the quality control workflow above on one of your own variables.
+- Find a script for your task in `examples/ <https://github.com/holukas/diive/tree/main/examples>`__.
+- To process eddy covariance fluxes from a site file, read :doc:`command_line`.
+- Read the :ref:`API Reference <api_reference>` for all classes and functions.
+- If something does not work as you expect, read the :ref:`FAQ <faq>`.

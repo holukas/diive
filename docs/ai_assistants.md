@@ -7,6 +7,7 @@ chain and reads the results.
 
 You give the instructions in plain language. The assistant works with site files and the diive
 commands, not with free-form Python code. diive checks each site file before a run.
+{doc}`command_line` describes the site file and the commands.
 
 ## What the assistant can do
 
@@ -17,7 +18,7 @@ The server gives the assistant these tools:
 | `inspect_file` | Reads a data file. Gives the number of records, the period, the time resolution, the column names, the flux columns and the driver columns with FLUXNET names | |
 | `list_filetypes` | Lists the file types that diive can read, for `filetype` in the site file | |
 | `config_fields` | Lists each valid setting of a `[flux.<column>]` table with its default and description. Also lists the presets and the format of the site file | |
-| `plan_site_file` | Checks a site file and its input without a run. Gives the levels that will run and each problem that would stop the run | `diive plan` |
+| `plan_site_file` | Checks a site file and its input without a run. Gives the levels that will run and each problem that would stop the run | `diive check` |
 | `run_site_file` | Runs the chain from a site file, optionally up to a given level. Gives a summary of the results | `diive run` |
 | `read_results` | Gives the results per flux: the levels that ran, the USTAR thresholds, the record counts, the annual sums with their range, and the methods text with references | |
 | `diff_runs` | Lists the changes between two runs: settings, versions, input files, thresholds, record counts and annual sums | `diive diff` |
@@ -110,7 +111,7 @@ with the arguments `-m diive.mcpserver`.
   annual sums, USTAR thresholds and the methods text. The tools do not send the data values of
   your files. The assistant sends this information to its provider, as it does with all text in
   the chat.
-- **Long runs.** A full run can take minutes to hours, as a function of the data and the
+- **Long runs.** A full run can take minutes to hours. The time depends on the data and the
   settings. For a first check, tell the assistant to run up to a level (`until`), for example up
   to Level 3.3.
 

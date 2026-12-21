@@ -1,8 +1,10 @@
 # Flux post-processing chain: methods
 
-This page explains the methods of the flux post-processing chain (`diive.flux.postprocessingchain`)
-in more detail than the docstrings: what each step does, why, and what to check. The functions and
-their arguments are in the {doc}`API reference <api_reference>`.
+This page explains the methods of the flux post-processing chain
+(`diive.flux.postprocessingchain`) in more detail than the docstrings. It tells what each step
+does, why, and what to check. The {doc}`API reference <api_reference>` gives the functions and
+their arguments. To run the full chain from a site file with the `diive` command, without Python
+code, see {doc}`command_line`.
 
 The chain follows the levels of the Swiss FluxNet flux processing chain:
 
@@ -16,243 +18,263 @@ The chain follows the levels of the Swiss FluxNet flux processing chain:
 | L4.2 | Partitions NEE into GPP and RECO, and selects the REF of GPP and RECO | `run_level42_partitioning`, `run_level42_ustar_reference` |
 | | Random, USTAR and joint uncertainty | `RandomUncertaintyPAS20`, `JointUncertaintyPAS20` |
 
-Each step takes the chain container and returns a new one, so a step can be repeated without
-running the earlier ones again.
+`run_chain` runs all levels with the settings of a `FluxConfig`. The command `diive run` runs
+`run_chain` from a site file ({doc}`command_line`). Each step takes the chain container and gives
+a new one. Thus you can run a step again without the earlier steps.
 
 (day-and-night)=
 ## Day and night
 
-`init_flux_data` calculates the potential radiation `SW_IN_POT` from the site coordinates and adds
-the day/night flag `NIGHTTIME`: 1 where `SW_IN_POT` is below `nighttime_threshold` (20 W m-2), 0
-elsewhere (`DAYTIME` is the opposite). `SW_IN_POT` is never missing, so every record is day or
-night. All diive steps of the chain use this one flag:
+`init_flux_data` calculates the potential radiation `SW_IN_POT` from the site coordinates. It also
+adds the day/night flag `NIGHTTIME`: 1 where `SW_IN_POT` is below `nighttime_threshold`
+(20 W m-2), 0 at other times. `DAYTIME` is the opposite. `SW_IN_POT` is never missing, so each
+record is day or night. All diive steps of the chain use this one flag:
 
-- the QCF of every level, with `daytime_accept_qcf_below` and `nighttime_accept_qcf_below`;
-- the Level-3.2 tests for day and night, and the tests for negative values at night;
-- the wet-night gap-filling (`run_level41_xgb_wetnight`);
-- the reports that split day and night.
+- the QCF of each level, with `daytime_accept_qcf_below` and `nighttime_accept_qcf_below`
+- the Level-3.2 tests for day and night, and the tests for negative values at night
+- the wet-night gap-filling (`run_level41_xgb_wetnight`)
+- the reports that show day and night separately
 
-`NIGHTTIME` is part of the output (`merged_df()`). The `NIGHT` column of the EddyPro FLUXNET output
-uses another rule; the chain does not use or change it.
+`NIGHTTIME` is part of the output (`merged_df()`). The `NIGHT` column of the EddyPro FLUXNET
+output uses a different rule. The chain does not use or change it.
 
-The published methods keep their own night, with the measured `SW_IN`, so that their results stay
-the same as in ONEFlux and REddyProc: the USTAR detection, the MDS gap-filling and the
-partitioning. Their thresholds are in their docstrings.
+The published methods keep their own definition of night, with the measured `SW_IN`. Thus their
+results stay the same as in ONEFlux and REddyProc. These methods are the USTAR detection, the
+MDS gap-filling and the partitioning. Their docstrings give their thresholds.
 
 (storage-term)=
 ## Level 3.1: storage term
 
-The storage term is added to the measured flux (`FC + SC_SINGLE` gives `NEE`). A single-point
-storage term is the change in the concentration at the measurement height between two consecutive
-records, times the height of the air column below. It is only as good as the concentration, so
-`run_level31` can screen it in two steps before it is added. The values both steps remove are
-filled with a rolling median, as missing values are, so every measured flux keeps a storage term.
-The flag column `FLAG_..._ISFILLED` records what happened to each value: 0 measured, 1 filled
-because missing, 2 replaced by a spike block mean, 3 discarded next to a gap or at an invalid
-concentration reading and filled.
+The chain adds the storage term to the measured flux (`FC + SC_SINGLE` gives `NEE`). A
+single-point storage term is the change of the concentration at the measurement height between
+two consecutive records, times the height of the air column below. Its quality is that of the
+concentration. Thus `run_level31` can screen it in two steps before it adds it. A rolling median
+fills the values that the two steps remove, as it fills missing values. Thus each measured flux
+keeps a storage term. The flag column `FLAG_..._ISFILLED` tells what happened to each value:
+
+- 0: measured
+- 1: filled, because the value was missing
+- 2: replaced by the mean of a spike block
+- 3: removed next to a gap or at a concentration value that is not valid, then filled
 
 (storage-restarts)=
 ### Next to gaps in the concentration
 
-Option `concentration_col`, e.g. `'CO2_MOLAR_DENSITY'`.
+Option `concentration_col`, for example `'CO2_MOLAR_DENSITY'`.
 
-After a signal loss an analyser can restart with readings far from the real concentration and
-return to it over several hours. Before a signal loss it can drift away in the same way. The
-storage term needs the concentration of two consecutive records, so the jump across the gap is
-never counted, while the return or the drift is: it enters the storage term as a large flux of one
-sign. Over years these one-sided changes add up to a storage term that no longer sums to about
-zero, and they shift the annual sums of the flux.
+After a signal loss, an analyser can start again with values far from the real concentration. It
+then goes back to the real concentration over some hours. Before a signal loss, it can move away
+from the real value in the same way. The storage term needs the concentration of two consecutive
+records. Thus the jump across the gap does not count, but the return or the drift does. It goes
+into the storage term as a large flux with one sign. Over years, these changes with one sign add
+up. The storage term then does not sum to about zero, and the annual sums of the flux change.
 
-For each record next to a gap, the screening asks whether the concentration is normal: within
-`n_sigma` (3) robust standard deviations (1.4826 times the median absolute deviation) of the median
-concentration at the same time of day, over `window_days` (7) days on either side. After a gap, the
-storage values up to and including the first normal record are discarded: the first normal record
-still uses the concentration before it. Before a gap (`before_gaps`, on by default), the records
-outside the band are discarded. At most `max_records` (48) records are discarded per gap. Settings
-go into `restart_screening`.
+For each record next to a gap, the screening tests if the concentration is normal. The normal
+range is `n_sigma` (3) robust standard deviations around the median concentration at the same
+time of day, over `window_days` (7) days on each side. The robust standard deviation is 1.4826
+times the median absolute deviation.
 
-Some readings are known to be wrong before any test. An open-path analyser with a wet or blocked
-optical path can read tens of ppm too high. The episode usually ends in a gap, and after the gap the
-reading returns to the real concentration over a few records. That decay is slow enough to stay
-inside the band, so the screening above accepts it, and it enters the storage term as a one-sided
-flux. Two options handle this:
+- After a gap, the screening removes the storage values up to and including the first normal
+  record. The first normal record still uses the concentration before it.
+- Before a gap (`before_gaps`, on by default), it removes the records outside the range.
+- It removes a maximum of `max_records` (48) records per gap.
 
-- `concentration_valid`: a boolean column of the input (True = valid). Readings marked False count
-  as missing. The storage values that use them, their own and that of the next record, are
-  discarded (flag 3), and the screening above treats them as part of a gap. Where a run of such
-  values lies between two valid readings, it is replaced by its mean: the measured values of the
-  run sum to the change between the two valid readings, so the invalid readings cancel out and the
-  sum is kept, as with a linear interpolation of the concentration. A run next to a gap is filled
-  with the rolling median; filling all of them that way would add the positive median of the night
-  to the sum. Build the
-  mask from what marks the problem at the site, e.g. the AGC of an LI-7500, rain in the previous
-  hours, or saturated air.
-- `restart_screening={'skip_after_gaps': n}`: the first n readings after each gap count as missing
-  too.
+The settings go into `restart_screening`.
 
-`storage_invalid_` lists the readings set aside. Check the cumulative storage term again with
-`plot_screening`.
+Some values are known to be wrong before a test. An open-path analyser with a wet or blocked
+optical path can show tens of ppm too much. Usually, a gap follows. After the gap, the value goes
+back to the real concentration over some records. This decrease is slow, so it stays inside the
+range, and the screening above accepts it. It then goes into the storage term as a flux with one
+sign. Two options are for this problem:
 
-Check the result with `plot_screening`: the cumulative storage term at measured fluxes should
-stay near zero over a year. What remains of a drift usually lies in periods where the analyser was
-failing for weeks; the fluxes of such periods are removed by the quality flags anyway, so their
-storage term does not enter the flux.
+- `concentration_valid`: a boolean column of the input (True = valid). Values marked False count
+  as missing. The chain removes the storage values that use them, their own and that of the next
+  record (flag 3). The screening above handles them as part of a gap. A run of such values
+  between two valid values gets the mean of the run. The measured values of the run sum to the
+  change between the two valid values. Thus the values that are not valid cancel out, and the
+  sum stays the same, as with a linear interpolation of the concentration. A run next to a gap
+  gets the rolling median. If all runs got the rolling median, the positive median of the night
+  would go into the sum. Make the mask from a signal that shows the problem at the site.
+  Examples are the AGC of an LI-7500, rain in the hours before, or saturated air.
+- `restart_screening={'skip_after_gaps': n}`: the first n values after each gap also count as
+  missing.
+
+`storage_invalid_` lists the values that the chain did not use. Look at the cumulative storage
+term again with `plot_screening`.
+
+Check the result with `plot_screening`. Over a year, the cumulative storage term at the measured
+fluxes must stay near zero. A remaining drift is usually in periods where the analyser did not
+work correctly for weeks. The quality flags remove the fluxes of such periods, so their storage
+term does not go into the flux.
 
 (storage-spikes)=
 ### Spikes
 
 Option `screen_storage_term=True`.
 
-A spike in the storage term would turn a good flux record into an outlier that Level 3.2 removes,
-so the flux record would be lost. The spikes are found with a Hampel filter on the double
-differences of the storage term (13 days, 5.5 sigma, one pass). Only isolated spikes are replaced:
-a run of more than `max_run` (3) spikes in a row is a noisy period, not a spike, and stays as
-measured. The double difference also flags the record next to a spike on either side, so the two
-end records of a flagged run of three or more count as neighbours, not as spikes. Each run, together with one record on either side, is replaced by the mean of its
-measured values. The storage term is the change in concentration, so the sum over such a block is
-the real concentration change across it; keeping the sum keeps the storage term balanced, and a
-single spike is spread over three records and a concentration spike (+X, then -X) over four.
+A spike in the storage term can change a good flux record into an outlier, and Level 3.2 then
+removes the flux record. A Hampel filter on the double differences of the storage term finds the
+spikes (13 days, 5.5 sigma, one pass). The chain replaces only isolated spikes. A run of more
+than `max_run` (3) spikes is a noisy period, not a spike, and stays as measured. The double
+difference also flags the record next to a spike on each side. Thus in a flagged run of three or
+more records, the two records at the ends count as neighbours, not as spikes.
 
-In `plot_screening`, the mean daily cycle should stay positive at night and dip in the morning,
-when the CO2 that built up overnight is released. The spikes should spread over the day with both
-signs; a cluster of negative spikes in the morning would mean that real release was replaced.
+The chain replaces each run, together with one record on each side, by the mean of its measured
+values. The storage term is a change of concentration. Thus the sum over such a block is the real
+change of concentration across the block. The sum stays the same, so the storage term stays
+balanced. A single spike goes to three records, and a concentration spike (+X, then -X) goes to
+four records.
+
+In `plot_screening`, the mean daily cycle must stay positive at night and go down in the morning,
+when the CO2 of the night goes out. The spikes must be spread over the day, with both signs. Many
+negative spikes in the morning tell that the chain replaced real release of CO2.
 
 (outlier-tests)=
 ## Level 3.2: outlier tests
 
-`make_level32_detector` returns a `StepwiseOutlierDetection` for the flux. Each test draws its
-plot first and removes nothing until it is accepted with `addflag()`. A record counts for the
-first accepted test that removed it, and each test runs on what the earlier ones kept.
+`make_level32_detector` gives a `StepwiseOutlierDetection` for the flux. Each test first shows
+its plot. It removes nothing until you accept it with `addflag()`. A removed record counts for the
+first accepted test that removed it. Each test runs on the records that the earlier tests kept.
 `showplot_overview` shows all removals by test, month and hour.
 
 (abslim)=
 ### Absolute limits
 
-`flag_outliers_abslim_test` removes values outside fixed limits. It catches extreme values in
-periods that the Hampel filters cannot judge, because the bad values fill their window.
+`flag_outliers_abslim_test` removes values outside fixed limits. It finds extreme values in
+periods where the Hampel filters cannot find them, because the bad values fill the window.
 
 (hampel-double-differences)=
 ### Hampel filter on double differences
 
-`flag_outliers_hampel_test(use_differencing=True)` compares each record with its neighbours: the
-double difference of a record is large when the record differs from both. A record is removed
-when its double difference lies more than `n_sigma` robust standard deviations from the median of
-the window, similar to the despiking of Papale et al. (2006). It finds single spikes. A record whose neighbours are missing has no double difference
-and is not tested, so runs of two values between gaps pass.
+`flag_outliers_hampel_test(use_differencing=True)` compares each record with its neighbours. The
+double difference of a record is large when the record is different from both neighbours. The
+test removes a record when its double difference is more than `n_sigma` robust standard
+deviations from the median of the window. This is similar to the despiking of Papale et al.
+(2006). The test finds single spikes. A record without neighbours has no double difference, and
+the test does not test it. Thus runs of two values between gaps stay.
 
 (hampel-time-of-day)=
 ### Hampel filter per time of day
 
 `flag_outliers_hampel_test(by_time_of_day=True)` compares each value with the values of the same
-half-hour, and of `time_of_day_slots` half-hours before and after it, over the window. It finds
-values that are wrong for their time of day, such as noon-like uptake at sunrise, and runs of high
-values that the double differences do not catch. A record with fewer than `min_records` values in
-its pool is not tested.
+half-hour over the window. It also uses `time_of_day_slots` half-hours before and after it. It
+finds values that are wrong for their time of day, for example an uptake as at noon at sunrise.
+It also finds runs of high values that the double differences do not find. A record with fewer
+than `min_records` values in its pool is not tested.
 
 (negative-nighttime)=
 ### Negative values at night
 
-At night there is no photosynthesis, so the flux is respiration and its true value is zero or
-above. Random noise around a small respiration still pushes some records below zero, so a negative
-value is plausible if it lies within a few times the noise of zero. Removing every negative value
-would cut off one side of the noise and raise the nighttime flux. `flag_outliers_negative_night_test`
-therefore removes only nighttime values below `-z` times an uncertainty. Daytime values are not
-tested, because by day both signs are real, and high nighttime values are real respiration. Night is
-the chain's `NIGHTTIME` flag, as for the QCF.
+At night there is no photosynthesis. The flux is respiration, and its true value is zero or more.
+Random noise around a small respiration still makes some records negative. Thus a negative value
+is possible if it is within a few times the noise of zero. If the test removed all negative
+values, it would remove one side of the noise, and the nighttime flux would increase. Thus
+`flag_outliers_negative_night_test` removes only nighttime values below `-z` times an
+uncertainty. It does not test daytime values, because by day both signs are real. It also does
+not remove high nighttime values, because they are real respiration. Night is the `NIGHTTIME`
+flag of the chain, as for the QCF.
 
-`nighttime_uncertainty` gives four uncertainties to choose from:
+`nighttime_uncertainty` selects one of four uncertainties:
 
-- `FS`: the uncertainty EddyPro reports for each half-hour. It covers only the sampling error of
-  that half-hour's covariance (Finkelstein and Sims 2001), so it is small.
-- `PAS20`: the random uncertainty of FLUXNET2015 and ONEFlux (Pastorello et al. 2020), the spread
-  of measured fluxes under similar conditions within days of each record. It also holds real
-  differences between the fluxes, so it is a generous estimate of the random error.
+- `FS`: the uncertainty that EddyPro gives for each half-hour. It is only the sampling error of
+  the covariance of that half-hour (Finkelstein and Sims 2001), so it is small.
+- `PAS20`: the random uncertainty of FLUXNET2015 and ONEFlux (Pastorello et al. 2020). It is the
+  spread of the measured fluxes under similar conditions in the days around each record. It also
+  contains real differences between the fluxes, so it is a large estimate of the random error.
 - `MAX`: the larger of the two for each record.
-- `POOLED`: the robust spread (1.4826 times the median absolute deviation) of all nighttime values
-  within `pooled_days` (15) days on either side.
+- `POOLED`: the robust spread (1.4826 times the median absolute deviation) of all nighttime
+  values within `pooled_days` (15) days on each side.
 
-The per-record uncertainties fail where they are needed most. PAS20 is the spread of similar
-fluxes, so in a short noisy stretch, for example while an analyser fails, the bad values widen
-their own uncertainty and pass the test. The pooled spread does not depend on the records next to
-a value: a few bad values hardly move the median of a month of nights. It holds the real
-night-to-night variation of respiration besides the random error, so it is larger than the noise,
-and a value below about four times it cannot come from noise. The plot reports how many removals
-noise alone would explain.
+The uncertainties per record fail where they are most necessary. PAS20 is the spread of similar
+fluxes. In a short noisy period, for example when an analyser fails, the bad values increase
+their own uncertainty and pass the test. The pooled spread does not change with the records next
+to a value: a few bad values do not move the median of a month of nights much. It contains the
+real changes of respiration from night to night, and the random error. Thus it is larger than the
+noise, and noise cannot make a value below about four times this spread. The plot tells how many
+removals noise alone can explain.
 
-Compute the uncertainties after the other tests are accepted, so that outliers do not widen them.
+Calculate the uncertainties after you accept the other tests. Then outliers do not increase them.
 
 (negative-nights)=
 ### Nights shifted below zero
 
-The per-record test lets through a night that is shifted below zero as a whole, by a few units:
-each record lies within a few uncertainties of zero, but the night cannot. An open-path analyser in
-fog or rime does this for hours. `flag_outliers_negative_nights_test` therefore tests whole nights:
-it removes every record of a night whose median lies below `-z` standard errors of that median,
-`-z * sqrt(pi / 2) * sigma / sqrt(n)`, where `sigma` is the median uncertainty of the night's
-records and `n` their number. With a true value of zero or more, noise alone puts a night median
-there with a probability of at most Phi(-z). A night runs from noon to noon and is labelled with the
-date of its evening; nights with fewer than `min_records` (6) values are not tested. Use the same
-uncertainty as for the per-record test, for example the pooled spread.
+The test per record does not find a night that is shifted below zero as a whole, by a few units.
+Each record is within a few uncertainties of zero, but the full night cannot be. An open-path
+analyser in fog or rime can do this for hours. Thus `flag_outliers_negative_nights_test` tests
+full nights. It removes all records of a night if the median of the night is below `-z` standard
+errors of that median. This limit is `-z * sqrt(pi / 2) * sigma / sqrt(n)`. Here `sigma` is the median
+uncertainty of the records of the night, and `n` is their number. If the true value is zero or
+more, the probability that noise alone puts the median of a night there is Phi(-z) or less.
 
-An error shared by all records of a night does not average out, for example the error of a bias
-correction applied to the flux of an open-path analyser. `systematic` adds it in quadrature to the
-standard error, `sqrt((sqrt(pi / 2) * sigma / sqrt(n)) ** 2 + systematic ** 2)`; the default of 0
-leaves the random part alone. If the records of a night are autocorrelated, widen `sigma` by
-`sqrt((1 + r) / (1 - r))` for a lag-1 autocorrelation `r`: the standard error is then that of
-`n (1 - r) / (1 + r)` independent records.
+A night goes from noon to noon and has the date of its evening. Nights with fewer than
+`min_records` (6) values are not tested. Use the same uncertainty as for the test per record, for
+example the pooled spread.
+
+Some errors are the same for all records of a night, and they do not average out. An example is
+the error of a bias correction of the flux of an open-path analyser. `systematic` adds this error
+in quadrature to the standard error, `sqrt((sqrt(pi / 2) * sigma / sqrt(n)) ** 2 + systematic **
+2)`. The default of 0 keeps only the random part. If the records of a night are autocorrelated,
+make `sigma` larger by `sqrt((1 + r) / (1 - r))` for a lag-1 autocorrelation `r`. The standard
+error is then that of `n (1 - r) / (1 + r)` independent records.
 
 (ustar-filter)=
 ## Level 3.3: USTAR filter
 
 `run_level33_constant_ustar` removes records with weak turbulence, where the friction velocity
-(USTAR) is below a threshold, by day and by night, as ONEFlux does. Records without USTAR are
-removed too. Unlike ONEFlux, the first record above the threshold after a period below it is kept.
-Each threshold is one scenario, usually the 16th, 50th and 84th percentile of a threshold detection.
-From here on each scenario has its own series, so `data.filteredseries` is empty.
+(USTAR) is below a threshold. It removes them by day and by night, as ONEFlux does. It also
+removes records without USTAR. Different from ONEFlux, it keeps the first record above the
+threshold after a period below it. Each threshold is one scenario, usually the 16th, 50th and
+84th percentile of a threshold detection (`run_level33_ustar_detection`). From this level on,
+each scenario has its own series, so `data.filteredseries` is empty.
 
 (gapfilling-input)=
 ### Records for gap-filling and highest-quality records
 
-After Level 3.3 every measured record that failed a test or the USTAR filter is removed. The
-records left depend on the USTAR scenario and on the quality flags accepted by day and by night
-(`daytime_accept_qcf_below`, `nighttime_accept_qcf_below`; with 2, QCF 0 and 1 are kept). They are
-what the gap-filling starts from: columns ending in `_L3.3_<scenario>_QCF`. The highest-quality
-records, QCF 0, passed every test without a warning; use them for analyses that need measured
-values only: columns ending in `_L3.3_<scenario>_QCF0`. `report_gapfilling_input`,
-`plot_gapfilling_input` (heatmaps) and `plot_gapfilling_input_timeseries` show both,
-`report_gaps` the gaps left.
+After Level 3.3, the chain has removed all measured records that failed a test or the USTAR
+filter. The records that stay depend on the USTAR scenario and on the quality flags that the
+chain accepts by day and by night (`daytime_accept_qcf_below`, `nighttime_accept_qcf_below`). With
+2, the chain keeps QCF 0 and 1. The gap-filling starts from these records, in the columns that
+end in `_L3.3_<scenario>_QCF`.
 
-In `run_chain` one method is the main gap-filling method, `FluxConfig.gapfill_main`: XGBoost
-by default, MDS in the presets `'oneflux-1.3.7'` and `'reddyproc-1.3.4'`. The partitioning, the
-annual budget and its random error use the main method. MDS, random forest and XGBoost can run as
-extra methods (`gapfill_mds`, `gapfill_rf`, `gapfill_xgb`, `gapfill_xgb_wetnight`). Their
-gap-filled series and annual sums are there for comparison. `data.main_gapfill_method()` gives
-the main method of a result.
+The highest-quality records (QCF 0) passed all tests without a warning. Use them for analyses
+that need only measured values, in the columns that end in `_L3.3_<scenario>_QCF0`.
+`report_gapfilling_input`, `plot_gapfilling_input` (heatmaps) and
+`plot_gapfilling_input_timeseries` show both. `report_gaps` shows the gaps that are left.
+
+In `run_chain`, one method is the main gap-filling method, `FluxConfig.gapfill_main`. It is
+XGBoost by default and MDS in the presets `'oneflux-1.3.7'` and `'reddyproc-1.3.4'`. The
+partitioning, the annual budget and its random error use the main method. MDS, random forest and
+XGBoost can also run as extra methods (`gapfill_mds`, `gapfill_rf`, `gapfill_xgb`,
+`gapfill_xgb_wetnight`). Their gap-filled series and annual sums are for comparison.
+`data.main_gapfill_method()` gives the main method of a result.
 
 (xgboost-gapfilling)=
 ## Level 4.1: gap-filling with XGBoost
 
-`run_level41_xgb` (and `run_level41_rf` for a random forest) gives each year its own model for each
-USTAR scenario, trained on that year and its two neighbouring years. The features are the meteo
-drivers and features engineered from them (lags, rolling statistics, timestamp terms).
+`run_level41_xgb` gives each year its own model for each USTAR scenario. `run_level41_rf` does the
+same with a random forest. The model of a year trains on that year and its two neighbouring
+years. The features are the meteorological drivers and features made from them (lags, rolling
+statistics, timestamp terms).
 
-- **Feature selection.** SHAP values select the features: a feature is kept if it is clearly more
-  important than a random variable. With `shared_features=True` every scenario then uses the
-  features that any scenario selected, so the scenarios differ in their records, not in their
-  features.
-- **Training and test.** 75 % of the complete records train the model, the other 25 % test it
-  (`test_size`). The test records are artificial gaps with the lengths of the real gaps
-  (`test_split='gaps'`, default, see [Test records from artificial gaps](test-gaps)) or a random
-  share of the complete records (`test_split='random'`). The number of trees is either chosen once for
-  all models by blocked cross-validation (`n_estimators_cv`, see below) or by early stopping for
-  each model on 10 % of its training records, up to `n_estimators`.
-- **Final fit.** The gaps are filled by a model refitted on all complete records with the number of
-  trees early stopping chose. Its scores on all measured records are therefore in-sample; the
-  held-out test scores describe the fit.
-- **Fallback.** Where a driver is missing, a second model on timestamp features fills the record.
+- **Feature selection.** SHAP values select the features. The model keeps a feature if it is
+  clearly more important than a random variable. With `shared_features=True`, each scenario then
+  uses all features that one or more scenarios selected. Thus the scenarios have different
+  records, but the same features.
+- **Training and test.** 75 % of the complete records train the model, and the other 25 % test
+  it (`test_size`). The test records are artificial gaps with the lengths of the real gaps
+  (`test_split='gaps'`, default, see [Test records from artificial gaps](test-gaps)), or a random
+  part of the complete records (`test_split='random'`). The number of trees comes from one of
+  two methods. Blocked cross-validation selects one number for all models (`n_estimators_cv`,
+  see below). Or early stopping selects a number for each model, on 10 % of its training
+  records, up to `n_estimators`.
+- **Final fit.** A model refitted on all complete records fills the gaps, with the selected
+  number of trees. Thus its scores on all measured records are in-sample. The test scores
+  on the held-out records describe the fit.
+- **Fallback.** Where a driver is missing, a second model with timestamp features fills the
+  record.
 
-`report_model_overview` lists for each year the years it was trained on, the features, the
-training and test records, the trees, the test scores and the fallback records.
+`report_model_overview` gives for each year: the training years, the features, the training and
+test records, the trees, the test scores and the fallback records.
 
 (test-gaps)=
 ### Test records from artificial gaps
@@ -261,27 +283,29 @@ Option `test_split` of `run_level41_xgb` and `run_level41_rf`, default `'gaps'`.
 
 In a random split of single records (`test_split='random'`), the measured neighbours of most test
 records are in the training data. The test score is then better than the score for real gaps,
-which are hours or days long. At 8 sites from subarctic to tropical (3 years each, XGBoost with
-the feature set of the composable chain example), the RMSE of the random split was 1 % to 23 %
-lower than with artificial gaps, median 10 %.
+which are hours or days long. A comparison of the two splits at 8 sites from subarctic to
+tropical used 3 years per site and XGBoost with the features of the composable chain example. The
+RMSE of the random split was 1 % to 23 % lower than with artificial gaps, median 10 %.
 
-With `test_split='gaps'` the test records are artificial gaps, as in Irvin et al. (2021):
+With `test_split='gaps'`, the test records are artificial gaps, as in Irvin et al. (2021):
 
-1. The gap lengths are drawn from the real gaps of the middle USTAR scenario, up to 14 days.
+1. The gap lengths come from the real gaps of the middle USTAR scenario, up to 14 days.
 2. Each artificial gap goes to a random position. It does not overlap another artificial gap,
    but it can touch or overlap real gaps.
-3. The measured records inside the artificial gaps are the test records, 25 % of the measured
+3. The measured records in the artificial gaps are the test records, 25 % of the measured
    records (`test_size`).
 
-All yearly models of all USTAR scenarios hold out the same test records. A model sees an
-artificial gap and the real gaps next to it as one gap, and the scores per gap length use the
-length of this merged gap. `report_traintest_scores_by_gap_length` shows the RMSE, MAE and bias
-for gaps of 1 record, up to 6 h, 6 h to 1 d and longer than 1 d, by day and night (`NIGHTTIME`).
+All yearly models of all USTAR scenarios use the same test records. A model sees an artificial gap
+and the real gaps next to it as one gap. The scores per gap length use the length of this merged
+gap. `report_traintest_scores_by_gap_length` shows the RMSE, MAE and bias for four classes: gaps
+of 1 record, up to 6 h, 6 h to 1 d and longer than 1 d. It shows day and night (`NIGHTTIME`)
+separately.
 
-Artificial gaps fall at random times, but real gaps are more frequent at night. Report the day
-and night scores separately for this reason. The final model trains on all complete records, so
-the gap-filled values change only through the steps that use the training records: the feature
-selection, early stopping and the blocked cross-validation of the trees.
+Artificial gaps are at random times, but real gaps occur more frequently at night. For this
+reason, report the scores for day and night separately. The final model trains on all complete
+records. Thus the test records change the gap-filled values only through the steps that use the
+training records: the feature selection, the early stopping and the blocked cross-validation of
+the trees.
 
 (tree-selection)=
 ### Number of trees from blocked cross-validation
@@ -289,136 +313,163 @@ selection, early stopping and the blocked cross-validation of the trees.
 Option `n_estimators_cv=True` of `run_level41_xgb`.
 
 After the feature selection, XGBoost is cross-validated on the training records of each yearly
-pool of one USTAR scenario (the middle one by default). The folds hold out whole blocks of days
-(`block_days`, 14) instead of single records, and the error on the held-out blocks is recorded
-after every tree. The error first falls as trees are added, reaches a minimum, and then rises
-again slowly: the extra trees fit patterns that help with single missing records but not with
-gaps of days. The number of trees is the minimum of the median error curve of all pools,
-rounded to ten (with `tolerance` above zero, the smallest number within that fraction of the
-minimum). Every year and scenario is then trained with that fixed number and no early stopping. `n_estimators` sets the largest
-number tested. The test records are not used, so the test scores stay out-of-sample.
+pool of one USTAR scenario (by default the middle scenario). The folds hold out full blocks of
+days (`block_days`, 14), not single records. The error on the held-out blocks is recorded after
+each tree. As trees are added, the error first decreases, then gets to a minimum, and then
+increases slowly again. The extra trees fit patterns that help with single missing records, but
+not with gaps of days.
 
-Compared with early stopping for each model, this has five advantages:
+The number of trees is the minimum of the median error curve of all pools, rounded to ten. With a
+`tolerance` above zero, it is the smallest number within that fraction of the minimum. All years
+and scenarios then train with that fixed number and without early stopping. `n_estimators` sets
+the largest number that is tested. The cross-validation does not use the test records, so the
+test scores stay out-of-sample.
 
-1. **No random undersized models.** With early stopping, each model picks its own number of
-   trees on a small random validation set, and a few unusual records in that set can stop the
-   training far too early. Such a model fits worse than its neighbours, and its annual sum can
-   fall out of line with the other years and scenarios. With one fixed number this cannot
-   happen.
-2. **Cleaner scenario differences.** All years and USTAR scenarios get the same model size. The
-   scenarios then differ only in the records the USTAR filter keeps, not in the size of their
-   models, so the USTAR uncertainty reflects the threshold and the scenarios keep their order.
+Compared with early stopping for each model, this method has five advantages:
+
+1. **No random small models.** With early stopping, each model selects its own number of trees on
+   a small random validation set. A few unusual records in that set can stop the training much too
+   early. Such a model fits less well than its neighbours, and its annual sum can be different
+   from the other years and scenarios. With one fixed number, this cannot occur.
+2. **Clearer differences between the scenarios.** All years and USTAR scenarios get the same model
+   size. The scenarios are then different only in the records that the USTAR filter keeps, not in
+   the size of their models. Thus the USTAR uncertainty shows the effect of the threshold, and the
+   scenarios keep their order.
 3. **Tuned for real gaps.** Half-hourly fluxes are autocorrelated. In a random split of single
-   records, the neighbours of almost every held-out record are in the training data, so the
-   number of trees is tuned for short, easy gaps. Held-out blocks of days look like real gaps.
-4. **A score for long gaps.** The error on the held-out blocks is reported next to the test
-   score of the models (`report_tree_selection`). It shows how much worse the model fills gaps of days to
-   weeks, which decide the annual sums.
+   records, the neighbours of almost all held-out records are in the training data. Thus the
+   number of trees is tuned for short, easy gaps. Held-out blocks of days are similar to real
+   gaps.
+4. **A score for long gaps.** `report_tree_selection` gives the error on the held-out blocks next
+   to the test score of the models. It shows how much less well the model fills gaps of days to
+   weeks. These gaps have the largest effect on the annual sums.
 5. **One documented choice.** One number with its error curve (`plot_tree_selection`) replaces a
-   separate, unreported choice for every model, which makes the setting easier to report and to
-   reproduce.
+   separate choice for each model that nobody reports. Thus the setting is easier to report and
+   to reproduce.
 
-It costs the run time of the cross-validation, a few minutes for a record of ten years. Each
-year still has a single model, so some model variance remains in the sums.
-`report_gapfilling_feature_importances` and `plot_feature_ranks_per_year` show which features
-carry the models.
+The cost is the run time of the cross-validation, a few minutes for ten years of data. Each year
+still has a single model, so some model variance stays in the sums.
+`report_gapfilling_feature_importances` and `plot_feature_ranks_per_year` show which features the
+models use most.
 
 (wetnight-gapfilling)=
 ### Wet nights of an open-path analyser
 
 `run_level41_xgb_wetnight`, class `LongTermGapFillingXGBoostWetNightTS`.
 
-An open-path analyser cannot measure in rain and fog. XGBoost learns these nights only from the few
-humid nights the analyser did measure, and from drivers such as a VPD near zero that they share
-with calm foggy nights of low flux. It then fills the wet night gaps too low. At night, NEE is
-respiration, which a temperature response fitted to the dry nights describes without these drivers.
+An open-path analyser cannot measure in rain and fog. XGBoost learns these nights only from the
+few humid nights that the analyser measured. It also learns from drivers that these nights share
+with calm foggy nights of low flux, for example a VPD near zero. Thus it fills the gaps of wet
+nights with values that are too low. At night, NEE is respiration. A temperature response fitted
+to the dry nights describes it without these drivers.
 
-- **XGBoost first.** All gaps are filled as by `run_level41_xgb`, with the same features, training
-  records and yearly models.
-- **Then the wet night gaps.** The night gaps marked as wet are filled from a Lloyd-Taylor model
-  (Lloyd and Taylor 1994) fitted to the measured dry nights of the same year: E0 per year, the
-  reference respiration at 15 °C per month, or per year where a month has fewer than `min_records`
-  dry nights. A year with fewer dry nights than that keeps the XGBoost fill.
-- **Wet is the caller's choice.** `wet` (and optionally `dry`) are boolean series or columns, for
-  example rain in the previous hours, a wet-window signal of the analyser or an overcast sky. Night
-  is the night flag of the chain, `NIGHTTIME` (see "Day and night" above).
-- **Output.** The columns end in `_gfXGWN`, so the method can run next to `run_level41_xgb`
-  (`_gfXG`) and the two fills can be compared. The flag is 0 measured, 1 XGBoost, 2 fallback and 3 a
-  wet night gap filled from the Lloyd-Taylor model. `wetnight_params_` holds E0, the yearly
-  reference respiration and the number of dry nights of each year.
+- **XGBoost first.** The method fills all gaps as `run_level41_xgb` does, with the same features,
+  training records and yearly models.
+- **Then the gaps of wet nights.** A Lloyd-Taylor model (Lloyd and Taylor 1994) fills the night
+  gaps that are marked as wet. The model is fitted to the measured dry nights of the same year:
+  E0 per year, and the reference respiration at 15 °C per month. Where a month has fewer than
+  `min_records` dry nights, the reference respiration is per year. A year with fewer dry nights
+  than that keeps the XGBoost fill.
+- **You define wet.** `wet` (and optionally `dry`) are boolean series or columns. Examples are
+  rain in the hours before, a signal of a wet analyser window or an overcast sky. Night is the
+  night flag of the chain, `NIGHTTIME` (see [Day and night](day-and-night)).
+- **Output.** The columns end in `_gfXGWN`. Thus the method can run next to `run_level41_xgb`
+  (`_gfXG`), and you can compare the two fills. The flag is 0 measured, 1 XGBoost, 2 fallback and
+  3 a gap of a wet night filled from the Lloyd-Taylor model. `wetnight_params_` holds E0, the
+  yearly reference respiration and the number of dry nights of each year.
 - **In `run_chain`.** Set `FluxConfig(gapfill_xgb_wetnight=True, wetnight_wet='WET')`, with
-  `wetnight_ta` (default `mds_ta`) and optionally `wetnight_dry` and `wetnight_min_records`. It uses
-  the same features and settings as `gapfill_xgb`. `partition_gapfill_method='xgbwn'` partitions
-  this fill.
-- **Example.** `examples/gapfilling/gapfill_xgboost_wetnight.py` compares the fill with plain
-  long-term XGBoost.
+  `wetnight_ta` (default `mds_ta`) and optionally `wetnight_dry` and `wetnight_min_records`. It
+  uses the same features and settings as `gapfill_xgb`. `partition_gapfill_method='xgbwn'`
+  partitions this fill. `gapfill_main='xgbwn'` makes it the main method.
+- **Example.** `examples/gapfilling/gapfill_xgboost_wetnight.py` compares the fill with
+  long-term XGBoost without the wet-night step.
 
 (mds-gapfilling)=
 ## Level 4.1: gap-filling with MDS
 
-`run_level41_mds` uses marginal distribution sampling (Reichstein et al. 2005): each gap is filled
-with the mean of measured fluxes under similar conditions (incoming radiation, air temperature and
-VPD within set tolerances), in a time window that widens until enough similar records are found.
-`mode='diive'` uses the windows of ONEFlux and takes the symmetric mean of Vekuri et al. (2023) by
-day; `mode='oneflux'` reproduces ONEFlux. `fill_long_gaps=True` fills every gap, also long ones,
-for products that need complete years. With the QC flags of the drivers (`swin_qc`, `ta_qc`,
-`vpd_qc`) only measured driver values count as similar. MDS predicts each measured record without
-using it, so its scores are out-of-sample.
+`run_level41_mds` uses marginal distribution sampling (Reichstein et al. 2005). MDS fills each gap
+with the mean of the measured fluxes under similar conditions: incoming radiation, air
+temperature and VPD within set tolerances. The time window increases until it contains sufficient
+similar records.
 
-MDS accepts a mean of as few as two similar records (`avg_min_n_vals`, as in ONEFlux). In a long
-gap the window can hold only a few records from the gap's edges, and a few bad values among them
-set the fill for days. The fill flag encodes the method and the window, `method * 1000 + days`, so
-a long run of the same value with a high window shows where this happened.
+- `mode='diive'` (default) uses the windows of ONEFlux and, by day, the symmetric mean of Vekuri
+  et al. (2023).
+- `mode='oneflux'` reproduces ONEFlux.
+- `mode='reddyproc'` uses the rules of REddyProc.
+
+`fill_long_gaps=True` fills all gaps, also long gaps, for products that need complete years. With
+the QC flags of the drivers (`swin_qc`, `ta_qc`, `vpd_qc`), only measured driver values count as
+similar. In `mode='diive'`, MDS predicts each measured record without that record, so its scores
+are out-of-sample.
+
+MDS accepts a mean of only two similar records (`avg_min_n_vals`, as in ONEFlux). In a long gap,
+the window can contain only a few records from the edges of the gap. A few bad values among them
+then set the fill for days. The fill flag gives the method and the window, `method * 1000 + days`.
+A long run of the same value with a large window shows where this occurred.
 
 (method-comparison)=
 ### Comparing gap-filling methods
 
 `report_gapfilling_comparison` and `plot_gapfilling_comparison` compare two methods that filled
-the same gaps. The difference between their sums comes from the filled values alone; the table
-splits it into daytime and nighttime gaps and by gap length, and scores both methods on the same
-held-out records, the test records of the ML model. These are random single half-hours, so the
-scores describe short gaps, while the sums depend more on the long ones.
+the same gaps. The difference between their sums comes only from the filled values. The table
+divides the difference into daytime and nighttime gaps, and into gap lengths. It also scores both
+methods on the same held-out records, the test records of the ML model. By default
+(`test_split='gaps'`), these records are artificial gaps with the lengths of the real gaps. With
+`test_split='random'`, they are random single half-hours. The scores then describe short gaps,
+but the sums depend more on the long gaps. MDS in `mode='oneflux'` or `mode='reddyproc'` uses
+each measured record in its own prediction. The table does not give scores for these modes,
+because they are in-sample.
 
 (partitioning)=
 ## Level 4.2: partitioning
 
-`run_level42_partitioning` splits NEE into GPP and RECO for each USTAR scenario, with the nighttime
-method (Reichstein et al. 2005), which fits the temperature response of the nighttime flux, and
-the daytime method (Lasslop et al. 2010), which fits a light response curve to the daytime flux.
-Both fit the measured flux and use the gap-filled flux to compute GPP. `mode='oneflux'` follows
-the ONEFlux code (output columns `_NT_OF`, `_DT_OF`), `mode='reddyproc'` REddyProc, and
-`mode='diive'` ONEFlux with diive's fixes (`_NT_DV`, `_DT_DV`): the daytime GPP is 0 instead of
-missing on night records where ONEFlux divides 0 by 0, all other values equal ONEFlux. The
-agreement with ONEFlux and the run times are on the page {doc}`validation`. ONEFlux itself
-partitions a flux filled with MDS, so a partitioning of an ML-filled flux is not identical to
-ONEFlux output.
+`run_level42_partitioning` divides NEE into GPP and RECO for each USTAR scenario. `method` selects
+the method:
+
+- `method='nighttime'` (Reichstein et al. 2005) fits the temperature response of the nighttime
+  flux.
+- `method='daytime'` (Lasslop et al. 2010) fits a light response curve to the daytime flux.
+
+Both fit the measured flux and use the gap-filled flux to calculate GPP. `mode` selects the
+implementation:
+
+- `mode='oneflux'` follows the ONEFlux code (output columns `_NT_OF`, `_DT_OF`).
+- `mode='reddyproc'` follows REddyProc (`_NT_RP`, `_DT_RP`).
+- `mode='diive'` (default) is ONEFlux with the fixes of diive (`_NT_DV`, `_DT_DV`). The daytime
+  GPP is 0, not missing, on night records where ONEFlux divides 0 by 0. All other values are the
+  same as in ONEFlux.
+
+The page {doc}`validation` gives the agreement with ONEFlux and the run times. ONEFlux partitions
+a flux filled with MDS. Thus the partitioning of a flux filled with an ML model is not the same as
+the ONEFlux output.
 
 (uncertainty)=
 ## Uncertainty
 
-The uncertainty of the gap-filled flux follows Pastorello et al. (2020) and has two parts.
+The uncertainty of the gap-filled flux follows Pastorello et al. (2020). It has two parts.
 
-- **Random uncertainty** (`RandomUncertaintyPAS20`, after Hollinger and Richardson 2005). For a
-  measured record it is the standard deviation of the measured fluxes within ±7 days and ±1 hour
-  under similar conditions (TA, VPD and SW_IN, with the MDS tolerances), if there are more than five
-  such records (method 1). Otherwise, and for every gap-filled record, it is the median of these
-  standard deviations for similar flux values within ±14 days (method 2, as in the ONEFlux code).
-  diive adds two steps so that every record gets a value: the same median over the whole record
-  (method 3), then the median for the closest flux values (method 4). The gap-filled records depend
-  on the filled values, so the random uncertainty is computed for each gap-filling method.
+- **Random uncertainty** (`RandomUncertaintyPAS20`, after Hollinger and Richardson 2005). Method 1
+  applies to a measured record with more than five measured fluxes under similar conditions
+  within ±7 days and ±1 hour (TA, VPD and SW_IN, with the MDS tolerances). The uncertainty is
+  then the standard deviation of these fluxes. Method 2 applies to the other measured records and
+  to all gap-filled records. It is the median of these standard deviations for similar flux
+  values within ±14 days, as in the ONEFlux code.
+  diive adds two steps, so that each record gets a value. Method 3 is the same median over the
+  full data. Method 4 is the median for the nearest flux values. The values of the gap-filled
+  records depend on the gap-filling method. Thus the random uncertainty is calculated for each
+  gap-filling method.
 - **USTAR uncertainty** (`JointUncertaintyPAS20`): half the difference between the series filtered
   at the 84th and at the 16th percentile USTAR threshold. FLUXNET2015 filters the flux at 40
-  thresholds and takes the 16th and 84th percentile of the 40 results; with three fixed thresholds
-  the outer two scenarios stand in for these percentiles.
+  thresholds and takes the 16th and 84th percentile of the 40 results. With three fixed
+  thresholds, the two outer scenarios are used for these percentiles.
 
-The joint uncertainty combines both for each record: √(random² + USTAR²). All three are 1-sigma
-values in the flux units.
+The joint uncertainty combines the two parts for each record: √(random² + USTAR²). All three are
+1-sigma values in the units of the flux.
 
-For sums over a day or a year the two parts add up differently. Random errors are independent
-between records, so they add in quadrature. The USTAR threshold applies to every record at once,
-so its part is half the difference between the sums of the two outer scenarios. The difference
-between gap-filling methods is not part of the joint uncertainty, as in FLUXNET2015; report it
-beside it.
+For sums over a day or a year, the two parts add up differently. Random errors are independent
+between records, so they add in quadrature. The USTAR threshold applies to all records at the
+same time. Thus its part is half the difference between the sums of the two outer scenarios. The
+difference between gap-filling methods is not part of the joint uncertainty, as in FLUXNET2015.
+Report it separately.
 
 ## References
 

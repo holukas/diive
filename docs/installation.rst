@@ -8,27 +8,28 @@ diive needs **Python 3.12 or 3.13**. The steps below install Python for you, so 
 to install it separately.
 
 Install diive into its own **environment**: a folder with one Python installation and the packages
-you add to it. This keeps diive from clashing with other Python projects on your computer.
+you add to it. Then diive and the other Python projects on your computer do not change the
+packages of each other.
 
-On Windows, the desktop app also runs without Python and without an environment, see the next
+On Windows, the desktop app also runs without Python and without an environment. See the next
 section.
 
 Windows app without Python
 ==========================
 
 Each `release <https://github.com/holukas/diive/releases/latest>`_ includes the desktop app for
-Windows as a zip file. It contains everything the app needs, so nothing else has to be installed.
+Windows as a zip file. It contains all that the app needs. You do not install anything else.
 
 1. **Download** the file ``diive-gui-...-win64.zip`` under **Assets** on the release page.
 2. **Unzip** it to a folder of your choice, for example in your Documents folder.
 3. **Start** ``diive-gui.exe`` in the unzipped folder.
 
-Windows may show a SmartScreen warning the first time, because the app is not signed. Click
+The app is not signed, so Windows can show a SmartScreen warning the first time. Click
 **More info**, then **Run anyway**.
 
 **Updating to a new release.** Download and unzip the zip file of the new release, and delete the
-old folder. The app keeps its settings in your user profile, so they carry over. Save your projects
-outside the app folder, or they are deleted with it.
+old folder. The app keeps its settings in your user profile, so the new release uses them too.
+Save your projects outside the app folder. If you do not, you delete them with the old folder.
 
 The app contains the same functions as ``diive[gui]``. To use diive in your own Python code,
 install the library as described below.
@@ -59,8 +60,8 @@ manages the environment, and `pip <https://pip.pypa.io/>`_ installs diive from
 
       python -m pip install "diive[gui]"
 
-   For the library only, use ``python -m pip install diive``. Writing ``python -m pip`` makes sure
-   the package goes into the active environment.
+   For the library only, use ``python -m pip install diive``. With ``python -m pip``, the package
+   goes into the active environment.
 5. **Start the desktop app:**
 
    .. code-block:: bash
@@ -86,8 +87,8 @@ manages the environment, and `pip <https://pip.pypa.io/>`_ installs diive from
    if __name__ == "__main__":
        launch()
 
-Some tabs compute in a separate background process, which imports your script again when it
-starts. Without the guard, that process would run the script again and open a second window.
+Some tabs calculate in a separate background process. This process imports your script again
+when it starts. Without the guard, the process runs the script again and opens a second window.
 
 **Updating to the latest release.**
 
@@ -103,9 +104,9 @@ starts. Without the guard, that process would run the script again and open a se
    conda deactivate
    conda env remove -n diive
 
-diive is installed with pip, also inside a conda environment. Install further packages in this
-environment with pip as well. Installing the same packages with conda afterwards can replace the
-versions diive needs. The diive package on conda-forge is outdated, so do not install diive with
+Install diive with pip, also in a conda environment. Install more packages in this environment
+with pip too. If you install the same packages with conda after diive, conda can replace the
+versions that diive needs. The diive package on conda-forge is old, so do not install diive with
 ``conda install``.
 
 Optional components
@@ -113,7 +114,7 @@ Optional components
 
 ``pip install diive`` installs the library and everything it needs for processing and plotting:
 pandas, NumPy, scikit-learn, XGBoost, SHAP, statsmodels, matplotlib, seaborn, Bokeh, PyArrow and a
-few smaller packages. This is sufficient for using diive in scripts. The other parts are optional:
+few smaller packages. This is sufficient to use diive in scripts. The other parts are optional:
 
 .. list-table::
    :widths: 30 70
@@ -130,17 +131,17 @@ few smaller packages. This is sufficient for using diive in scripts. The other p
    * - ``"diive[all]"``
      - All of the above, plus JupyterLab for the database notebooks
    * - ``"diive[mcp]"``
-     - Adds the local MCP server ``diive-mcp``, so that an AI assistant can inspect data files,
+     - Adds the local MCP server ``diive-mcp``. With it, an AI assistant can look at data files,
        check and run site files and read the results (not part of ``all``). See
        :doc:`ai_assistants`.
 
 Keep the double quotes around names with brackets. Some shells need them.
 
-The InfluxDB connection is for internal use in our working group for now, which keeps its
-measurements in an InfluxDB v2 database. It is used by the library (``InfluxIO``), the app's
-**File > Database** tabs, including the meteo screening of database data, and the database
-notebooks in ``notebooks/``. Without it, the app hides the **File > Database** menu. The Windows
-app from the releases does not include it.
+For now, the InfluxDB connection is for internal use in our working group. The group keeps its
+measurements in an InfluxDB v2 database. These parts use the connection: the library
+(``InfluxIO``), the **File > Database** tabs of the app (also the meteo screening of database
+data) and the database notebooks in ``notebooks/``. Without the connection, the app does not
+show the **File > Database** menu. The Windows app from the releases does not include it.
 
 Working group setup
 ===================
@@ -186,8 +187,8 @@ already use or one made with ``venv``. Activate it and run:
 
    python -m pip install "diive[gui]"
 
-A new environment is safer than an existing one: diive needs recent versions of pandas, NumPy and
-PyArrow, and pip replaces older versions in the environment.
+A new environment is safer than an existing one. diive needs recent versions of pandas, NumPy
+and PyArrow, and pip replaces older versions in the environment.
 
 Jupyter
 =======
@@ -200,8 +201,8 @@ and start it there:
    python -m pip install jupyterlab
    jupyter lab
 
-If you start Jupyter from another environment, make the diive environment available there as a
-kernel instead. Run this in the diive environment, then choose **Python (diive)** in Jupyter:
+If you start Jupyter from a different environment, add the diive environment there as a kernel.
+Run this in the diive environment, then select **Python (diive)** in Jupyter:
 
 .. code-block:: bash
 
@@ -211,8 +212,8 @@ kernel instead. Run this in the diive environment, then choose **Python (diive)*
 Newest code from GitHub
 =======================
 
-PyPI has the latest release. New work reaches GitHub earlier: it lands in the ``indev`` branch
-first and moves to ``main`` with each merge. To install it into your environment, you need
+PyPI has the latest release. New code is on GitHub earlier. It goes into the ``indev`` branch
+first, and into ``main`` with each merge. To install it into your environment, you need
 `git <https://git-scm.com/downloads>`_:
 
 .. code-block:: bash
@@ -225,10 +226,10 @@ Run the same command again to update.
 Development setup
 =================
 
-To work on the code, run the examples or run the tests, clone the repository and install it in
+To work on the code, run the examples or run the tests, clone the repository. Install it in
 editable mode, together with the development tools (tests, linting, documentation, Jupyter).
-Changes to the code then take effect without installing again. New work happens in the ``indev``
-branch.
+Then a change to the code has an effect without a new installation. New work is in the
+``indev`` branch.
 
 In a conda or other Python environment:
 
@@ -249,10 +250,11 @@ With `uv <https://docs.astral.sh/uv/>`_, which also installs Python itself:
    git checkout indev
    uv sync --all-extras
 
-Both install everything, including the database tabs and JupyterLab. To also build the Windows
-app, use ``uv sync --all-extras --all-groups``. Get the newest code later with ``git pull``. The contributing guide on GitHub
-(`CONTRIBUTING.md <https://github.com/holukas/diive/blob/main/CONTRIBUTING.md>`_) describes the
-tests, the code style and further uv options.
+Both install all parts, also the database tabs and JupyterLab. To also build the Windows app,
+use ``uv sync --all-extras --all-groups``. To get the newest code later, use ``git pull``. The
+contributing guide on GitHub
+(`CONTRIBUTING.md <https://github.com/holukas/diive/blob/main/CONTRIBUTING.md>`_) gives the
+tests, the code style and more uv options.
 
 Verifying the installation
 ==========================
@@ -261,7 +263,7 @@ Verifying the installation
 
    python -c "import diive; print(diive.__version__)"
 
-This prints the installed version. Load the bundled example data to see that the library works:
+This shows the installed version. To see that the library works, load the example data:
 
 .. code-block:: python
 
@@ -280,10 +282,11 @@ Common problems:
   ``python=3.12``.
 - **No module named 'PySide6' when starting the app.** The desktop app was not installed. Install
   ``"diive[gui]"``.
-- **diive-gui is not found.** Start the app with ``python -m diive.gui._cli`` instead.
+- **diive-gui is not found.** Start the app with ``python -m diive.gui._cli``.
 
 Next steps
 ==========
 
-After installation, continue with the :ref:`Getting Started <getting_started>` guide or browse
-the :ref:`Example Gallery <examples_gallery>`.
+After the installation, read :ref:`Getting Started <getting_started>` or look at the
+:ref:`Example Gallery <examples_gallery>`. To run the flux post-processing chain from a site
+file, read :doc:`command_line`.

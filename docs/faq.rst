@@ -45,7 +45,7 @@ A: Print the version:
 
 **Q: Can I install diive on Windows, macOS and Linux?**
 
-A: Yes. The installation steps are the same on all three.
+A: Yes. The installation steps are the same on all three systems.
 
 **Q: Is there a graphical user interface?**
 
@@ -57,18 +57,19 @@ A: Yes, a PySide6 desktop app. Install it with the optional ``gui`` extra and
       python -m pip install "diive[gui]"
       diive-gui
 
-   On Windows, each release also includes the app as a download that runs
+   On Windows, each release also includes the app as a program that runs
    without Python. See :doc:`installation`.
 
-   The GUI only calls into the library, so anything you can do there can also
-   be scripted.
+   The app only calls the functions of the library. Thus you can also do all
+   steps of the app in a Python script.
 
 Data and loading
 ================
 
 **Q: How do I load my own data?**
 
-A: Any pandas DataFrame with a datetime index works. Read it however you like:
+A: You can use each pandas DataFrame with a datetime index. Read the data as
+   you like:
 
    .. code-block:: python
 
@@ -76,11 +77,11 @@ A: Any pandas DataFrame with a datetime index works. Read it however you like:
 
       df = pd.read_csv('mydata.csv', index_col=0, parse_dates=True)
 
-   ``pd.read_excel`` works too, but it needs the ``openpyxl`` package, which
-   diive does not install.
+   ``pd.read_excel`` also works. It needs the ``openpyxl`` package, and diive
+   does not install this package.
 
-   diive reads parquet directly and has parsers for common flux and logger file
-   formats:
+   diive reads parquet files directly. It also has readers for frequent file
+   formats of flux systems and loggers:
 
    .. code-block:: python
 
@@ -102,14 +103,15 @@ A: A pandas DataFrame with:
 
    - a ``DatetimeIndex`` named ``TIMESTAMP_START``, ``TIMESTAMP_MIDDLE`` or
      ``TIMESTAMP_END``,
-   - a regular time resolution of one day or finer (for example 30 min, hourly or
-     daily; monthly, weekly and yearly records are not supported yet),
+   - a regular time resolution of one day or finer, for example 30 min, hourly or
+     daily (diive does not support monthly, weekly and yearly records yet),
    - the same UTC offset for every timestamp (see below),
    - string column names and numeric values.
 
-   ``TimestampSanitizer`` gets your index into that shape. It sorts, removes
-   duplicates and NaT, fills date gaps so the index is continuous, and by
-   default converts the timestamp to the middle of the averaging period:
+   ``TimestampSanitizer`` puts your index into this form. It sorts the index,
+   removes duplicates and NaT, and fills date gaps, so that the index is
+   continuous. By default, it changes the timestamp to the middle of the
+   averaging period:
 
    .. code-block:: python
 
@@ -125,15 +127,15 @@ A: A pandas DataFrame with:
 
 **Q: Which UTC offset do the timestamps need?**
 
-A: Any offset, as long as every timestamp of the dataset uses it. diive uses the
-   timestamps as they are and takes the offset from you: ``utc_offset`` in the
-   functions that need it (for example the day/night split and potential
-   radiation), or **Settings > Project settings** in the desktop app. Set it to
-   the offset of your data, for example 1 for UTC+01:00 or 2 for UTC+02:00.
+A: Any offset, if all timestamps of the dataset use it. diive uses the
+   timestamps as they are. You give the offset: ``utc_offset`` in the functions
+   that need it (for example the day/night split and the potential radiation),
+   or **Settings > Project settings** in the desktop app. Set it to the offset
+   of your data, for example 1 for UTC+01:00 or 2 for UTC+02:00.
 
-   Timestamps whose offset changes within the dataset, for example from a logger
-   clock that switches between winter and summer time, do not fit one regular
-   time grid. Convert them to one offset first:
+   In some datasets the offset changes, for example when the clock of a logger
+   changes between winter time and summer time. Such timestamps do not fit one
+   regular time grid. Change them to one offset first:
 
    .. code-block:: python
 
@@ -142,9 +144,9 @@ A: Any offset, as long as every timestamp of the dataset uses it. diive uses the
 
 **Q: How do I load diive's example data?**
 
-A: The loaders live in ``diive.configs.exampledata``. Two of them are
-   re-exported at the top level. None of them take arguments, each one loads one
-   specific bundled file:
+A: The loaders are in ``diive.configs.exampledata``. Two of them are also
+   directly on ``dv``. The loaders have no arguments. Each loader loads one
+   example file that comes with diive:
 
    .. code-block:: python
 
@@ -160,14 +162,15 @@ A: The loaders live in ``diive.configs.exampledata``. Two of them are
 
       print([n for n in dir(exampledata) if n.startswith('load_exampledata')])
 
-   The two used most often are ``load_exampledata_parquet`` (CH-DAV half-hourly
-   fluxes and meteo) and ``load_exampledata_parquet_lae_level1_30MIN`` (CH-LAE
-   EddyPro output, the input the flux post-processing chain expects).
+   The two most frequently used loaders are ``load_exampledata_parquet``
+   (CH-DAV half-hourly fluxes and meteo) and
+   ``load_exampledata_parquet_lae_level1_30MIN`` (CH-LAE EddyPro output, the
+   input that the flux post-processing chain needs).
 
 **Q: My data has gaps (NaN values). Should I fill them before outlier detection?**
 
-A: No. Work with the data as it is, the outlier detection methods handle NaN.
-   The usual order is:
+A: No. Use the data as it is. The outlier tests can use data with NaN. The
+   usual sequence is:
 
    1. detect and remove outliers,
    2. engineer features,
@@ -179,28 +182,31 @@ Gap-filling and feature engineering
 
 **Q: What is the difference between the gap-filling methods?**
 
-A: They differ in whether they train a model and in what they need as input:
+A: Some methods train a model, and some do not. They also need different
+   input:
 
    ======================== ======== ======================================= ==============================
    Method                   Training Features                                Use case
    ======================== ======== ======================================= ==============================
-   ``RandomForestTS``       yes      engineered features                     robust, interpretable
-   ``XGBoostTS``            yes      engineered features                     non-linear, fast
+   ``RandomForestTS``       yes      engineered features                     random forest (scikit-learn)
+   ``XGBoostTS``            yes      engineered features                     main method of the flux chain
    ``SWINGapFillerXGBoost`` yes      SW_IN_POT, timestamps, opt. drivers     incoming shortwave radiation
    ``FluxMDS``              no       meteorological similarity               fluxes, ONEFlux-compatible
    ``linear_interpolation`` no       none                                    short gaps only
    ======================== ======== ======================================= ==============================
 
-   All of them live in ``dv.gapfilling``. Start with Random Forest. MDS is the
-   right choice when you need output comparable to FLUXNET or ONEFlux
-   processing: with ``mode='oneflux'`` it reproduces ONEFlux gap-filling bit for
-   bit, and ``mode='reddyproc'`` follows REddyProc. The default
-   ``mode='diive'`` uses ONEFlux's rules with the symmetric mean of Vekuri et
-   al. (2023) in daytime.
+   All of them are in ``dv.gapfilling``. In the flux post-processing chain,
+   XGBoost is the main gap-filling method (``FluxConfig.gapfill_main='xgb'``).
+   The presets ``'oneflux-1.3.7'`` and ``'reddyproc-1.3.4'`` use MDS. Use MDS
+   when your results must be comparable to FLUXNET or ONEFlux. With
+   ``mode='oneflux'``, MDS reproduces the ONEFlux gap-filling bit for bit.
+   ``mode='reddyproc'`` follows REddyProc. The default ``mode='diive'`` uses
+   the rules of ONEFlux, with the symmetric mean of Vekuri et al. (2023) by
+   day.
 
 **Q: How do I choose feature engineering parameters?**
 
-A: Start with the defaults and adjust from there. Every stage is off unless you
+A: Start with the defaults, then change them. Each stage is off until you
    switch it on:
 
    .. code-block:: python
@@ -224,16 +230,16 @@ A: Start with the defaults and adjust from there. Every stage is off unless you
       )
       df_engineered = engineer.fit_transform(df)
 
-   ``target_col`` is required, but it only serves to keep the target out of the
-   feature set. Engineered columns are named ``.{col}_TYPE{detail}``, for
-   example ``.Tair_f_POL2``.
+   ``target_col`` is necessary. Its only function is to keep the target out of
+   the features. The names of the engineered columns are
+   ``.{col}_TYPE{detail}``, for example ``.Tair_f_POL2``.
 
-   See :ref:`Getting Started <getting_started>` for a full walk-through.
+   :ref:`Getting Started <getting_started>` shows a full example.
 
 **Q: Can I use pre-engineered features with more than one model?**
 
-A: Yes, that is what ``FeatureEngineer`` is for. Engineer once, then hand the
-   same frame to as many models as you want:
+A: Yes, this is the function of ``FeatureEngineer``. Make the features one
+   time, then give the same frame to all models:
 
    .. code-block:: python
 
@@ -269,26 +275,27 @@ A: Yes, that is what ``FeatureEngineer`` is for. Engineer once, then hand the
 
 **Q: Which score tells me how good the gap-filling is?**
 
-A: ``results.scores_traintest``. That is the held-out score, measured on the
-   test split the model never saw. ``results.scores`` is the in-sample score of
-   the final model predicting on all complete rows including its own training
-   rows, so it is optimistically biased.
+A: ``results.scores_traintest``. This is the held-out score, on test records
+   that the model did not use for training. ``results.scores`` is the in-sample
+   score: the final model predicts all complete rows, also its own training
+   rows. Thus this score is too good.
 
-   By default (``test_split='gaps'``) the test records are artificial gaps with
-   the lengths of the real gaps of the target. The score then describes the
-   error for gaps like the real gaps. ``scores_traintest_by_class_`` gives it
-   per gap length and for day and night (in the flux chain:
-   ``report_traintest_scores_by_gap_length``).
+   By default (``test_split='gaps'``), the test records are artificial gaps
+   with the lengths of the real gaps of the target. The score then gives the
+   error for gaps that are similar to the real gaps.
+   ``scores_traintest_by_class_`` gives it per gap length and for day and
+   night. In the flux chain, use ``report_traintest_scores_by_gap_length``.
 
-   With ``test_split='random'`` the test records are a random share of the
+   With ``test_split='random'``, the test records are a random part of the
    complete records, as in diive 0.92 and earlier. The measured neighbours of
-   most test records are then in the training data, so the score is better
-   than the score for real gaps. At 8 test sites the RMSE of XGBoost was 1 % to
-   23 % lower with a random split, median 10 %.
+   most test records are then in the training data. Thus the score is better
+   than the score for real gaps. At 8 test sites, the RMSE of XGBoost was 1 %
+   to 23 % lower with a random split, median 10 %.
 
 **Q: How do I describe the gap-filling test in a paper?**
 
-A: With the default ``test_split='gaps'``, you can adapt this text:
+A: With the default ``test_split='gaps'``, you can change this text for your
+   paper:
 
    .. code-block:: text
 
@@ -303,14 +310,14 @@ A: With the default ``test_split='gaps'``, you can adapt this text:
 
 **Q: Why do two runs give different R2 scores on the same data?**
 
-A: Three sources of variation, in order of size:
+A: Three sources of variation cause this. The largest is first:
 
-   - the train/test split, redrawn on every run,
-   - the model itself (Random Forest bootstrapping, XGBoost subsampling),
-   - SHAP importances, which are estimated on a subsample when
-     ``shap_max_rows`` is set.
+   - the split into training and test records, drawn again in each run
+   - the model (bootstrapping of the random forest, subsampling of XGBoost)
+   - the SHAP importances, calculated on a subsample when you set
+     ``shap_max_rows``
 
-   Pin ``random_state`` on the model to make a run reproducible:
+   To make a run reproducible, set ``random_state`` of the model:
 
    .. code-block:: python
 
@@ -322,33 +329,37 @@ A: Three sources of variation, in order of size:
           random_state=42,
       )
 
-   ``np.random.seed()`` does not do this, scikit-learn and XGBoost use their own
-   random state.
+   ``np.random.seed()`` does not do this. scikit-learn and XGBoost use their
+   own random state.
 
 Outlier detection
 =================
 
 **Q: Which outlier detection method should I use?**
 
-A: Depends on what you are looking for:
+A: This depends on the type of outlier:
 
-   - ``AbsoluteLimits``: fixed physical thresholds, for example air temperature
+   - ``AbsoluteLimits``: fixed physical limits, for example air temperature
      between -50 and 50 degrees C.
-   - ``Hampel``: robust spike detection from a rolling median and MAD.
-   - ``LocalSD``: local standard deviation around a running median.
-   - ``zScore`` / ``zScoreRolling`` / ``zScoreIncrements``: standard statistics,
-     globally, in a rolling window, or on the increments between records.
-   - ``LocalOutlierFactor``: density based.
-   - ``ManualRemoval`` / ``TrimLow``: known bad periods, and trimming a low tail.
+   - ``Hampel``: finds spikes with a rolling median and the MAD (median
+     absolute deviation).
+   - ``LocalSD``: local standard deviation around a rolling median.
+   - ``zScore`` / ``zScoreRolling`` / ``zScoreIncrements``: z-scores of all
+     data, in a rolling window, or of the increments between records.
+   - ``LocalOutlierFactor``: finds records in regions of low density.
+   - ``ManualRemoval`` / ``TrimLow``: removes known bad periods, and removes
+     the low end of the distribution.
+   - ``NegativeNighttime`` / ``NegativeNights``: removes negative fluxes at
+     night, per record or per night.
 
-   All of them are in ``dv.outliers``. Start with ``AbsoluteLimits`` to get the
-   physically impossible values out, then ``Hampel`` for spikes.
+   All of them are in ``dv.outliers``. Start with ``AbsoluteLimits`` to remove
+   the physically impossible values. Then use ``Hampel`` for spikes.
 
 **Q: How do I chain several outlier detection methods?**
 
-A: Use ``StepwiseOutlierDetection``. It is not exported on the ``dv`` namespace,
-   import it from its module. Each test runs on what survived the previous one,
-   and ``addflag()`` commits a test:
+A: Use ``StepwiseOutlierDetection``. It is not on the ``dv`` namespace, so
+   import it from its module. Each test runs on the records that the earlier
+   tests kept. ``addflag()`` accepts a test:
 
    .. code-block:: python
 
@@ -376,12 +387,12 @@ A: Use ``StepwiseOutlierDetection``. It is not exported on the ``dv`` namespace,
       cleaned = sod.series_hires_cleaned
       flags = sod.flags
 
-   See ``examples/preprocessing/outlier_detection/`` for complete scripts.
+   ``examples/preprocessing/outlier_detection/`` has complete scripts.
 
 **Q: Why is Hampel not flagging my outliers?**
 
-A: ``n_sigma`` is the sensitivity, and the default of 5.5 is deliberately
-   conservative. Lower it and more records are flagged:
+A: ``n_sigma`` sets the sensitivity. The default of 5.5 flags only clear
+   outliers. With a lower value, the test flags more records:
 
    .. code-block:: python
 
@@ -401,22 +412,23 @@ A: ``n_sigma`` is the sensitivity, and the default of 5.5 is deliberately
           n_flagged = int((hampel.overall_flag == 2).sum())
           print(f"n_sigma={n_sigma}: {n_flagged} records flagged")
 
-   Two things to know about the arguments. The detector takes a *Series*, not a
-   dataframe plus a column name, and ``lat`` / ``lon`` / ``utc_offset`` are only
-   needed when ``separate_day_night=True``. The older ``dfin=`` / ``col=`` /
-   ``site_lat=`` spelling now raises an error naming its replacement.
+   Two notes about the arguments. The test takes a *Series*, not a DataFrame
+   and a column name. ``lat``, ``lon`` and ``utc_offset`` are necessary only
+   when ``separate_day_night=True``. The old arguments ``dfin=``, ``col=`` and
+   ``site_lat=`` now cause an error that gives the new argument.
 
-   With ``separate_day_night=True`` you can set ``n_sigma_daytime`` and
-   ``n_sigma_nighttime`` separately. Both fall back to ``n_sigma``.
+   With ``separate_day_night=True``, you can set ``n_sigma_daytime`` and
+   ``n_sigma_nighttime`` separately. If you do not set them, both use
+   ``n_sigma``.
 
 Visualization
 =============
 
 **Q: How do I create a time series plot?**
 
-A: ``dv.plotting.TimeSeries`` takes one Series. Plotting classes work in two
-   phases: the constructor takes data only, ``plot()`` takes the styling and the
-   axes:
+A: ``dv.plotting.TimeSeries`` takes one Series. A plot class works in two
+   steps. The constructor takes only the data. ``plot()`` takes the style and
+   the axes:
 
    .. code-block:: python
 
@@ -429,12 +441,12 @@ A: ``dv.plotting.TimeSeries`` takes one Series. Plotting classes work in two
       dv.plotting.TimeSeries(series=df['NEE_CUT_REF_orig']).plot(ax=ax)
       plt.show()
 
-   With ``plot(ax=None)`` the class creates its own figure instead. See
-   ``examples/visualization/`` for the other plot types.
+   With ``plot(ax=None)``, the class makes its own figure.
+   ``examples/visualization/`` shows the other plot types.
 
 **Q: How do I save a plot?**
 
-A: Pass your own axes, then save its figure:
+A: Give your own axes to ``plot()``, then save the figure of the axes:
 
    .. code-block:: python
 
@@ -449,9 +461,9 @@ A: Pass your own axes, then save its figure:
 
 **Q: Can I customize plot colors and styles?**
 
-A: Titles, labels, units, fonts, colors, grid and legend all go through
-   ``FormatStyle``. Data rendering arguments such as ``color``, ``cmap`` and
-   ``marker`` stay on ``plot()``:
+A: Use ``FormatStyle`` for the title, labels, units, fonts, colors, grid and
+   legend. The arguments for the data, for example ``color``, ``cmap`` and
+   ``marker``, stay on ``plot()``:
 
    .. code-block:: python
 
@@ -474,28 +486,30 @@ A: Titles, labels, units, fonts, colors, grid and legend all go through
       # vary a single field
       ts.plot(ax=ax, format_style=style.merged(title='Zoom'))
 
-   A bare ``FormatStyle()`` is the house style, every unset field falls back to
-   the standard theme. ``TimeSeries.plot()`` called without ``format_style`` uses
-   its own default look instead (white, open frame, light horizontal gridlines,
-   left title). You can still reach for matplotlib on the axes afterwards.
+   ``FormatStyle()`` without arguments gives the diive style. Each field that
+   you do not set uses the standard theme. ``TimeSeries.plot()`` without
+   ``format_style`` uses its own default style: white, open frame, light
+   horizontal grid lines and the title on the left. After the plot, you can
+   also change the axes with matplotlib.
 
 Flux processing
 ===============
 
 **Q: What is the flux post-processing chain?**
 
-A: The Swiss FluxNet post-processing workflow for eddy covariance data, in six
+A: The post-processing of Swiss FluxNet for eddy covariance data, in six
    levels:
 
-   - **L2**: quality flag expansion from the EddyPro output
-   - **L3.1**: storage correction (``FC`` plus storage term becomes ``NEE``)
+   - **L2**: quality flags from the EddyPro output
+   - **L3.1**: storage term (``FC`` plus storage term gives ``NEE``)
    - **L3.2**: outlier removal
-   - **L3.3**: USTAR filtering
-   - **L4.1**: gap-filling (MDS, Random Forest, XGBoost)
-   - **L4.2**: NEE partitioning into GPP and RECO (optional)
+   - **L3.3**: USTAR filter
+   - **L4.1**: gap-filling (XGBoost as the main method, MDS, random forest)
+   - **L4.2**: partitioning of NEE into GPP and RECO (optional)
 
-   Each level is a function that takes a ``FluxLevelData`` container and returns
-   a new one. Nothing is mutated in place, so you can branch off any level:
+   Each level is a function. It takes a ``FluxLevelData`` container and gives a
+   new container. No function changes its input. Thus you can start a
+   different branch from each level:
 
    .. code-block:: python
 
@@ -532,15 +546,16 @@ A: The Swiss FluxNet post-processing workflow for eddy covariance data, in six
 
       final_df = data.fpc_df
 
-   The full pipeline including partitioning is in
-   ``examples/flux/postprocessingchain/postprocessingchain_composable.py``.
+   ``examples/flux/postprocessingchain/postprocessingchain_composable.py``
+   shows the full chain, with the partitioning. :doc:`flux_postprocessing`
+   explains the methods of each level.
 
-   An older ``FluxProcessingChain`` class with methods such as
-   ``level2_qualityflags()`` has been removed. The functions above replace it.
+   The old ``FluxProcessingChain`` class, with methods such as
+   ``level2_qualityflags()``, is removed. The functions above replace it.
 
 **Q: Is there a single call for the standard pipeline?**
 
-A: Yes. Put the per-flux decisions into a ``FluxConfig`` and hand it to
+A: Yes. Put the settings of each flux into a ``FluxConfig`` and give it to
    ``run_chain``:
 
    .. code-block:: python
@@ -569,20 +584,28 @@ A: Yes. Put the per-flux decisions into a ``FluxConfig`` and hand it to
                             site_lon=8.364, utc_offset=1)
       data = run_chain(data, cfg)
 
-   ``run_chain`` picks fixed defaults for everything ``FluxConfig`` does not
-   expose. Custom outlier logic, MDS tolerances and model hyperparameters are
-   reachable only through the per-level functions.
+   For all settings that are not in ``FluxConfig``, ``run_chain`` uses fixed
+   defaults. For your own outlier tests, the MDS tolerances and the model
+   hyperparameters, use the functions of each level.
+
+   ``run_chain(data, cfg, preset='oneflux-1.3.7')`` sets all method modes of a
+   reference processing at one time. The presets are ``'diive'``,
+   ``'oneflux-1.3.7'`` and ``'reddyproc-1.3.4'``. A field that you set to a
+   value different from its default keeps your value.
+
+   To run the chain without Python code, write a site file and use
+   ``diive run``. See :doc:`command_line`.
 
 **Q: Which timestamp convention does the flux post-processing chain need?**
 
-A: Any of the three. ``init_flux_data`` shifts an index named
+A: Each of the three. ``init_flux_data`` moves an index with the name
    ``TIMESTAMP_START`` or ``TIMESTAMP_END`` by half a time step to
-   ``TIMESTAMP_MIDDLE`` and says so in the console. Potential radiation and the
-   day/night flags are then computed at the middle of each averaging period,
-   and every level and output uses ``TIMESTAMP_MIDDLE``. An index with another
-   name is taken as the middle of the period and kept as it is. Your own frame
-   is not changed. For a file with START or END timestamps, add them as columns
-   with ``dv.times.format_timestamp``:
+   ``TIMESTAMP_MIDDLE``, and tells this in the console. The potential radiation
+   and the day/night flags are then calculated at the middle of each averaging
+   period. All levels and outputs use ``TIMESTAMP_MIDDLE``. An index with a
+   different name counts as the middle of the period, and stays as it is. Your
+   own frame does not change. For a file with START or END timestamps, add them
+   as columns with ``dv.times.format_timestamp``:
 
    .. code-block:: python
 
@@ -592,11 +615,11 @@ A: Any of the three. ``init_flux_data`` shifts an index named
 
 **Q: What data do I need for USTAR filtering?**
 
-A: A friction velocity column. ``init_flux_data`` reads it under the name given
-   by ``ustarcol``, which defaults to ``'USTAR'``, and the column has to exist at
-   that point. Levels 3.1 and 3.2 have to have run first, ``run_level33_*``
-   raises otherwise: filtering outlier-contaminated data biases what the
-   threshold does.
+A: A column with the friction velocity. ``init_flux_data`` reads it with the
+   name in ``ustarcol`` (default ``'USTAR'``). The column must be in the data
+   at that time. Levels 3.1 and 3.2 must run first. If not, ``run_level33_*``
+   raises an error, because outliers in the data change the effect of the
+   threshold.
 
    .. code-block:: python
 
@@ -609,33 +632,36 @@ A: A friction velocity column. ``init_flux_data`` reads it under the name given
           threshold_labels=['CUT_16', 'CUT_50', 'CUT_84'],
       )
 
-   USTAR filtering applies to CO2, CH4 and N2O only. For H and LE pass
-   ``thresholds=[0], threshold_labels=['CUT_NONE']``, which flags nothing and
-   keeps the level ordering intact.
+   The USTAR filter applies only to CO2, CH4 and N2O. For H and LE, use
+   ``thresholds=[0], threshold_labels=['CUT_NONE']``. This flags nothing and
+   keeps the sequence of the levels.
 
-   To derive the thresholds from the data instead of supplying them, use
-   ``run_level33_ustar_detection``, which also needs an air temperature and an
-   incoming shortwave radiation column. It also takes known thresholds by
-   percentile, ``thresholds={16: 0.10, 50: 0.18, 84: 0.25}``, and then labels
-   the scenarios as for detected ones (``CUT_16``, ``CUT_50``, ``CUT_84``).
+   To detect the thresholds from the data, use ``run_level33_ustar_detection``.
+   It also needs a column with air temperature and a column with incoming
+   shortwave radiation. It can also take known thresholds per percentile,
+   ``thresholds={16: 0.10, 50: 0.18, 84: 0.25}``. It then gives the scenarios
+   the same labels as detected thresholds (``CUT_16``, ``CUT_50``,
+   ``CUT_84``).
 
-   By default, u* filtering removes day and night records below the threshold,
-   as ONEFlux does. ``nighttime_only=True`` removes only nighttime records
-   (SW_IN below 10 W m-2, or missing), as REddyProc does. It needs ``swin_col``.
+   By default, the u* filter removes day and night records below the
+   threshold, as ONEFlux does. ``nighttime_only=True`` removes only nighttime
+   records (SW_IN below 10 W m-2, or missing), as REddyProc does. It needs
+   ``swin_col``.
 
    .. important::
 
-      diive keeps the first record above the threshold after a period below it.
-      ONEFlux removes that record too, because CO2 stored under the canopy can
-      leave in one burst when turbulence returns. diive keeps it on purpose, to
-      lose less data. Its filtered and gap-filled NEE therefore differ from
-      ONEFlux's, and the REF selection can pick another percentile than ONEFlux
-      (see below). Records without u* are removed, as in ONEFlux.
+      diive keeps the first record above the threshold after a period below
+      it. ONEFlux also removes that record, because CO2 stored below the
+      canopy can go out in one burst when the turbulence starts again. diive
+      keeps the record on purpose, so that less data is lost. Thus the
+      filtered and gap-filled NEE of diive are different from those of
+      ONEFlux, and the REF selection can select a different percentile (see
+      below). Records without u* are removed, as in ONEFlux.
 
 **Q: How do I detect the USTAR threshold from the data?**
 
-A: ``dv.flux.UstarThresholdDetection`` bootstraps each calendar year and
-   reports percentiles of the bootstrap thresholds. ``mode`` selects the method:
+A: ``dv.flux.UstarThresholdDetection`` bootstraps each calendar year and gives
+   percentiles of the bootstrap thresholds. ``mode`` selects the method:
 
    ================  ============================================================
    ``mode``          Method
@@ -663,28 +689,28 @@ A: ``dv.flux.UstarThresholdDetection`` bootstraps each calendar year and
       print(det.summary())
 
    The VUT (variable u* threshold) gives one threshold per year. In the ONEFlux
-   modes the VUT of year Y pools the thresholds of the years Y-1, Y and Y+1,
-   and the CUT (constant u* threshold) pools those of all years. ONEFlux
-   reports a CUT only for 3 or more years. Each mode computes the percentiles
+   modes, the VUT of year Y uses the thresholds of the years Y-1, Y and Y+1
+   together. The CUT (constant u* threshold) uses those of all years. ONEFlux
+   gives a CUT only for 3 or more years. Each mode calculates the percentiles
    as its reference software does: nearest rank for ONEFlux (p16, p50, p84),
    R quantile type 7 for REddyProc (p5, p50, p95).
 
-   The change point method needs at least 4000 valid nighttime records in a
-   year. With fewer, the year gets no change point thresholds, as in ONEFlux,
-   and ``det.failures_`` gives the reason.
+   The change point method needs a minimum of 4000 valid nighttime records in
+   a year. With fewer records, the year gets no change point thresholds, as in
+   ONEFlux. ``det.failures_`` gives the reason.
 
    ``UstarMovingPointDetection``, ``UstarChangePointDetection`` and
-   ``UstarReddyProcDetection`` are the methods behind the modes. Use them
-   directly to look at one year in detail. ``UstarBootstrapThresholds`` and
-   ``UstarVekuriThresholdDetection`` are deprecated and will be removed. Use
-   ``UstarThresholdDetection`` instead.
+   ``UstarReddyProcDetection`` are the methods of the modes. To look at one
+   year in detail, use them directly. ``UstarBootstrapThresholds`` and
+   ``UstarVekuriThresholdDetection`` are deprecated, and a later version will
+   remove them. Use ``UstarThresholdDetection``.
 
 **Q: How do I get the REF threshold of ONEFlux (NEE_CUT_REF, NEE_VUT_REF)?**
 
-A: ONEFlux gap-fills NEE filtered at 40 u* percentiles (1.25 to 98.75) and
-   picks as REF the version most similar to all others, by model efficiency.
-   In the chain, ``reference=True`` adds the 40 scenarios, MDS gap-fills
-   them, and ``run_level41_ustar_reference`` selects the REF:
+A: ONEFlux gap-fills NEE filtered at 40 u* percentiles (1.25 to 98.75). The
+   REF is the version that is most similar to all other versions, by model
+   efficiency. In the chain, ``reference=True`` adds the 40 scenarios, MDS
+   gap-fills them, and ``run_level41_ustar_reference`` selects the REF:
 
    .. code-block:: python
 
@@ -695,22 +721,22 @@ A: ONEFlux gap-fills NEE filtered at 40 u* percentiles (1.25 to 98.75) and
       data = run_level41_ustar_reference(data)
       print(data.levels.ustar_reference.result.summary())
 
-   The REF series is added as ``..._CUT_REF_...`` (``VUT_REF`` with
+   The chain adds the REF series as ``..._CUT_REF_...`` (``VUT_REF`` with
    ``mode='vut'``). ``data.levels.ustar_reference`` holds the percentile and
-   threshold it maps to and the REF of daily, weekly, monthly and yearly
-   values. With ``mode='oneflux'`` in MDS the selection is the one ONEFlux
-   makes. ``FluxConfig(ustar_reference=True)`` does the same in ``run_chain``.
-   ``dv.flux.select_ustar_reference`` runs the selection on any set of
-   gap-filled versions.
+   the threshold of the REF, and the REF of the daily, weekly, monthly and
+   yearly values. With ``mode='oneflux'`` in MDS, the selection is the same as
+   in ONEFlux. ``FluxConfig(ustar_reference=True)`` does the same in
+   ``run_chain``. ``dv.flux.select_ustar_reference`` does the selection on
+   each set of gap-filled versions.
 
-   MDS has to fill all 43 scenarios, because the selection compares them.
-   Random Forest, XGBoost and NEE partitioning run afterwards only on the
-   requested percentiles (``CUT_16``, ``CUT_50``, ``CUT_84``) and the REF
-   scenario. ``scenarios=`` picks other ones.
+   MDS must fill all 43 scenarios, because the selection compares them. Random
+   forest, XGBoost and the NEE partitioning then run only on the requested
+   percentiles (``CUT_16``, ``CUT_50``, ``CUT_84``) and the REF scenario. To
+   select other scenarios, use ``scenarios=``.
 
-   GPP and RECO get their own REF in ONEFlux (``GPP_NT_VUT_REF``,
-   ``RECO_DT_CUT_REF``, ...): ONEFlux partitions all 40 versions and selects
-   among them with the same model efficiency. After the NEE REF,
+   In ONEFlux, GPP and RECO get their own REF (``GPP_NT_VUT_REF``,
+   ``RECO_DT_CUT_REF``, ...). ONEFlux partitions all 40 versions and selects
+   one of them with the same model efficiency. After the NEE REF,
    ``run_level42_ustar_reference`` does this for one partitioning variant:
 
    .. code-block:: python
@@ -721,37 +747,39 @@ A: ONEFlux gap-fills NEE filtered at 40 u* percentiles (1.25 to 98.75) and
       rec = data.levels.partitioning_reference['nt_of']
       print(rec.results['GPP'].summary())
 
-   It adds ``GPP_NT_OF_CUT_REF`` and ``RECO_NT_OF_CUT_REF``. The REF of
-   daily to yearly values and the USTAR50 version, mean, standard error and
-   percentiles across the versions (``GPP_NT_CUT_MEAN``, ``_SE``, ``_05`` to
-   ``_95`` in FLUXNET) are in ``rec.results['GPP'].tables``. The step
-   partitions the 40 versions itself, which takes about 40 times as long as
-   one partitioning. ``FluxConfig(partition_reference=True)`` does the same
-   in ``run_chain``, and ``dv.flux.select_partitioning_reference`` runs the
-   selection on any set of partitioned versions. The selection equals
-   ONEFlux's on the same versions, with one difference in the chain: ONEFlux
-   leaves out the long gaps of the NEE REF selection of the other threshold
-   type (CUT gaps for VUT and the other way round), the chain those of its
-   own type.
+   It adds ``GPP_NT_OF_CUT_REF`` and ``RECO_NT_OF_CUT_REF``.
+   ``rec.results['GPP'].tables`` holds the REF of the daily to yearly values,
+   and the USTAR50 version, the mean, the standard error and the percentiles of
+   all versions (``GPP_NT_CUT_MEAN``, ``_SE``, ``_05`` to ``_95`` in FLUXNET).
+   The step partitions the 40 versions itself, so it takes about 40 times as
+   long as one partitioning. ``FluxConfig(partition_reference=True)`` does the
+   same in ``run_chain``. ``dv.flux.select_partitioning_reference`` does the
+   selection on each set of partitioned versions.
+
+   On the same versions, the selection is the same as in ONEFlux, with one
+   difference in the chain. ONEFlux leaves out the long gaps of the NEE REF
+   selection of the other threshold type (CUT gaps for VUT, and VUT gaps for
+   CUT). The chain leaves out those of its own type.
 
    .. important::
 
-      diive's REF equals ONEFlux's only for the same gap-filled versions.
-      diive keeps the first record above the threshold after a period below it,
-      ONEFlux removes it (see "What data do I need for USTAR filtering?"). In
-      the checks against ONEFlux this alone changed the REF at some time
-      resolutions in every case, even with ``mode='oneflux'`` in MDS.
+      The REF of diive is the same as the REF of ONEFlux only for the same
+      gap-filled versions. diive keeps the first record above the threshold
+      after a period below it, and ONEFlux removes it (see "What data do I need
+      for USTAR filtering?"). In the comparisons with ONEFlux, this difference
+      alone changed the REF at some time resolutions in all cases, also with
+      ``mode='oneflux'`` in MDS.
 
 **Q: Why are long gaps missing after MDS with mode='oneflux'?**
 
 A: Since 2025, ONEFlux sets long gap-filled periods back to missing in its
-   FLUXNET product. Where records filled with the poorest MDS quality (QC 3)
-   run for more than 15 days, the fill is removed except for about 15 days
-   next to the measured data. In the middle of the record this applies only
-   to runs longer than 35 days. ``FluxMDS(mode='oneflux')`` and
-   ``run_level41_mds(mode='oneflux')`` do the same by default. The other MDS
-   modes keep every fill. To keep the long gaps filled, pass
-   ``fill_long_gaps=True``:
+   FLUXNET product. This applies to runs of more than 15 days of records
+   filled with the lowest MDS quality (QC 3). ONEFlux then removes the fill,
+   but keeps about 15 days next to the measured data. In the middle of the
+   data, this applies only to runs of more than 35 days.
+   ``FluxMDS(mode='oneflux')`` and ``run_level41_mds(mode='oneflux')`` do the
+   same by default. The other MDS modes keep all fills. To keep the long gaps
+   filled, use ``fill_long_gaps=True``:
 
    .. code-block:: python
 
@@ -759,45 +787,45 @@ A: Since 2025, ONEFlux sets long gap-filled periods back to missing in its
                                   vpd='VPD', mode='oneflux', fill_long_gaps=True)
 
    ``FluxConfig(mds_fill_long_gaps=True)`` does the same in ``run_chain``.
-   ``fill_long_gaps=False`` removes long gaps in the other modes too.
-   ``mds.long_gap_mask_`` shows the removed records, and
-   ``mds.get_gapfilled_target(full=True)`` gives the series with the long
-   gaps filled. ``dv.gapfilling.oneflux_long_gap_mask`` applies the rule to
-   any QC series.
+   ``fill_long_gaps=False`` also removes long gaps in the other modes.
+   ``mds.long_gap_mask_`` shows the removed records.
+   ``mds.get_gapfilled_target(full=True)`` gives the series with the long gaps
+   filled. ``dv.gapfilling.oneflux_long_gap_mask`` applies the rule to each QC
+   series.
 
-   In the chain, the REF selection and the NEE partitioning work on the
-   filled long gaps, as in ONEFlux. Only the output columns lose them: the
-   NEE, GPP and RECO of each u* scenario lose the long gaps of the MDS NEE of
-   that scenario, and the REF series those of the REF scenario. Daily,
-   weekly, monthly and yearly GPP and RECO REF values are missing when their
-   period holds a removed record. ONEFlux's gap-filling steps (``gf_mds``,
-   ``nee_proc``) fill every gap, so compare with them using
-   ``fill_long_gaps=True``.
+   In the chain, the REF selection and the NEE partitioning use the filled
+   long gaps, as in ONEFlux. Only the output columns do not have them. The
+   NEE, GPP and RECO of each u* scenario do not have the long gaps of the MDS
+   NEE of that scenario. The REF series do not have those of the REF scenario.
+   Daily, weekly, monthly and yearly REF values of GPP and RECO are missing
+   when their period contains a removed record. The gap-filling steps of
+   ONEFlux (``gf_mds``, ``nee_proc``) fill all gaps. Thus, to compare with
+   them, use ``fill_long_gaps=True``.
 
 **Q: Why does diive give a different USTAR threshold than ONEFlux or REddyProc?**
 
-A: With the same input data it should not. The ONEFlux modes reproduce
-   ONEFlux 1.3.7, and ``mode='reddyproc'`` reproduces REddyProc 1.3.4. Check
-   these points first:
+A: With the same input data, the thresholds are the same. The ONEFlux modes
+   reproduce ONEFlux 1.3.7, and ``mode='reddyproc'`` reproduces REddyProc
+   1.3.4. Check these points first:
 
    - Input. ONEFlux reads its yearly input files, written with 6 significant
-     digits. diive rounds the input the same way. NEE must be after outlier
-     removal and before u* filtering.
-   - Random draws. diive seeds the bootstrap (``random_state=42``), so a run
-     can be repeated, but its draws are not those of ONEFlux.
+     digits. diive rounds the input in the same way. NEE must be after the
+     outlier removal and before the u* filter.
+   - Random draws. diive sets a seed for the bootstrap (``random_state=42``).
+     Thus you can repeat a run, but its draws are not those of ONEFlux.
      ``random_state='oneflux'`` draws the change point resamples from the same
      random stream as ONEFlux, so the change point thresholds are identical.
-     ONEFlux seeds the moving point draws with the clock, so those can never
-     be repeated exactly.
-   - REF. diive selects REF as ONEFlux does (``reference=True``), but its u*
-     filter keeps the first record above the threshold after a period below
-     it, and ONEFlux removes it. That changes the gap-filled versions and can
+     ONEFlux uses the clock as the seed of the moving point draws. Thus nobody
+     can repeat these draws exactly.
+   - REF. diive selects the REF as ONEFlux does (``reference=True``). But its
+     u* filter keeps the first record above the threshold after a period below
+     it, and ONEFlux removes it. This changes the gap-filled versions and can
      change the REF percentile.
 
 **Q: How do I get results out of the chain?**
 
-A: ``data.fpc_df`` is the working dataframe, everything the chain produced is a
-   column in it. The lookup helpers give you the column names:
+A: ``data.fpc_df`` is the working DataFrame. All results of the chain are
+   columns in it. The helper functions give the column names:
 
    .. code-block:: python
 
@@ -811,18 +839,22 @@ A: ``data.fpc_df`` is the working dataframe, everything the chain produced is a
 
       print(data.summary())  # data availability per level, day and night
 
-   ``data.partitioned_cols()`` does the same for the L4.2 GPP and RECO columns.
-   The fitted objects sit in ``data.levels``, for example
-   ``data.levels.level41_mds['CUT_50']``. After Level 3.3 ``data.filteredseries``
-   is ``None``, because with several USTAR scenarios there is no single filtered
-   series. Access those per scenario.
+   ``data.partitioned_cols()`` does the same for the GPP and RECO columns of
+   L4.2. The fitted objects are in ``data.levels``, for example
+   ``data.levels.level41_mds['CUT_50']``. After Level 3.3,
+   ``data.filteredseries`` is ``None``. With more than one USTAR scenario,
+   there is no single filtered series. Use the series of each scenario.
+
+   ``diive run`` writes the results of a site file to a result folder. See
+   :doc:`command_line`.
 
 **Q: How do I partition NEE into GPP and RECO?**
 
-A: ``dv.flux.PartitioningNEE`` selects one of four ports with two switches:
-   ``method='nighttime'`` (Reichstein et al. 2005) or ``'daytime'`` (Lasslop et
-   al. 2010), and ``mode='oneflux'`` (the default, as used by ICOS and
-   FLUXNET2015) or ``'reddyproc'``. Each combination needs its own inputs.
+A: ``dv.flux.PartitioningNEE`` selects the partitioning with two switches.
+   ``method`` is ``'nighttime'`` (Reichstein et al. 2005) or ``'daytime'``
+   (Lasslop et al. 2010). ``mode`` is ``'diive'`` (the default, ONEFlux with
+   the fixes of diive), ``'oneflux'`` (as used by ICOS and FLUXNET2015) or
+   ``'reddyproc'``. Each combination needs its own inputs.
    ``dv.flux.partitioning.partitioning_inputs(method, mode)`` lists them:
 
    .. code-block:: python
@@ -837,22 +869,22 @@ A: ``dv.flux.PartitioningNEE`` selects one of four ports with two switches:
       part.run()
       gpp = part.gpp  # GPP_DT_OF, part.results holds all columns
 
-   Inside the chain, ``run_level42_partitioning`` does the same per USTAR
-   scenario, and ``FluxConfig(partition_method=..., partition_mode=...)``
-   switches it on in ``run_chain``. The nighttime method needs a gap-filled NEE
-   from Level 4.1.
+   In the chain, ``run_level42_partitioning`` does the same for each USTAR
+   scenario. ``FluxConfig(partition_method=..., partition_mode=...)`` switches
+   it on in ``run_chain``. The nighttime method needs a gap-filled NEE from
+   Level 4.1.
 
 Debugging and performance
 =========================
 
 **Q: SHAP importance values keep changing between runs**
 
-A: Expected, they move by roughly 5 to 10 percent. Pin ``random_state`` if you
-   need a reproducible run, and use ranges rather than equality in tests:
+A: This is normal. They change by about 5 to 10 percent. For a reproducible
+   run, set ``random_state``. In tests, use ranges, not equality:
 
    .. code-block:: python
 
-      # good, allows the natural variability
+      # good, allows the natural variation
       self.assertGreater(importance, 0.5)
       self.assertLess(importance, 0.9)
 
@@ -861,10 +893,10 @@ A: Expected, they move by roughly 5 to 10 percent. Pin ``random_state`` if you
 
 **Q: Feature reduction is removing too many features**
 
-A: ``reduce_features()`` adds a random benchmark column, computes SHAP
-   importances, and rejects every feature whose importance is at or below
-   ``random_importance + k * random_sd``, where ``k`` is
-   ``shap_threshold_factor``. Lower it to keep more features:
+A: ``reduce_features()`` adds a random benchmark column and calculates the SHAP
+   importances. It rejects each feature with an importance at or below
+   ``random_importance + k * random_sd``. ``k`` is ``shap_threshold_factor``.
+   To keep more features, make it lower:
 
    .. code-block:: python
 
@@ -879,16 +911,15 @@ A: ``reduce_features()`` adds a random benchmark column, computes SHAP
       print(model.accepted_features_)
       print(model.rejected_features_)
 
-   ``model.results.feature_importances_reduction`` holds the SHAP table as it
-   stood before anything was dropped, including the ``.RANDOM`` benchmark. It is
-   the only view that carries the benchmark, so it is what to look at when a
-   feature was dropped and you want to know why.
+   ``model.results.feature_importances_reduction`` holds the SHAP table before
+   the reduction, with the ``.RANDOM`` benchmark. Only this table contains the
+   benchmark. Thus, to find why a feature was removed, look at this table.
 
 **Q: Training is taking too long**
 
-A: Reduce the number of trees, and cap the rows SHAP has to explain. TreeSHAP
-   cost is linear in the number of rows, and it is often the larger half of the
-   runtime:
+A: Use fewer trees, and set a limit for the rows that SHAP explains. The time
+   of TreeSHAP increases linearly with the number of rows. It is frequently more
+   than half of the run time:
 
    .. code-block:: python
 
@@ -902,14 +933,14 @@ A: Reduce the number of trees, and cap the rows SHAP has to explain. TreeSHAP
           shap_max_rows=10_000,   # seeded subsample for the SHAP pass
       )
 
-   ``shap_max_rows`` leaves predictions and scores untouched. It only changes
-   which rows the importances are estimated from, and the ranking converges long
-   before the full record is used.
+   ``shap_max_rows`` does not change the predictions and scores. It changes
+   only the rows that SHAP uses for the importances. The ranking becomes stable
+   with much fewer rows than the full data.
 
 **Q: I am getting memory errors**
 
-A: Cut the feature count or the record length. Every feature engineering stage
-   multiplies the number of columns:
+A: Use fewer features or a shorter period. Each stage of the feature
+   engineering multiplies the number of columns:
 
    .. code-block:: python
 
@@ -926,7 +957,7 @@ A: Cut the feature count or the record length. Every feature engineering stage
 
 **Q: There is too much (or too little) console output**
 
-A: Output goes through diive's Rich console, controlled globally:
+A: diive writes its output to a Rich console. One global setting controls it:
 
    .. code-block:: python
 
@@ -937,7 +968,7 @@ A: Output goes through diive's Rich console, controlled globally:
       dv.set_verbosity(2)  # progress, the default
       dv.set_verbosity(3)  # debug
 
-   Most classes also take their own ``verbose`` argument, which overrides the
+   Most classes also have their own ``verbose`` argument. It replaces the
    global level for that object.
 
 **Q: Plots are not showing in Jupyter notebooks**
@@ -954,34 +985,36 @@ Examples and documentation
 
 **Q: Where are the examples?**
 
-A: In the ``examples/`` folder of the repository, 116 scripts sorted by domain:
-   ``analysis``, ``events``, ``features``, ``fits``, ``flux``, ``gapfilling``,
-   ``io``, ``preprocessing``, ``times``, ``visualization``. They are plain
-   standalone Python files, so clone the repository, edit them, and run them:
+A: In the ``examples/`` folder of the repository: 117 scripts, sorted by topic
+   (``analysis``, ``events``, ``features``, ``fits``, ``flux``, ``gapfilling``,
+   ``io``, ``preprocessing``, ``times``, ``visualization``). Each script is a
+   standalone Python file. Clone the repository, change the scripts and run
+   them:
 
    .. code-block:: bash
 
       cd diive
       uv run python examples/gapfilling/gapfill_randomforest.py
 
-   ``examples/CATALOG.md`` lists all of them with a one-line description. The
-   rendered versions are in the example gallery of this documentation.
+   ``examples/CATALOG.md`` lists all of them, each with a short description.
+   The example gallery of this documentation shows them with their output.
 
 **Q: Can I run all examples at once?**
 
-A: There is a runner:
+A: Yes, with a runner script:
 
    .. code-block:: bash
 
       uv run python examples/run_all_examples.py
 
-   It runs all 116 of them and several take minutes, so expect a long wall time.
+   It runs all 117 scripts. Some scripts take minutes, so the full run takes
+   a long time.
 
 **Q: The example does not cover my use case**
 
-A: Check :ref:`Getting Started <getting_started>` for the common workflows, and
-   ``examples/COOKBOOK.md`` for task-oriented recipes. If that is not enough,
-   open a discussion on GitHub.
+A: Read :ref:`Getting Started <getting_started>` for the usual workflows, and
+   ``examples/COOKBOOK.md`` for short solutions to frequent tasks. If you do
+   not find an answer, open a discussion on GitHub.
 
 Getting help
 ============

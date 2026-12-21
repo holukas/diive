@@ -1,0 +1,301 @@
+# Site file and command line
+
+The `diive` command runs the flux post-processing chain from a site file. You do not write Python
+code. The site file is a TOML text file. It gives the site, the input files and the settings of
+each flux. diive keeps a record of each run, so you can compare two runs later.
+
+The command comes with the library (`python -m pip install diive`, see {doc}`installation`).
+`python -m diive` is the same as `diive`. {doc}`flux_postprocessing` explains the methods of the
+levels.
+
+## Workflow
+
+1. Make the templates for a new site with `diive setup`.
+2. Fill in the site file.
+3. Check the site file and the input with `diive check`.
+4. Run the chain with `diive run`.
+5. Look at the results with `diive summary` and in the report.
+6. After a change, run again, and compare the two runs with `diive diff`.
+
+### 1. Make the templates
+
+```bash
+diive setup CH-LAE --site-id CH-LAE
+```
+
+This command writes three files into the folder `CH-LAE`. diive makes the folder if necessary.
+
+- `CH-LAE.toml`: the site file. Without `--site-id`, its name is `site.toml`.
+- `decisions.toml`: the decision file for manual decisions, for example to remove a period of a
+  variable. It contains only comments.
+- `README.md`: the next steps.
+
+Without a folder, `diive setup` writes into the current folder. If one of the three files is
+already there, the command writes nothing. `--force` replaces the files.
+
+### 2. Fill in the site file
+
+The template is valid TOML. Its comments tell the values that you must fill in: the site ID, the
+latitude, the longitude, the UTC offset of the timestamps and the input files. This is a minimal
+site file:
+
+```toml
+[site]
+id = "CH-LAE"
+lat = 47.478333        # decimal degrees, -90 to 90, north is positive
+lon = 8.364389         # decimal degrees, -180 to 180, east is positive
+utc_offset = 1         # whole hours, one offset for all data (no summer time)
+
+[input]
+files = ["data/eddypro_*_fluxnet_*.csv"]   # glob patterns, relative to the site file
+filetype = "EDDYPRO-FLUXNET-CSV-30MIN"     # a diive filetype, or "PARQUET"
+decisions = "decisions.toml"               # optional
+
+[roles]
+convention = "fluxnet"
+ta = "TA_1_1_1"
+ta_f = "TA_1_1_1"
+sw_in = "SW_IN_1_1_1"
+sw_in_f = "SW_IN_1_1_1"
+vpd_f = { column = "VPD_EP", unit = "hPa" }
+
+[flux.FC]
+preset = "diive"
+```
+
+The tables of the site file:
+
+- `[site]`: the site ID, the coordinates and the UTC offset. All four values are necessary. The
+  result folder gets the name `<id>.diive`.
+- `[input]`: the input files and their file type. `files` and `filetype` are necessary.
+  `decisions` gives the decision file.
+- `[input.derived]` (optional): new columns from other columns, with
+  `new = from * factor + offset`. Example: `VPD_kPa = { from = "VPD_EP", factor = 0.1 }`.
+- `[init]` (optional): settings of the start of the chain, the optional arguments of
+  `init_flux_data`. Example: `nighttime_threshold = 20`.
+- `[roles]` (optional): the columns of the drivers and their units. The chain needs u*
+  (`ustar`), air temperature (`ta`, `ta_f`), incoming shortwave radiation (`sw_in`, `sw_in_f`)
+  and VPD (`vpd_f`). The roles that end in `_f` are the gap-filled drivers. With
+  `convention = "fluxnet"`, diive finds the FLUXNET names without a line: `USTAR`, `TA`,
+  `TA_F`, `SW_IN`, `SW_IN_F`, `VPD`, `VPD_F` (VPD in hPa), also with a position qualifier such as
+  `TA_1_1_1`. A line `ta_f = "TA_1_1_1"` gives a column in the unit of the convention. A line
+  `vpd_f = { column = "VPD_EP", unit = "hPa" }` gives a column and its unit, and the chain
+  converts the unit.
+- `[flux.<column>]`: one table per flux, with the name of the flux column, for example
+  `[flux.FC]` or `[flux.LE]`. The keys are `preset` and the fields of `FluxConfig`.
+
+diive changes units only where `[roles]` or `[input.derived]` tell it to.
+
+For an energy flux, switch off the u* filter and the storage term:
+
+```toml
+[flux.LE]
+set_storage_to_zero = true
+ustar_thresholds = [0]
+ustar_labels = ["CUT_NONE"]
+```
+
+### 3. Check the site file
+
+```bash
+diive check CH-LAE/CH-LAE.toml
+```
+
+`diive check` reads the site file and the input files, but it does not run the chain. It lists
+each problem that would stop the run, for example an empty value in `[site]`, a column that is
+not in the input, or a setting that is missing. If there is no problem, it shows the input, the
+roles and one line per level for each flux, and ends with `Ready to run.`:
+
+```text
+Flux FC (preset diive):
+  L2: quality tests ssitc, gas_completeness, spectral_correction_factor, raw_data_screening_vm97
+  L3.1: storage term detected from the flux name, gaps filled
+  L3.2: Hampel filter
+  L3.3: u* detection oneflux, percentiles 16, 50, 84
+  L4.1: gap-filling XGBoost (main)
+  L4.2: partitioning nighttime diive
+Ready to run.
+```
+
+The exit code is 0 when the site file is ready, and 1 when there are problems. `diive plan` is
+the same command.
+
+Options:
+
+- `--flux NAME`: check only the table `[flux.NAME]`. To check more fluxes, use the option more
+  than one time.
+- `--until LEVEL`: check a run that stops after this level (`L2`, `L3.1`, `L3.2`, `L3.3`, `L4.1`
+  or `L4.2`).
+
+### 4. Run the chain
+
+```bash
+diive run CH-LAE/CH-LAE.toml
+```
+
+`diive run` reads the input files, runs the chain for each `[flux.*]` table in the sequence of
+the file, and writes the result folder. At the end, it shows the summary per level.
+
+Options:
+
+- `--flux NAME`: run only the table `[flux.NAME]`. To run more fluxes, use the option more than
+  one time.
+- `--out FOLDER`: the result folder. The default is `<id>.diive` next to the site file.
+- `--until LEVEL`: stop after this level. Use it for a first check of the data, for example
+  `--until L3.3`.
+- `--no-figures`: write the report without figures.
+- `--level LEVEL`: run only this level. The run uses the saved results of the levels before it.
+  With `--until`, the run goes from this level to the `--until` level.
+- `--step`: run level by level. After each level, diive shows the summary of the level and asks
+  what to do next: continue, run the level again after a change of the site file, or quit. With
+  `--level`, the run starts at that level.
+
+A run with `--level` first deletes the saved results of that level and of all later levels. It
+stops with an error if the saved results do not agree with the current state:
+
+- the level before is not saved,
+- the saved results come from a different diive version,
+- the input data changed,
+- the settings of an earlier level changed. The message gives the first level that changed.
+
+A full run takes minutes to hours. The time depends on the data and the settings.
+
+### 5. Look at the results
+
+```bash
+diive summary CH-LAE/CH-LAE.diive
+```
+
+`diive summary` shows the short summary per level again, from the run record. Example of a run
+with `--until L2`:
+
+```text
+Summary per level: FC (NEE)
+  L2    Quality tests: MISSING, SSITC, COMPLETENESS, SCF, VM97_SPIKE_HF, VM97_DROPOUT_HF. Kept QCF below 2. Kept 778 of 1488 records (52.3%).
+```
+
+The argument is the result folder or its `record.json`. `--flux NAME` shows only this flux.
+
+Open `report.html` in a browser for the full report. The diive desktop app (`diive-gui`) opens
+the result folder as a project.
+
+### 6. Compare two runs
+
+```bash
+diive diff CH-LAE_old.diive CH-LAE/CH-LAE.diive
+```
+
+`diive diff` compares the run records of two runs. The arguments are two result folders or two
+`record.json` files. It lists each value that changed: the software versions, the input files,
+the site settings, the preset, the `FluxConfig` fields, the record counts, the quality tests, the
+u* thresholds, the random seeds, and the gap-filling and partitioning results. With no change, it
+shows `No changes.`
+
+A run into the result folder of an earlier run also compares the two runs. See
+[Result folder](cli-result-folder).
+
+(cli-settings-order)=
+## Where the settings come from
+
+The chain gets the settings of a flux from four sources. A source that is higher in the list
+wins:
+
+1. **The values in `[flux.*]`.** A value counts as your setting when it is different from the
+   `FluxConfig` default.
+2. **The preset.** `preset = "diive"`, `"oneflux-1.3.7"` or `"reddyproc-1.3.4"` sets all method
+   modes of the chain at one time. It sets the fields that you did not set.
+3. **`[roles]`.** The roles fill the column fields that are still empty, for example `mds_ta` or
+   `gapfilling_features`. They fill only the fields of the methods that run.
+4. **The `FluxConfig` defaults.** All other fields keep their default.
+
+A preset does not change a field that you set, but it cannot see a value that is equal to the
+default. Example: `gapfill_main = "xgb"` is the default. With `preset = "oneflux-1.3.7"`, the
+preset changes it to `"mds"`. To keep a default value against a preset, expand the preset in
+Python with `apply_preset` and change the field there.
+
+Given u* thresholds (`ustar_thresholds`) also count as your setting. The preset then does not
+switch on the u* detection, but it still sets the other u* fields. Thus the thresholds must fit
+the preset:
+
+- `"diive"` uses one threshold per percentile (CUT). A list of thresholds with `ustar_labels` is
+  correct.
+- `"reddyproc-1.3.4"` uses one threshold per year (VUT). It needs thresholds per year,
+  `{year: {percentile: threshold}}`.
+- `"oneflux-1.3.7"` uses VUT and selects the REF. It needs thresholds per year that include the
+  40 REF percentiles of ONEFlux.
+
+The three presets:
+
+| Preset | u* thresholds | Main gap-filling | Partitioning | REF selection |
+|---|---|---|---|---|
+| `diive` | detected as in ONEFlux, CUT, percentiles 16, 50, 84 | XGBoost | nighttime, diive mode | no |
+| `oneflux-1.3.7` | detected as in ONEFlux, VUT, percentiles 16, 50, 84 | MDS, ONEFlux mode, long gaps removed | nighttime, ONEFlux mode | NEE, GPP and RECO |
+| `reddyproc-1.3.4` | detected as in REddyProc, VUT, percentiles 5, 50, 95, nighttime records only | MDS, REddyProc mode | nighttime, REddyProc mode | no |
+
+A preset does not set column names or the extra gap-filling methods (`gapfill_mds`,
+`gapfill_rf`, `gapfill_xgb`, `gapfill_xgb_wetnight`). Without a preset, the `FluxConfig`
+defaults apply. Then you must give the u* thresholds, because the default
+`ustar_detection_mode = "constant"` does not detect them.
+
+`diive check` shows the fields that the roles filled. The report and `record.json` give the
+settings of the run after the preset and the roles.
+
+(cli-result-folder)=
+## Result folder
+
+`diive run` writes the result folder `<id>.diive` next to the site file, or into the folder of
+`--out`:
+
+| File | Content |
+|---|---|
+| `data.parquet` | The input columns and the results of all fluxes, in one table |
+| `project.json`, `__diive__` | The project files of diive. The desktop app opens the folder as a project. |
+| `site.toml` | A copy of the site file |
+| `decisions.toml` | A copy of the decision file, if the site file gives one |
+| `record.json` | The run record of each flux: software versions, hashes of the input files, site settings, the `FluxConfig` and the preset, record counts per level, thresholds, random seeds and annual sums |
+| `report.md`, `report.html` | The report: a summary per level, a methods paragraph with references, and the annual sums with their range |
+| `figures/` | The figures of the report (annual budget and cumulative sums of each flux), as PNG files. `report.md` links them, `report.html` contains them. Not written with `--no-figures`. |
+| `changes.txt` | Only after a run into an existing result folder: the changes since the earlier run |
+| `history/` | Only after a run into an existing result folder: the `record.json` of the earlier runs |
+| `chain/<flux>/` | The saved result of each level, for `--level` and `--step` |
+
+The file `report.html` contains its figures, so you can send this file alone.
+
+A run into the result folder of an earlier run compares the new records with the old records.
+The changes go into `changes.txt` and to the top of the report. The old `record.json` goes into
+`history/`.
+
+## Decision file
+
+The decision file holds manual decisions about the data. Each decision removes a period of a
+variable, or sets the variable to a value. diive applies all decisions again in each run. The
+times are in the time zone of the data. A date without a time covers the full day.
+
+```toml
+[[decision]]
+variable = "FC"
+action = "remove"                    # or "set_value" with value = ...
+start = "2024-07-03"
+end = "2024-07-09"
+reason = "analyser window dirty, logbook 2024-07-08"
+author = "LH"
+decided = 2024-07-10
+```
+
+## Python
+
+The commands use functions of `diive.flux.postprocessingchain` that you can also call in Python:
+
+| Command | Function |
+|---|---|
+| `diive setup` | `sitetemplate.write_site_template` |
+| `diive check` | `site.plan_site` |
+| `diive run` | `site.run_site` |
+| `diive summary` | `summary.format_summary` with `record.read_records` |
+| `diive diff` | `record.compare_records` with `record.format_changes` |
+
+`site.read_site_file` reads and checks a site file. `presets.apply_preset` gives the `FluxConfig`
+after a preset.
+
+An AI assistant can also write, check and run site files with the MCP server `diive-mcp`. See
+{doc}`ai_assistants`.
