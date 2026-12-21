@@ -42,7 +42,8 @@ analysis = TimeLagAnalysis(
     lag_window_max=1.00,  # Upper bound of acceptable lag range (seconds)
     histogram_start_seconds=0,  # Lowest lag kept for display and analysis (seconds)
     histogram_end_seconds=10,  # Highest lag kept for display and analysis (seconds)
-    gradient_threshold=0.15,  # Edge detection sensitivity (lower = stricter)
+    peak_fraction=0.1,  # Peak range ends at this share of the peak height (lower = wider)
+    smooth_seconds=0.25,  # Moving mean over the histogram before the range is found (s)
     zoom_margin=[0.5, 0.8]  # Zoom offsets: [before_peak, after_peak] seconds
 )
 

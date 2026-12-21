@@ -43,7 +43,7 @@ import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 import numpy as np
-import warnings
+import pandas as pd
 
 from diive.core.plotting.plotfuncs import default_format, style_context
 from diive.core.utils.console import info, warn
@@ -102,6 +102,14 @@ _RENAMED_PARAMS = {
     'histogram_endbin': 'histogram_end_seconds',
 }
 
+#: Parameters that a new method replaced. Old name -> what to use instead.
+_REPLACED_PARAMS = {
+    'gradient_threshold': (
+        "The peak range no longer uses the slope of the histogram, which stopped at the "
+        "flat top of the peak. Use 'peak_fraction' (share of the peak height above the "
+        "background, default 0.1) and 'smooth_seconds' (default 0.25) instead."),
+}
+
 
 def _reject_legacy_params(unexpected: dict) -> None:
     """Raise for any leftover keyword argument, naming its replacement if it has one.
@@ -115,6 +123,8 @@ def _reject_legacy_params(unexpected: dict) -> None:
     if not unexpected:
         return
     name = next(iter(unexpected))
+    if name in _REPLACED_PARAMS:
+        raise TypeError(f"TimeLagAnalysis: '{name}' was removed. {_REPLACED_PARAMS[name]}")
     if name in _RENAMED_PARAMS:
         raise TypeError(
             f"TimeLagAnalysis: '{name}' was renamed to '{_RENAMED_PARAMS[name]}' because "
@@ -129,12 +139,12 @@ class TimeLagAnalysis:
     Analyze and visualize time lags in eddy covariance flux measurements.
 
     Detects optimal time lags for gas concentrations (CO2, H2O) relative to wind
-    measurements using histogram-based analysis with gradient-based peak detection.
+    measurements from the histogram of the lags, and the lag range around the peak.
     Generates 4-panel visualizations showing overview and zoomed histogram/time series.
 
     Key Features:
         - Automated fringe bin exclusion for non-physical lag accumulations
-        - Gradient-based peak range detection with configurable sensitivity
+        - Peak range: where the smoothed histogram stands above its background
         - EddyPro-compatible lag range adjustment (0.05s discrete steps)
         - Dynamic tick spacing to prevent label overlap
         - Result caching for efficient reanalysis
@@ -151,8 +161,11 @@ class TimeLagAnalysis:
         Reference acceptable lag range for visualization (seconds)
     histogram_start_seconds, histogram_end_seconds : float
         Lag range in seconds kept for display and analysis. Default: 0 to 10
-    gradient_threshold : float
-        Edge detection sensitivity; lower = stricter. Default: 0.15
+    peak_fraction : float
+        Share of the peak height above the background where the peak range ends.
+        Default: 0.1
+    smooth_seconds : float
+        Width of the moving mean over the histogram, in seconds. Default: 0.25
     zoom_margin : list, optional
         [before_peak, after_peak] offsets for zoomed view (seconds).
         Default: None, which means [0.5, 1.5]
@@ -169,7 +182,8 @@ class TimeLagAnalysis:
                  lag_window_max=1.00,
                  histogram_start_seconds=0,
                  histogram_end_seconds=10,
-                 gradient_threshold=0.15,
+                 peak_fraction=0.1,
+                 smooth_seconds=0.25,
                  zoom_margin=None,
                  **legacy):
         r"""
@@ -200,17 +214,21 @@ class TimeLagAnalysis:
             Highest lag value in seconds kept for display and analysis. If fewer
             than two bins fall into the range, the whole lag range is kept and a
             warning is issued. Default: 10
-        gradient_threshold : float
-            Threshold for gradient-based peak edge detection (0-1 range).
-            Lower values = stricter edge detection. Controls where peak edges are
-            identified based on histogram gradient magnitude. Default: 0.15
+        peak_fraction : float
+            Where the peak range ends, as a share of the peak height above the
+            background of the histogram (0-1). Lower values give a wider range.
+            See :meth:`detect_peak_range`. Default: 0.1
+        smooth_seconds : float
+            Width in seconds of the moving mean over the histogram before the
+            peak range is found. Default: 0.25 (5 bins of 0.05 s)
         zoom_margin : list, optional
             Zoom range offsets [before_peak, after_peak] in seconds for zoomed
             subplots. Defines how far left/right of peak to display in zoom views.
             Default: [0.5, 1.5]
         **legacy
-            Only accepted to reject renamed parameters with a message naming
-            their replacement, see :data:`_RENAMED_PARAMS`.
+            Only accepted to reject renamed or removed parameters with a message
+            naming their replacement, see :data:`_RENAMED_PARAMS` and
+            :data:`_REPLACED_PARAMS`.
         """
         _reject_legacy_params(legacy)
         self.df = df
@@ -219,7 +237,8 @@ class TimeLagAnalysis:
         self.lag_window_max = lag_window_max
         self.histogram_start_seconds = histogram_start_seconds
         self.histogram_end_seconds = histogram_end_seconds
-        self.gradient_threshold = gradient_threshold
+        self.peak_fraction = peak_fraction
+        self.smooth_seconds = smooth_seconds
         self.zoom_margin = zoom_margin or [0.5, 1.5]
 
         # Extract and prepare time lag data
@@ -342,90 +361,106 @@ class TimeLagAnalysis:
         return eddypro_min, eddypro_max
 
     @staticmethod
-    def detect_peak_range(histogram_results, peakbins, gradient_threshold=0.15):
+    def detect_peak_range(histogram_results, peakbins, peak_fraction=0.1, smooth_seconds=0.25,
+                          **legacy):
         r"""
-        Detect the range around a histogram peak using gradient-based edge detection.
+        Find the lag range of the histogram peak: where the peak stands above the background.
 
-        Identifies peak boundaries by finding where the histogram gradient (first derivative)
-        magnitude drops below a threshold. This method is robust to peak shape variations
-        and works well for both symmetric and skewed distributions.
+        Lags of periods with a weak correlation spread over the whole search
+        window of EddyPro and form a flat background. The lags of the other
+        periods form the peak. The range is the part of the peak above this
+        background.
 
-        **Algorithm:**
+        **Method:**
 
-        1. Normalize counts to 0-1 range
-        2. Compute first derivative (gradient) of normalized counts
-        3. Locate peak bin (closest bin to peakbins[0])
-        4. Search left: find first bin where \|gradient\| < threshold
-        5. Search right: find first bin where \|gradient\| < threshold
-        6. Return boundaries at these indices
+        1. Put the counts on a regular grid of lag steps (the most common step
+           between the bins, for example 0.05 s); a step without lags counts 0.
+        2. Smooth the counts with a centred moving mean of ``smooth_seconds``.
+        3. Background: the median of the smoothed counts.
+        4. Walk out from the peak bin (``peakbins[0]``) to both sides while the
+           smoothed counts are above ``background + peak_fraction * (height -
+           background)``, where ``height`` is the smoothed count at the peak.
+        5. Below half of the height, the walk also stops where the smoothed
+           counts rise again (a valley between the peak and another
+           accumulation, for example at the edge of the search window).
 
-        **Gradient threshold interpretation:**
-
-        - 0.15 (default): detects moderate slope changes, suited for moderately sharp peaks
-        - < 0.10: stricter, captures narrower peaks, sensitive to noise
-        - > 0.20: lenient, captures broader tails, includes more uncertainty range
+        The earlier method stopped at the first bin with a small slope. At the
+        flat top of a peak that is one bin from the peak, so the range was much
+        too narrow.
 
         Parameters
         ----------
         histogram_results : pd.DataFrame
             Histogram bin data with required columns:
 
-            - 'BIN_START_INCL' : bin boundaries (inclusive)
-            - 'COUNTS' : bin counts/frequencies
+            - 'BIN_START_INCL' : bin boundaries (inclusive), in seconds
+            - 'COUNTS' : bin counts
         peakbins : array-like
             Peak bin values where peakbins[0] is the primary peak lag (seconds)
-        gradient_threshold : float
-            Threshold magnitude for gradient-based edge detection (0-1 range).
-            Represents normalized gradient magnitude below which edges are detected.
-            Lower values = stricter edge detection, narrower range.
-            Default: 0.15
+        peak_fraction : float
+            Share of the peak height above the background where the range ends
+            (0-1). Lower values give a wider range. Default: 0.1
+        smooth_seconds : float
+            Width of the moving mean in seconds. It is rounded to an odd number
+            of lag steps, at least 1. Default: 0.25
+        **legacy
+            Only accepted to reject ``gradient_threshold`` with a message.
 
         Returns
         -------
         min_lag : float
-            Detected minimum lag boundary (seconds)
+            Lower end of the peak range (seconds)
         max_lag : float
-            Detected maximum lag boundary (seconds)
+            Upper end of the peak range (seconds)
 
         Notes
         -----
-        This is a utility function independent of class state and does not require
-        an instance. Can be called as TimeLagAnalysis.detect_peak_range(...).
-
-        The method assumes peakbins[0] is valid and falls within histogram_results bins.
-        Edge cases: if gradient never drops below threshold, returns peak_idx boundaries.
+        Can be called as TimeLagAnalysis.detect_peak_range(...), without an
+        instance. If the peak does not stand above the background, the range is
+        the peak bin.
         """
-        bins = histogram_results['BIN_START_INCL'].values
-        counts = histogram_results['COUNTS'].values
+        _reject_legacy_params(legacy)
+        if not 0 <= peak_fraction < 1:
+            raise ValueError(f"peak_fraction must be from 0 to below 1, got {peak_fraction}")
+        bins = np.asarray(histogram_results['BIN_START_INCL'].values, dtype=float)
+        counts = np.asarray(histogram_results['COUNTS'].values, dtype=float)
+        order = np.argsort(bins)
+        bins, counts = bins[order], counts[order]
 
-        # Normalize counts for gradient calculation
-        max_count = counts.max()
-        normalized_counts = counts / max_count if max_count > 0 else counts
+        # Regular grid: the most common step between bins (gaps are multiples of it)
+        diffs = np.round(np.diff(bins), 6)
+        diffs = diffs[diffs > 0]
+        step = float(pd.Series(diffs).mode().min()) if len(diffs) else 1.0
+        pos = np.round((bins - bins[0]) / step).astype(int)
+        grid_counts = np.zeros(pos.max() + 1)
+        np.add.at(grid_counts, pos, counts)
 
-        # Calculate gradient (first derivative)
-        gradient = np.gradient(normalized_counts)
+        n = max(1, int(round(smooth_seconds / step)))
+        n += (n % 2 == 0)  # centred window
+        smoothed = (pd.Series(grid_counts).rolling(n, center=True, min_periods=1).mean()
+                    .to_numpy())
 
-        # Find the peak index
-        peak_idx = np.argmin(np.abs(bins - peakbins[0]))
+        peak_pos = pos[np.argmin(np.abs(bins - peakbins[0]))]
+        background = float(np.median(smoothed))
+        height = smoothed[peak_pos]
+        if height <= background:
+            return bins[0] + peak_pos * step, bins[0] + peak_pos * step
+        level = background + peak_fraction * (height - background)
+        half = background + 0.5 * (height - background)
 
-        # Search left for edge: where gradient magnitude drops below threshold
-        left_idx = peak_idx
-        for i in range(peak_idx - 1, -1, -1):
-            if np.abs(gradient[i]) < gradient_threshold:
-                left_idx = i
-                break
+        def walk(direction):
+            i = peak_pos
+            while 0 <= i + direction < len(smoothed):
+                nxt = smoothed[i + direction]
+                if nxt <= level or (smoothed[i] < half and nxt > smoothed[i]):
+                    break
+                i += direction
+            return i
 
-        # Search right for edge: where gradient magnitude drops below threshold
-        right_idx = peak_idx
-        for i in range(peak_idx + 1, len(gradient)):
-            if np.abs(gradient[i]) < gradient_threshold:
-                right_idx = i
-                break
+        def lag(i):
+            return round(float(bins[0] + i * step), 6)
 
-        min_lag = bins[left_idx]
-        max_lag = bins[right_idx]
-
-        return min_lag, max_lag
+        return lag(walk(-1)), lag(walk(1))
 
     def analyze_gas(self, gas=None, column=None):
         r"""
@@ -440,7 +475,8 @@ class TimeLagAnalysis:
            histogram_end_seconds),
            skipping the filter with a warning if it would keep fewer than two bins
         5. Detects peak lag using histogram maximum
-        6. Identifies peak range boundaries via gradient-based edge detection
+        6. Finds the peak range: where the smoothed histogram stands above its
+           background (:meth:`detect_peak_range`)
         7. Adjusts range for EddyPro's discrete 0.05s steps
 
         Results are cached internally to avoid recomputation on repeated calls.
@@ -536,8 +572,8 @@ class TimeLagAnalysis:
         # Detect peak and ranges
         peak = peakbins[0]
         peak_min, peak_max = self.detect_peak_range(
-            results, peakbins, self.gradient_threshold
-        )
+            results, peakbins, peak_fraction=self.peak_fraction,
+            smooth_seconds=self.smooth_seconds)
         eddypro_min, eddypro_max = self.adjust_range_for_eddypro(
             peak_min, peak_max, step=0.05
         )

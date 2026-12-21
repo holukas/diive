@@ -35,7 +35,7 @@ class TestTimeLagAnalysis(unittest.TestCase):
         self.assertEqual(list(batch.keys()), ['CO2'])
 
     def test_fringe_trimming_keeps_at_least_two_bins(self):
-        """Trimming down to one bin would break the gradient-based peak range.
+        """Trimming down to one bin would break the peak range.
 
         Seven distinct lags give seven bins: [2, 3] leaves two and trims, [2, 4]
         would leave one and keeps all bins instead.
@@ -220,6 +220,62 @@ class TestTimeLagAnalysis(unittest.TestCase):
         for ax in series_axes:
             self.assertIsInstance(ax.xaxis.get_major_formatter(), mdates.ConciseDateFormatter)
             self.assertLessEqual(len(ax.get_xticks()), 12)
+
+
+class TestPeakRange(unittest.TestCase):
+    """The peak range covers the body of the peak, not only its flat top."""
+
+    @staticmethod
+    def _lags(peak=6.0, sd=0.2, n_peak=500, shoulder=False, seed=1):
+        """EddyPro-like lags at 0.05 s steps: a peak, a flat background over the
+        search window 2.75-20 s and pile-ups at both window edges."""
+        rng = np.random.default_rng(seed)
+        parts = [rng.normal(peak, sd, n_peak),
+                 rng.uniform(2.75, 20.0, 350),
+                 np.full(50, 2.75), np.full(70, 20.0)]
+        if shoulder:  # extra lags near the lower edge, apart from the peak
+            parts.append(rng.uniform(2.8, 4.0, 150))
+        lags = np.round(np.concatenate(parts) / 0.05) * 0.05
+        ix = pd.date_range('2008-05-23 00:15', periods=len(lags), freq='30min')
+        return pd.DataFrame({'CO2_TLAG_ACTUAL': rng.permutation(lags)}, index=ix)
+
+    def _analyze(self, df, **kwargs):
+        from diive.flux.lowres.timelag_analysis import TimeLagAnalysis
+        return TimeLagAnalysis(df, ignore_fringe_bins=[1, 1], histogram_start_seconds=2,
+                               histogram_end_seconds=21, **kwargs).analyze_gas('CO2')
+
+    def test_range_covers_the_body_of_the_peak(self):
+        res = self._analyze(self._lags())
+        self.assertAlmostEqual(res['peak'], 6.0, delta=0.15)
+        # About +-1.5 sd at the default share of 0.1; the old method gave +-0.05 s
+        self.assertLessEqual(res['peak_min'], 5.7)
+        self.assertGreaterEqual(res['peak_max'], 6.3)
+        self.assertGreaterEqual(res['peak_min'], 5.3)
+        self.assertLessEqual(res['peak_max'], 6.7)
+        self.assertAlmostEqual(res['eddypro_min'], res['peak_min'] - 0.05)
+        # A higher share gives a narrower range
+        narrow = self._analyze(self._lags(), peak_fraction=0.5)
+        self.assertGreater(narrow['peak_min'], res['peak_min'])
+        self.assertLess(narrow['peak_max'], res['peak_max'])
+
+    def test_range_stops_in_the_valley_before_a_shoulder(self):
+        res = self._analyze(self._lags(shoulder=True))
+        self.assertGreaterEqual(res['peak_min'], 4.5)
+        self.assertGreaterEqual(res['peak_max'], 6.3)
+
+    def test_flat_histogram_gives_the_peak_bin(self):
+        from diive.flux.lowres.timelag_analysis import TimeLagAnalysis
+        hist = pd.DataFrame({'BIN_START_INCL': [1.0, 1.05, 1.1, 1.15], 'COUNTS': [3, 3, 3, 3]})
+        self.assertEqual(TimeLagAnalysis.detect_peak_range(hist, [1.05]), (1.05, 1.05))
+
+    def test_gradient_threshold_was_replaced(self):
+        from diive.flux.lowres.timelag_analysis import TimeLagAnalysis
+        df = self._lags()
+        with self.assertRaisesRegex(TypeError, "'gradient_threshold' was removed.*peak_fraction"):
+            TimeLagAnalysis(df, gradient_threshold=0.15)
+        hist = pd.DataFrame({'BIN_START_INCL': [1.0, 1.05], 'COUNTS': [3, 5]})
+        with self.assertRaisesRegex(TypeError, 'smooth_seconds'):
+            TimeLagAnalysis.detect_peak_range(hist, [1.05], gradient_threshold=0.15)
 
 
 class TestStyleContext(unittest.TestCase):

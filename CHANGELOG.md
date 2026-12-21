@@ -198,6 +198,11 @@ site, with source-area contour lines.*
 
 ### Changed
 
+- **Lag range of `TimeLagAnalysis` (changes results):** the suggested EddyPro lag range is now
+  the part of the histogram peak that stands above the background of the histogram. Before, the
+  range stopped at the flat top of the peak and was often only 0.2 s wide, so many good periods
+  would fall outside it. `peak_fraction` and `smooth_seconds` replace `gradient_threshold`, also
+  in the GUI tab.
 - **Site file keys win over the preset (changes results):** a key in a `[flux.*]` table keeps its
   value also when the value is the `FluxConfig` default. Before, the preset replaced it, so for
   example `ustar_threshold_type = "cut"` with `preset = "oneflux-1.3.7"` ran VUT. `diive check`

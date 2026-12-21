@@ -1290,7 +1290,8 @@ Find the **optimal time lag for each gas** in raw eddy-covariance data. The gas
 analyser sits downstream of the sonic anemometer, so each gas signal arrives a
 fraction of a second after the wind. This tab builds a histogram of the measured
 lags for a gas, detects the **peak** lag and the
-**range** around it with gradient-based edge detection, and formats an
+**range** around it (where the smoothed histogram stands above its background), and
+formats an
 **EddyPro-ready search window** to use as the covariance-maximisation window for
 that gas. An explanation is shown above the plot, and a four-panel figure is drawn
 on the right with a results readout below it.
@@ -1302,8 +1303,9 @@ on the right with a results readout below it.
   preselected. Without one, nothing is preselected.
 - **Parameters:** fringe bins to ignore (edge bins accumulate non-physical lags),
   the reference acceptable lag **window min/max** (s), histogram start and end bins,
-  the **gradient threshold** (edge-detection sensitivity; lower is stricter and
-  gives a narrower range), and a zoom margin around the peak.
+  the **peak range share** (the range ends where the smoothed histogram falls to this
+  share of the peak height above the background; lower gives a wider range), the
+  **smoothing** width in seconds, and a zoom margin around the peak.
 - **Analyze & plot** runs it. The figure marks the peak (black), the detected range
   (teal), the EddyPro window expanded by one 0.05 s step (orange), and your
   reference window (purple).

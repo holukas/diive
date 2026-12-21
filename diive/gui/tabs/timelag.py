@@ -6,7 +6,8 @@ GUI.TABS.TIMELAG: TIME-LAG ANALYSIS (EC concentration ↔ wind pairing)
 downstream of the sonic anemometer, so a gas signal arrives a fraction of a
 second after the wind. This tab analyses the distribution of measured lags (any
 column holding a time lag in seconds, one value per averaging period), detects
-the peak lag and its range via gradient-based edge detection, and formats an
+the peak lag and its range (where the smoothed histogram stands above its
+background), and formats an
 EddyPro-ready search window. Lag columns of the EddyPro FLUXNET output
 (`*_TLAG_ACTUAL`) are listed first and preselected.
 
@@ -172,10 +173,15 @@ class TimeLagAnalysisTab(DiiveTab):
         self.hist_end.setToolTip("Highest lag kept for display/analysis (s).")
         form.addRow("Histogram end (s)", self.hist_end)
 
-        self.gradient_threshold = self._dspin(0.15, 0.0, 1.0, 2, 0.01)
-        self.gradient_threshold.setToolTip(
-            "Edge-detection sensitivity (lower = stricter, narrower peak range).")
-        form.addRow("Gradient threshold", self.gradient_threshold)
+        self.peak_fraction = self._dspin(0.10, 0.0, 0.95, 2, 0.05)
+        self.peak_fraction.setToolTip(
+            "Where the peak range ends: share of the peak height above the background "
+            "of the histogram. Lower = wider range.")
+        form.addRow("Peak range share", self.peak_fraction)
+        self.smooth_seconds = self._dspin(0.25, 0.0, 5.0, 2, 0.05)
+        self.smooth_seconds.setToolTip(
+            "Width of the moving mean over the histogram before the peak range is found (s).")
+        form.addRow("Smoothing (s)", self.smooth_seconds)
 
         self.zoom_before = self._dspin(0.5, 0.0, 10.0, 2, 0.1)
         self.zoom_before.setToolTip("Zoom offset before the peak (s).")
@@ -305,7 +311,8 @@ class TimeLagAnalysisTab(DiiveTab):
                 lag_window_max=self.lag_window_max.value(),
                 histogram_start_seconds=self.hist_start.value(),
                 histogram_end_seconds=self.hist_end.value(),
-                gradient_threshold=self.gradient_threshold.value(),
+                peak_fraction=self.peak_fraction.value(),
+                smooth_seconds=self.smooth_seconds.value(),
                 zoom_margin=[self.zoom_before.value(), self.zoom_after.value()],
             )
             res = analysis.analyze_gas(column=col)
@@ -333,7 +340,8 @@ class TimeLagAnalysisTab(DiiveTab):
                 "lag_window_max": self.lag_window_max,
                 "hist_start": self.hist_start,
                 "hist_end": self.hist_end,
-                "gradient_threshold": self.gradient_threshold,
+                "peak_fraction": self.peak_fraction,
+                "smooth_seconds": self.smooth_seconds,
                 "zoom_before": self.zoom_before, "zoom_after": self.zoom_after}
 
     def save_state(self) -> dict:
