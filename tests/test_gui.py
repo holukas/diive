@@ -9910,3 +9910,273 @@ def test_rename_refused_by_the_store_leaves_the_data_unchanged(window, monkeypat
     window._rename_variables({x: "NEW_NAME"})
     assert window._full_data is before
     assert len(warnings) == 1 and "refused" in warnings[0]
+
+
+# --- Run viewer (diive view) --------------------------------------------------
+
+_RUN_SITE = """
+[site]
+id = "CH-AWS"
+lat = 46.583056
+lon = 9.790639
+utc_offset = 1
+
+[input]
+files = ["{pattern}"]
+filetype = "EDDYPRO-FLUXNET-CSV-30MIN"
+
+[init]
+nighttime_threshold = 20
+
+[flux.FC]
+ustar_thresholds = [0.1]
+ustar_labels = ["CUT_50"]
+"""
+
+
+@pytest.fixture(scope="module")
+def run_result(tmp_path_factory):
+    """Result folder of diive run, CH-AWS example data, up to L3.3."""
+    from pathlib import Path
+    from diive.configs.exampledata import DIR_PATH
+    from diive.flux.postprocessingchain.site import run_site
+    tmp = tmp_path_factory.mktemp("runviewer")
+    files = Path(DIR_PATH) / "exampledata_EDDYPRO-FLUXNET-CSV-30MIN_CH-AWS_*.csv"
+    site = tmp / "CH-AWS.toml"
+    site.write_text(_RUN_SITE.format(pattern=files.as_posix()), encoding="utf-8")
+    return run_site(site, outdir=tmp / "run.diive", until="L3.3", figures=False)
+
+
+def test_run_viewer_shows_levels(app, run_result):
+    from diive.gui.runviewer import RunViewer
+    viewer = RunViewer(run_result)
+    _wait_for_worker(viewer)
+    assert viewer.flux_combo.currentText() == "FC"
+    assert viewer._data["FC"].level_ids == ["L2", "L3.1", "L3.2", "L3.3"]
+    assert viewer.rail.card(3)._pill.text() == "saved"
+    assert viewer.rail.card(4)._pill.text() == "not saved"
+    # L2 is shown first: one view, the removed records counted
+    assert [v.title for v in viewer.views] == ["Flux after the Level 2 quality flags"]
+    assert "removed by this level" in viewer.status.text()
+    assert len(viewer.canvas.fig.axes) >= 2  # time series + heatmap (+ colorbar)
+    assert viewer.settings.rowCount() > 0
+    assert viewer.summary.text() == viewer._result.fluxes["FC"].summary["L2"]
+
+    viewer.select_level("L3.3")
+    assert [v.title for v in viewer.views] == ["Flux after the u* filter, CUT_50"]
+    title = viewer.canvas.fig.axes[0].get_title(loc="left")
+    assert title == "Flux after the u* filter, CUT_50"
+
+    viewer.select_level("L4.1")  # not saved
+    assert viewer.views == []
+    assert viewer.canvas.fig.axes == []
+    assert "not saved" in viewer.summary.text()
+    viewer.close()
+
+
+def test_run_viewer_rejects_other_folder(app, tmp_path, monkeypatch):
+    from diive.gui import runviewer
+    shown = []
+    monkeypatch.setattr(runviewer.QMessageBox, "warning",
+                        lambda *args, **kwargs: shown.append(args[2]))
+    viewer = runviewer.RunViewer()
+    assert viewer.open_folder(tmp_path) is False
+    assert "not a result folder" in shown[0]
+    assert viewer.flux_combo.count() == 0
+    viewer.close()
+
+
+def _wait_for_rerun(viewer, timeout: float = 300.0) -> None:
+    """Pump the event loop until the re-run process of the viewer has ended."""
+    deadline = time.monotonic() + timeout
+    while viewer.running:
+        if time.monotonic() > deadline:
+            raise AssertionError(f"re-run still running after {timeout:.0f} s:\n"
+                                 + viewer.log.toPlainText())
+        QApplication.processEvents()
+        time.sleep(0.02)
+    _wait_for_worker(viewer)
+
+
+def test_run_viewer_edit_and_rerun(app, tmp_path):
+    """Change a u* threshold in the viewer, save it to the site file and run
+    L3.3 again in a diive run process."""
+    from pathlib import Path
+    from diive.configs.exampledata import DIR_PATH
+    from diive.flux.postprocessingchain.site import read_site_file, run_site
+    from diive.gui.runviewer import RunViewer
+    files = Path(DIR_PATH) / "exampledata_EDDYPRO-FLUXNET-CSV-30MIN_CH-AWS_*.csv"
+    site = tmp_path / "CH-AWS.toml"
+    site.write_text(_RUN_SITE.format(pattern=files.as_posix()), encoding="utf-8")
+    result = run_site(site, outdir=tmp_path / "run.diive", until="L3.3", figures=False)
+
+    viewer = RunViewer(result)
+    _wait_for_worker(viewer)
+    viewer.select_level("L3.3")
+    assert viewer.rerun_btn.isEnabled() and viewer.rerun_btn.text() == "Re-run from L3.3"
+    assert not viewer.save_btn.isEnabled()
+    viewer.edit_setting("ustar_thresholds", "[0.3]")
+    assert viewer.save_btn.isEnabled()
+    assert viewer.save_edits()
+    assert read_site_file(site).fluxes["FC"].config.ustar_thresholds == [0.3]
+    _wait_for_worker(viewer)  # the site file is checked again
+    assert viewer.rail.card(3)._pill.text() == "out of date"
+    assert viewer.rail.card(2)._pill.text() == "saved"
+    row = viewer._rows.index("ustar_thresholds")
+    assert viewer.settings.item(row, 1).text() == "[0.3]"
+    assert "The run used: [0.1]" in viewer.settings.item(row, 1).toolTip()
+
+    # A level after an out-of-date level cannot run again
+    viewer.select_level("L4.1")
+    assert not viewer.rerun_btn.isEnabled()
+    assert "L3.3 is out of date" in viewer.rerun_btn.toolTip()
+
+    # A bad value is not saved
+    viewer.select_level("L3.3")
+    warnings = []
+    import diive.gui.runviewer as runviewer
+    orig = runviewer.QMessageBox.warning
+    runviewer.QMessageBox.warning = staticmethod(lambda *a, **k: warnings.append(a[2]))
+    try:
+        viewer.edit_setting("ustar_thresholds", "0.3 0.4")
+        assert viewer.save_edits() is False
+    finally:
+        runviewer.QMessageBox.warning = orig
+    assert "not a TOML value" in warnings[0]
+    viewer.edit_setting("ustar_thresholds", "[0.3]")
+
+    assert viewer.rerun()
+    assert viewer.running
+    _wait_for_rerun(viewer)
+    assert "finished" in viewer.log_label.text(), viewer.log.toPlainText()
+    assert viewer.rail.card(3)._pill.text() == "saved"
+    assert "0.3" in viewer.summary.text()
+    assert "kept" in viewer.summary.text()
+
+    # After the run, the viewer compares with the levels from before the run
+    from diive.flux.postprocessingchain.resultview import pair_stats
+    assert not viewer.compare_bar.isHidden()
+    assert "before the re-run" in viewer.compare_label.text()
+    assert any("ustar" in c.key for c in viewer._changes)
+    stats = pair_stats(viewer.views[0])
+    assert stats.only_other > 0 and stats.only_this == 0  # a higher u* removes more
+    assert "only in the other run" in viewer.status.text()
+    assert len(viewer.canvas.fig.axes) >= 3
+    row = viewer._rows.index("ustar_thresholds")
+    assert viewer.settings.item(row, 2).text() == "[0.1]"
+    viewer.stop_comparing()
+    assert viewer.compare_bar.isHidden()
+    assert viewer.settings.columnCount() == 2
+    viewer.close()
+
+
+def _wait_for_viewer(viewer, timeout: float = 120.0) -> None:
+    """Pump the event loop until both loaders of the run viewer are idle."""
+    deadline = time.monotonic() + timeout
+    while viewer._runner.is_busy or viewer._other_runner.is_busy:
+        if time.monotonic() > deadline:
+            raise AssertionError(f"run viewer still loading after {timeout:.0f} s")
+        QApplication.processEvents()
+        time.sleep(0.005)
+    QApplication.processEvents()
+
+
+def test_run_viewer_compare_folder(app, run_result, tmp_path, monkeypatch):
+    """Compare a result folder with a result folder (here: itself)."""
+    from diive.gui import runviewer
+    viewer = runviewer.RunViewer(run_result, compare=run_result)
+    _wait_for_viewer(viewer)
+    assert not viewer.compare_bar.isHidden()
+    assert "no change in the run record of FC" in viewer.compare_label.text()
+    assert not viewer.changes_btn.isEnabled()
+    assert viewer.settings.columnCount() == 3
+    viewer.select_level("L3.3")
+    _wait_for_viewer(viewer)
+    assert [v.title for v in viewer.views] == ["Flux after the u* filter, CUT_50"]
+    assert viewer.views[0].other is not None
+    assert viewer.status.text().startswith("Same records and values")
+    assert len(viewer.canvas.fig.axes) == 3  # no heatmap without a difference
+    assert viewer.canvas.fig.axes[0].get_title(loc="left") == "Flux after the u* filter, CUT_50"
+
+    shown = []
+    monkeypatch.setattr(runviewer.QMessageBox, "warning",
+                        lambda *args, **kwargs: shown.append(args[2]))
+    assert viewer.compare_with(tmp_path) is False
+    assert "not a result folder" in shown[0]
+    assert not viewer.compare_bar.isHidden()  # the comparison stays
+    viewer.close()
+
+
+def _wait_for_gui_frame(viewer, timeout: float = 120.0) -> None:
+    """Pump the event loop until the run viewer has loaded the data for the GUI."""
+    deadline = time.monotonic() + timeout
+    while viewer._gui_runner.is_busy:
+        if time.monotonic() > deadline:
+            raise AssertionError(f"run viewer still loading after {timeout:.0f} s")
+        QApplication.processEvents()
+        time.sleep(0.005)
+    QApplication.processEvents()
+
+
+@pytest.fixture
+def keep_site():
+    """Put the app-wide site details back after a test that opens a run result."""
+    from diive.gui import site
+    saved = site.manager.as_dict()
+    yield site.manager
+    site.manager.load_dict(saved)
+
+
+def test_run_viewer_open_in_gui(app, run_result, window, monkeypatch, keep_site):
+    """Open the data of one level of a run result in the main window."""
+    from diive.gui.runviewer import RunViewer
+    monkeypatch.setattr(window, "_confirm_discard", lambda action: True)
+    viewer = RunViewer(run_result)
+    viewer.openInGui.connect(window.open_run_level)
+    _wait_for_worker(viewer)
+    viewer.select_level("L4.1")  # not saved
+    assert not viewer.gui_btn.isEnabled()
+    assert viewer.gui_btn.toolTip() == "This level is not saved."
+    assert viewer.open_in_gui() is False
+
+    viewer.select_level("L3.2")
+    assert viewer.gui_btn.isEnabled() and viewer.gui_btn.text() == "Open L3.2 in the GUI"
+    assert viewer.open_in_gui()
+    assert not viewer.gui_btn.isEnabled()  # while it loads
+    _wait_for_gui_frame(viewer)
+    assert viewer.gui_btn.isEnabled()
+
+    # The input and the columns up to L3.2, not the u* filter of L3.3
+    added = viewer._data["FC"].added_columns
+    columns = set(window._full_data.columns)
+    assert set(added["L3.2"]) <= columns
+    assert added["L3.3"] and not set(added["L3.3"]) & columns
+    assert set(viewer._data["FC"].full_df.columns) <= columns
+    assert window._source == "run.diive FC L3.2"
+    assert window._project_dir is None  # Ctrl+S does not write into the result folder
+    assert keep_site.name == "CH-AWS" and keep_site.utc_offset == 1
+    assert window._tabwidget.currentIndex() == 0
+    viewer.close()
+
+
+def test_run_viewer_alone_opens_main_window(app, run_result, keep_site):
+    """``diive view``: Open in the GUI makes a main window, and a new one
+    after the first was closed."""
+    from diive.flux.postprocessingchain.resultview import read_result
+    from diive.gui.runviewer import _frame_payload, _MainWindowHost
+    result = read_result(run_result)
+    payload = _frame_payload(result, result.fluxes["FC"], "L3.3")
+    host = _MainWindowHost()
+    host.open_data(*payload)
+    first = host.window
+    assert first.isVisible()
+    assert first._source == "run.diive FC L3.3"
+    assert len(first._full_data) == len(payload[0])
+    first.close()
+    host.open_data(*payload)
+    assert host.window is not first and host.window.isVisible()
+    # Free the tabs of the closed window, as _destroy_window does
+    first._tabs.clear()
+    first._menu_tab_list.clear()
+    first._pinned.clear()
+    _destroy_window(host.window)

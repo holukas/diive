@@ -1,0 +1,1073 @@
+"""
+GUI.RUNVIEWER: VIEWER FOR A RESULT FOLDER OF DIIVE RUN
+======================================================
+
+A small window that shows one result folder of ``diive run``: the levels of
+each flux with their state, the summary and the settings of a level, and its
+series as a time series and a date/time heatmap.
+
+The settings table shows the settings of the site file as it is now. A
+setting that changed since the run has an amber background, and the levels
+that the change makes out of date are marked in the rail. The settings of the
+``[flux.*]`` table can be changed in the table and saved to the site file.
+**Re-run from** runs ``diive run --level`` in a separate process, shows its
+console output and then reads the result folder again.
+
+**Compare with** shows the run next to another run: another result folder, or
+this folder before the last re-run (the viewer keeps the levels that it had
+loaded). The settings table gets a column with the settings of the other run,
+and the plot shows both series and their difference.
+
+**Open in the GUI** gives the input data with the results up to the selected
+level to the main window of diive, for all its tabs. With ``diive view`` the
+viewer opens a main window on first use.
+
+Open it with ``diive view RESULT_FOLDER [--compare OTHER_FOLDER]`` or with
+**File > Open run result** in the main window. The library reads the folder,
+checks the site file, writes it and compares the runs
+(:mod:`diive.flux.postprocessingchain.resultview`,
+:func:`~diive.flux.postprocessingchain.site.set_flux_settings`,
+:func:`~diive.flux.postprocessingchain.record.compare_records`). This module
+only shows what they give.
+
+Part of the diive library: https://github.com/holukas/diive
+"""
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QUrl, Signal
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QTextCursor
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QFileDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from diive.gui.widgets.flux_pipeline_rail import PipelineRail
+from diive.gui.widgets.mpl_canvas import MplCanvas
+from diive.gui.widgets.tab_chrome import list_header
+from diive.gui.widgets.worker import LatestRunner
+
+#: Levels in chain order, with the title of their card in the rail.
+STAGES = [('L2', 'Quality flags'), ('L3.1', 'Storage'), ('L3.2', 'Outliers'),
+          ('L3.3', 'u* filter'), ('L4.1', 'Gap-filling'), ('L4.2', 'Partitioning')]
+_LEVELS = [lv for lv, _ in STAGES]
+
+_INK = '#455A64'
+_RED = '#F44336'
+_BLUE = '#2196F3'
+_MUTED = '#90A4AE'
+_GREEN = '#4CAF50'
+_CHANGED_BG = '#FFF8E1'  # changed in the site file since the run
+_EDITED_BG = '#E3F2FD'   # typed here, not saved yet
+_OTHER_BG = '#F3E5F5'    # the other run used another value
+
+
+@dataclass
+class _Other:
+    """The run that the viewer compares with.
+
+    ``records`` is ``{flux: record}`` of the other run. ``data`` holds the
+    loaded levels by flux name. ``loadable`` is False for the run before a
+    re-run: its folder was written again, so only the levels that the viewer
+    had loaded are in ``data``.
+    """
+    label: str
+    result: object   # ResultFolder
+    records: dict
+    data: dict = field(default_factory=dict)
+    loadable: bool = True
+    errors: dict = field(default_factory=dict)
+
+
+def _load_payload(result, flux):
+    """Load the saved levels of one flux and check the site file (worker thread). Pure."""
+    from diive.flux.postprocessingchain.resultview import check_site, load_flux
+    data = load_flux(flux)
+    return flux.name, data, check_site(result, flux, data)
+
+
+def _check_payload(result, flux, data):
+    """Check the site file again for loaded levels (worker thread). Pure."""
+    from diive.flux.postprocessingchain.resultview import check_site
+    return flux.name, data, check_site(result, flux, data)
+
+
+def _load_other_payload(folder: str, flux):
+    """Load the saved levels of one flux of the other run (worker thread). Pure."""
+    from diive.flux.postprocessingchain.resultview import load_flux
+    return folder, flux.name, load_flux(flux)
+
+
+def _frame_payload(result, flux, level: str):
+    """Input data with the results up to ``level``, for the main window (worker thread). Pure."""
+    from diive.flux.postprocessingchain.resultview import level_frame
+    source = f"{Path(result.folder).name} {flux.name} {level}"
+    return level_frame(flux, level), source, dict(result.site)
+
+
+def _read_records(folder) -> dict:
+    """``{flux: record}`` of a result folder, empty if it has no readable record."""
+    from diive.flux.postprocessingchain.record import read_records
+    try:
+        return read_records(folder)
+    except (ValueError, KeyError, TypeError, OSError):
+        return {}
+
+
+def _setting_text(value) -> str:
+    """A setting value as the site file writes it (TOML)."""
+    from diive.flux.postprocessingchain.site import format_setting
+    try:
+        return format_setting(value)
+    except (TypeError, ValueError):
+        return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _count_text(view) -> str:
+    """Record counts of a view, for the line above the plot."""
+    from diive.flux.postprocessingchain.resultview import FILLED, REMOVED
+    n = int(view.values.notna().sum())
+    total = len(view.values)
+    text = f"{n:,} of {total:,} records have a value ({n / total:.1%})" if total else "No records"
+    if view.reference is not None and view.marks == REMOVED:
+        removed = int((view.reference.notna() & view.values.reindex(view.reference.index).isna()).sum())
+        text += f" · {removed:,} records removed by this level"
+    elif view.reference is not None and view.marks == FILLED:
+        filled = int((view.values.notna() & view.reference.reindex(view.values.index).isna()).sum())
+        text += f" · {filled:,} records filled"
+    return text
+
+
+def draw_view(fig, view) -> None:
+    """Draw one level view: time series (left) and date/time heatmap (right)."""
+    import matplotlib.dates as mdates
+
+    import diive as dv
+    from diive.core.plotting.styles.format import FormatStyle
+    from diive.flux.postprocessingchain.resultview import FILLED, REMOVED
+    fig.clear()
+    gs = fig.add_gridspec(1, 2, width_ratios=[2.2, 1])
+    ax = fig.add_subplot(gs[0, 0])
+    hax = fig.add_subplot(gs[0, 1])
+    values, ref = view.values, view.reference
+    if ref is not None and view.marks == FILLED:
+        ax.plot(values.index, values.to_numpy(), color=_BLUE, lw=0.5, label='gap-filled')
+        ax.plot(ref.index, ref.to_numpy(), color=_INK, lw=0.5, label='measured')
+    else:
+        ax.plot(values.index, values.to_numpy(), color=_INK, lw=0.5, label=str(values.name))
+        if ref is not None and view.marks == REMOVED:
+            gone = ref[ref.notna() & values.reindex(ref.index).isna()]
+            ax.scatter(gone.index, gone.to_numpy(), s=4, color=_RED, zorder=3,
+                       label=f'removed ({len(gone):,})')
+    ax.set_title(view.title, loc='left', fontsize=10)
+    locator = mdates.AutoDateLocator()
+    ax.xaxis.set_major_locator(locator)
+    ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
+    ax.tick_params(labelsize=9)
+    ax.grid(True, color='#ECEFF1', lw=0.6)
+    ax.legend(loc='upper left', fontsize=8, frameon=False, markerscale=2)
+    if values.notna().any():
+        # The same text size as the time series next to it
+        style = FormatStyle(title='', title_fontsize=10, axlabel_fontsize=9, ticks_fontsize=9)
+        dv.plotting.HeatmapDateTime(values).plot(ax=hax, fig=fig, as_image=True,
+                                                 format_style=style, cb_labelsize=9,
+                                                 cb_digits_after_comma='auto')
+    else:
+        hax.text(0.5, 0.5, 'No values', ha='center', va='center', transform=hax.transAxes)
+        hax.set_axis_off()
+
+
+def _compare_text(pair, stats) -> str:
+    """Record counts of a view pair, for the line above the plot."""
+    if pair.this is None:
+        return "Only the other run has this series."
+    if pair.other is None:
+        return "The other run has no such series."
+    if stats.same:
+        return f"Same records and values in both runs ({stats.n_this:,} records with a value)."
+    parts = [f"This run: {stats.n_this:,} records with a value, other run: {stats.n_other:,}"]
+    if stats.only_this:
+        parts.append(f"{stats.only_this:,} only in this run")
+    if stats.only_other:
+        parts.append(f"{stats.only_other:,} only in the other run")
+    if stats.n_changed:
+        parts.append(f"{stats.n_changed:,} with another value "
+                     f"(largest difference {stats.max_abs_diff:.4g})")
+    return " · ".join(parts)
+
+
+def draw_compare(fig, pair) -> None:
+    """Draw one view in two runs: both series (top left), this run minus the
+    other run (bottom left) and the difference as a date/time heatmap (right)."""
+    import matplotlib.dates as mdates
+
+    import diive as dv
+    from diive.core.plotting.styles.format import FormatStyle
+    from diive.flux.postprocessingchain.resultview import align_pair, pair_difference
+    fig.clear()
+    gs = fig.add_gridspec(2, 2, width_ratios=[2.2, 1], height_ratios=[2, 1])
+    ax = fig.add_subplot(gs[0, 0])
+    dax = fig.add_subplot(gs[1, 0], sharex=ax)
+    hax = fig.add_subplot(gs[:, 1])
+    if pair.other is not None:
+        ax.plot(pair.other.index, pair.other.to_numpy(), color=_MUTED, lw=0.5, label='other run')
+    if pair.this is not None:
+        ax.plot(pair.this.index, pair.this.to_numpy(), color=_BLUE, lw=0.5, label='this run')
+    if pair.this is not None and pair.other is not None:
+        this, other = align_pair(pair)
+        only_this = this[this.notna() & other.isna()]
+        only_other = other[other.notna() & this.isna()]
+        if len(only_this):
+            ax.scatter(only_this.index, only_this.to_numpy(), s=4, color=_GREEN, zorder=3,
+                       label=f'only in this run ({len(only_this):,})')
+        if len(only_other):
+            ax.scatter(only_other.index, only_other.to_numpy(), s=4, color=_RED, zorder=3,
+                       label=f'only in the other run ({len(only_other):,})')
+    ax.set_title(pair.title, loc='left', fontsize=10)
+    ax.legend(loc='upper left', fontsize=8, frameon=False, markerscale=2)
+    diff = pair_difference(pair)
+    dax.axhline(0, color=_MUTED, lw=0.6)
+    dax.plot(diff.index, diff.to_numpy(), color=_INK, lw=0.5)
+    dax.set_ylabel('this - other', fontsize=9)
+    for a in (ax, dax):
+        a.tick_params(labelsize=9)
+        a.grid(True, color='#ECEFF1', lw=0.6)
+    locator = mdates.AutoDateLocator()
+    dax.xaxis.set_major_locator(locator)
+    dax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
+    ax.tick_params(labelbottom=False)
+    if (diff.fillna(0) != 0).any():
+        limit = float(diff.abs().max())
+        style = FormatStyle(title='This run - other run', title_fontsize=10,
+                            axlabel_fontsize=9, ticks_fontsize=9)
+        dv.plotting.HeatmapDateTime(diff).plot(ax=hax, fig=fig, as_image=True, cmap='RdBu_r',
+                                               vmin=-limit, vmax=limit, format_style=style,
+                                               cb_labelsize=9, cb_digits_after_comma='auto')
+    else:
+        hax.text(0.5, 0.5, 'No record has\nanother value', ha='center', va='center',
+                 transform=hax.transAxes)
+        hax.set_axis_off()
+
+
+
+class RunViewer(QMainWindow):
+    """Window that shows one result folder of ``diive run``, changes the
+    settings of its site file, runs levels again and compares with another
+    run.
+
+    ``openInGui(frame, source, site)`` gives the data of **Open in the GUI**
+    to the main window: the frame, a name for it and the site details of the
+    run.
+    """
+
+    openInGui = Signal(object, str, dict)  # noqa: N815 (Qt signal name)
+
+    def __init__(self, folder=None, parent: QWidget | None = None, compare=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("diive run viewer")
+        self.resize(1400, 900)
+        self._result = None      # ResultFolder
+        self._data = {}          # {flux name: FluxLevelData}, loaded on demand
+        self._checks = {}        # {flux name: SiteCheck}
+        self._edits = {}         # {flux name: {setting: typed text}}, not saved yet
+        self._rows = []          # setting name of each row of the settings table
+        self._filling = False    # True while the settings table is filled
+        self._level = 'L2'
+        self._views = []
+        self._process = None     # QProcess of a running re-run
+        self._other = None       # _Other: the run to compare with
+        self._before = None      # _Other: this run before the running re-run
+        self._changes = []       # RecordChange of the selected flux against the other run
+        self._other_pending = None  # flux name that the other runner loads
+        self._pair_note = ""     # why a compared view has no series of the other run
+        self._runner = LatestRunner(self)
+        self._runner.done.connect(self._on_loaded)
+        self._runner.failed.connect(self._on_load_failed)
+        self._other_runner = LatestRunner(self)
+        self._other_runner.done.connect(self._on_other_loaded)
+        self._other_runner.failed.connect(self._on_other_failed)
+        self._gui_pending = None  # level that the GUI runner loads
+        self._gui_runner = LatestRunner(self)
+        self._gui_runner.done.connect(self._on_frame_loaded)
+        self._gui_runner.failed.connect(self._on_frame_failed)
+
+        root = QWidget()
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(10, 8, 10, 8)
+
+        top = QHBoxLayout()
+        self.title = QLabel("No result folder")
+        self.title.setStyleSheet("font-weight: bold; font-size: 15px;")
+        top.addWidget(self.title)
+        top.addStretch(1)
+        top.addWidget(QLabel("Flux"))
+        self.flux_combo = QComboBox()
+        self.flux_combo.setMinimumWidth(120)
+        self.flux_combo.currentTextChanged.connect(self._on_flux_changed)
+        top.addWidget(self.flux_combo)
+        self.report_btn = QPushButton("Open report")
+        self.report_btn.setToolTip("Open report.html of this run in the web browser")
+        self.report_btn.clicked.connect(self._open_report)
+        top.addWidget(self.report_btn)
+        self.compare_btn = QPushButton("Compare with...")
+        self.compare_btn.setToolTip("Show this run next to the run in another result folder")
+        self.compare_btn.clicked.connect(self._choose_compare)
+        top.addWidget(self.compare_btn)
+        open_btn = QPushButton("Open folder...")
+        open_btn.clicked.connect(self._choose_folder)
+        top.addWidget(open_btn)
+        outer.addLayout(top)
+
+        self.info = QLabel("")
+        self.info.setStyleSheet(f"color: {_MUTED};")
+        self.info.setWordWrap(True)
+        outer.addWidget(self.info)
+
+        compare_row = QHBoxLayout()
+        compare_row.setContentsMargins(0, 0, 0, 0)
+        self.compare_label = QLabel("")
+        self.compare_label.setWordWrap(True)
+        self.compare_label.setTextFormat(Qt.TextFormat.PlainText)
+        compare_row.addWidget(self.compare_label, stretch=1)
+        self.changes_btn = QPushButton("Show changes")
+        self.changes_btn.setToolTip("List what changed in the run record of this flux")
+        self.changes_btn.clicked.connect(self._show_changes)
+        compare_row.addWidget(self.changes_btn)
+        stop_compare = QPushButton("Stop comparing")
+        stop_compare.clicked.connect(self.stop_comparing)
+        compare_row.addWidget(stop_compare)
+        self.compare_bar = QWidget()
+        self.compare_bar.setLayout(compare_row)
+        self.compare_bar.setVisible(False)
+        outer.addWidget(self.compare_bar)
+
+        self.rail = PipelineRail(STAGES)
+        self.rail.selected.connect(self._on_stage_selected)
+        outer.addWidget(self.rail)
+
+        split = QSplitter()
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 6, 0)
+        lv.addWidget(list_header("Summary", "from the run record"))
+        self.summary = QLabel("")
+        self.summary.setWordWrap(True)
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lv.addWidget(self.summary)
+        lv.addWidget(list_header("Settings", "site file now, amber: changed since the run"))
+        self.problem = QLabel("")
+        self.problem.setWordWrap(True)
+        self.problem.setStyleSheet(f"color: {_RED};")
+        self.problem.setVisible(False)
+        lv.addWidget(self.problem)
+        self.settings = QTableWidget(0, 2)
+        self.settings.setHorizontalHeaderLabels(["Setting", "Value"])
+        self.settings.verticalHeader().setVisible(False)
+        self.settings.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
+                                      | QAbstractItemView.EditTrigger.EditKeyPressed)
+        self.settings.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents)
+        self.settings.horizontalHeader().setStretchLastSection(True)
+        self.settings.itemChanged.connect(self._on_setting_edited)
+        lv.addWidget(self.settings, stretch=1)
+        buttons = QHBoxLayout()
+        self.save_btn = QPushButton("Save to site file")
+        self.save_btn.setToolTip("Write the changed values into the [flux] table of the site file")
+        self.save_btn.clicked.connect(self.save_edits)
+        buttons.addWidget(self.save_btn)
+        self.discard_btn = QPushButton("Discard")
+        self.discard_btn.clicked.connect(self._discard_edits)
+        buttons.addWidget(self.discard_btn)
+        buttons.addStretch(1)
+        self.rerun_btn = QPushButton("Re-run from L2")
+        self.rerun_btn.clicked.connect(self.rerun)
+        buttons.addWidget(self.rerun_btn)
+        lv.addLayout(buttons)
+        split.addWidget(left)
+
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(6, 0, 0, 0)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Show"))
+        self.view_combo = QComboBox()
+        self.view_combo.setMinimumWidth(320)
+        self.view_combo.currentIndexChanged.connect(self._on_view_changed)
+        row.addWidget(self.view_combo)
+        row.addStretch(1)
+        self.gui_btn = QPushButton("Open L2 in the GUI")
+        self.gui_btn.clicked.connect(self.open_in_gui)
+        row.addWidget(self.gui_btn)
+        rv.addLayout(row)
+        self.status = QLabel("")
+        self.status.setStyleSheet(f"color: {_MUTED};")
+        rv.addWidget(self.status)
+        self.canvas = MplCanvas()
+        rv.addWidget(self.canvas, stretch=1)
+        log_row = QHBoxLayout()
+        self.log_label = QLabel("<b>Run</b>")
+        log_row.addWidget(self.log_label)
+        log_row.addStretch(1)
+        self.stop_btn = QPushButton("Stop run")
+        self.stop_btn.clicked.connect(self._stop_run)
+        log_row.addWidget(self.stop_btn)
+        self.log_header = QWidget()
+        self.log_header.setLayout(log_row)
+        rv.addWidget(self.log_header)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumHeight(200)
+        self.log.setFont(QFont("Consolas", 9))
+        rv.addWidget(self.log)
+        self.log_header.setVisible(False)
+        self.log.setVisible(False)
+        split.addWidget(right)
+        split.setSizes([420, 980])
+        outer.addWidget(split, stretch=1)
+        self.setCentralWidget(root)
+
+        self.report_btn.setEnabled(False)
+        self.compare_btn.setEnabled(False)
+        self._update_buttons()
+        if folder is not None and self.open_folder(folder) and compare is not None:
+            self.compare_with(compare)
+
+    # --- folder and flux -------------------------------------------------
+    def open_folder(self, folder, keep_compare: bool = False) -> bool:
+        """Show the result folder ``folder``. Returns False if it cannot be
+        read. The comparison stops, except with ``keep_compare=True``."""
+        from diive.flux.postprocessingchain.resultview import read_result
+        try:
+            result = read_result(folder)
+        except (ValueError, OSError) as err:
+            QMessageBox.warning(self, "Open run result", str(err))
+            return False
+        self._runner.cancel()
+        self._gui_runner.cancel()
+        self._gui_pending = None
+        self._result = result
+        self._data, self._checks, self._edits = {}, {}, {}
+        if not keep_compare:
+            self._set_other(None, show=False)
+        name = result.site_id or Path(result.folder).name
+        self.title.setText(f"{name}  ·  {result.folder}")
+        self.setWindowTitle(f"{name} - diive run viewer")
+        self.report_btn.setEnabled(result.report is not None)
+        self.flux_combo.blockSignals(True)
+        self.flux_combo.clear()
+        self.flux_combo.addItems(list(result.fluxes))
+        self.flux_combo.blockSignals(False)
+        self._on_flux_changed(self.flux_combo.currentText())
+        return True
+
+    def _choose_folder(self) -> None:
+        start = str(self._result.folder.parent) if self._result else str(Path.home())
+        folder = QFileDialog.getExistingDirectory(self, "Open run result", start)
+        if folder:
+            self.open_folder(folder)
+
+    def _open_report(self) -> None:
+        if self._result is not None and self._result.report is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._result.report)))
+
+    def _flux(self):
+        if self._result is None:
+            return None
+        return self._result.fluxes.get(self.flux_combo.currentText())
+
+    def _on_flux_changed(self, name: str) -> None:
+        flux = self._flux()
+        if flux is None:
+            return
+        self._update_info(flux)
+        # The first saved level, else the first level
+        self._level = flux.saved[0] if flux.saved else _LEVELS[0]
+        if name not in self._data and flux.saved:
+            self._runner.submit(_load_payload, self._result, flux)
+        elif name in self._data:
+            self._runner.submit(_check_payload, self._result, flux, self._data[name])
+        self._update_compare_bar()
+        self._update_rail()
+        self._show_level()
+
+    def _update_info(self, flux) -> None:
+        from diive import __version__
+        parts = []
+        if self._result.started:
+            parts.append(f"Run started {self._result.started}")
+        if flux.diive_version:
+            parts.append(f"saved with diive {flux.diive_version}")
+            if flux.diive_version != __version__:
+                parts.append(f"<span style='color:{_RED}'>this is diive {__version__}</span>")
+        if self._result.site_file:
+            parts.append(f"site file {self._result.site_file}")
+        self.info.setText(" · ".join(parts))
+
+    def _update_rail(self) -> None:
+        flux = self._flux()
+        if flux is None:
+            return
+        check = self._checks.get(flux.name)
+        stale = set(check.out_of_date) if check else set()
+        for i, level in enumerate(_LEVELS):
+            card = self.rail.card(i)
+            if level in stale:
+                card.set_status('out of date', 'warn')
+            elif level in flux.saved:
+                card.set_status('saved', 'set')
+            else:
+                card.set_status('not saved', 'off')
+            card.set_reached(level in flux.saved)
+
+    # --- level -----------------------------------------------------------
+    def _on_stage_selected(self, idx: int) -> None:
+        self._level = _LEVELS[idx]
+        self._show_level()
+
+    def _show_level(self) -> None:
+        flux = self._flux()
+        if flux is None:
+            return
+        level = self._level
+        self.rail.set_selected(_LEVELS.index(level))
+        saved = level in flux.saved
+        if saved:
+            text = flux.summary.get(level) or "No summary in the run record."
+        else:
+            text = "This level is not saved in this result folder."
+        other = self._other_flux()
+        if self._other is not None:
+            if other is None:
+                text += f"\n\nOther run: it has no flux {flux.name}."
+            elif level in other.saved:
+                text += ("\n\nOther run: "
+                         + (other.summary.get(level) or "No summary in the run record."))
+            else:
+                text += "\n\nOther run: this level is not saved."
+        self.summary.setText(text)
+        self._fill_settings()
+        data = self._data.get(flux.name)
+        if not saved:
+            self._set_views([], "")
+        elif data is None:
+            self._set_views([], "Loading the saved levels...")
+        elif self._other is not None:
+            self._show_pairs(flux, data, other)
+        else:
+            from diive.flux.postprocessingchain.resultview import level_views
+            self._set_views(level_views(data, level), "")
+        self._update_buttons()
+
+    def _show_pairs(self, flux, data, other) -> None:
+        """Views of the selected level in this run and the other run."""
+        from diive.flux.postprocessingchain.resultview import compare_views
+        note = ""
+        if other is None:
+            note = f"The other run has no flux {flux.name}."
+        elif flux.name in self._other.errors:
+            note = f"Cannot load the other run: {self._other.errors[flux.name]}"
+        elif flux.name not in self._other.data:
+            if self._other.loadable and other.saved:
+                if self._other_pending != flux.name:
+                    self._other_pending = flux.name
+                    self._other_runner.submit(_load_other_payload,
+                                              str(self._other.result.folder), other)
+                self._set_views([], "Loading the other run...")
+                return
+            note = ("The viewer had not loaded this flux before the re-run, so there are "
+                    "no data to compare." if not self._other.loadable
+                    else "The other run has no saved level of this flux.")
+        elif self._level not in other.saved:
+            note = "The other run did not save this level."
+        self._pair_note = note
+        self._set_views(compare_views(data, self._other.data.get(flux.name), self._level), note)
+
+    def _set_views(self, views: list, message: str) -> None:
+        self._views = views
+        self.view_combo.blockSignals(True)
+        self.view_combo.clear()
+        self.view_combo.addItems([v.title for v in views])
+        self.view_combo.blockSignals(False)
+        if views:
+            self._on_view_changed(0)
+        else:
+            self.status.setText(message)
+            self.canvas.fig.clear()
+            self.canvas.draw()
+
+    def _on_view_changed(self, idx: int) -> None:
+        if not 0 <= idx < len(self._views):
+            return
+        from diive.flux.postprocessingchain.resultview import ViewPair, pair_stats
+        view = self._views[idx]
+        if isinstance(view, ViewPair):
+            self.status.setText(self._pair_note if view.other is None and self._pair_note
+                                else _compare_text(view, pair_stats(view)))
+        else:
+            self.status.setText(_count_text(view))
+        try:
+            if isinstance(view, ViewPair):
+                draw_compare(self.canvas.fig, view)
+            else:
+                draw_view(self.canvas.fig, view)
+        except Exception as err:  # show the error instead of a stale figure
+            self.canvas.fig.clear()
+            ax = self.canvas.fig.add_subplot()
+            ax.text(0.5, 0.5, f"Cannot plot:\n{err}", ha='center', va='center',
+                    wrap=True, transform=ax.transAxes)
+            ax.set_axis_off()
+        self.canvas.draw()
+
+    # --- settings --------------------------------------------------------
+    def _fill_settings(self) -> None:
+        """Settings of the selected level: the site file now if it could be
+        checked, else the settings of the run."""
+        from diive.flux.postprocessingchain.run_chain import config_fields_by_level
+        flux = self._flux()
+        level = self._level
+        check = self._checks.get(flux.name)
+        ran = flux.settings.get(level) or {}
+        now = check.settings.get(level) if check and check.settings else None
+        values = now if now is not None else ran
+        changed = set(check.changed.get(level, [])) if check else set()
+        editable = set(config_fields_by_level().get(level, ())) if self._can_edit() else set()
+        edits = self._edits.get(flux.name, {})
+        other_flux = self._other_flux()
+        other = (other_flux.settings.get(level) or {}) if other_flux is not None else None
+        self.problem.setText(check.problem if check and check.problem else "")
+        self.problem.setVisible(bool(check and check.problem))
+        self._filling = True
+        try:
+            self._rows = list(values) + [k for k in ran if k not in values]
+            if other is not None:
+                self._rows += [k for k in other if k not in self._rows]
+            self.settings.setColumnCount(2 if self._other is None else 3)
+            self.settings.setHorizontalHeaderLabels(
+                ["Setting", "Value"] + ([] if self._other is None else ["Other run"]))
+            for col in range(1, self.settings.columnCount()):
+                self.settings.horizontalHeader().setSectionResizeMode(
+                    col, QHeaderView.ResizeMode.Stretch)
+            self.settings.setRowCount(len(self._rows))
+            for row, key in enumerate(self._rows):
+                name = QTableWidgetItem(str(key))
+                name.setFlags(name.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                text = edits.get(key, _setting_text(values.get(key)))
+                item = QTableWidgetItem(text)
+                tips = []
+                if key in editable:
+                    tips.append("Double-click to change. Empty: the default value.")
+                else:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    item.setForeground(QBrush(QColor(_MUTED)))
+                    tips.append("Change this in [site], [init], [roles] or the decision file "
+                                "of the site file." if level == 'L2' and key not in
+                                config_fields_by_level()['L2'] else "Read only.")
+                if key in changed:
+                    item.setBackground(QBrush(QColor(_CHANGED_BG)))
+                    tips.append(f"The run used: {_setting_text(ran.get(key)) or '(not set)'}")
+                if key in edits:
+                    item.setBackground(QBrush(QColor(_EDITED_BG)))
+                    tips.append("Not saved yet.")
+                item.setToolTip("\n".join(tips))
+                self.settings.setItem(row, 0, name)
+                self.settings.setItem(row, 1, item)
+                if self._other is not None:
+                    self.settings.setItem(row, 2, self._other_item(key, ran, other))
+        finally:
+            self._filling = False
+
+    @staticmethod
+    def _other_item(key, ran: dict, other: dict | None) -> QTableWidgetItem:
+        """Cell with the value that the other run used for ``key``."""
+        if other is None:
+            item = QTableWidgetItem("")
+            item.setToolTip("The other run has no such flux.")
+        else:
+            item = QTableWidgetItem(_setting_text(other[key]) if key in other else "")
+            if other.get(key) != ran.get(key):
+                item.setBackground(QBrush(QColor(_OTHER_BG)))
+                item.setToolTip(f"This run used: {_setting_text(ran.get(key)) or '(not set)'}")
+        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        return item
+
+    def _can_edit(self) -> bool:
+        site_file = self._result.site_file if self._result else None
+        return bool(site_file) and Path(site_file).is_file() and self._process is None
+
+    def _on_setting_edited(self, item) -> None:
+        if self._filling or item.column() != 1:
+            return
+        flux = self._flux()
+        key = self._rows[item.row()]
+        self._edits.setdefault(flux.name, {})[key] = item.text()
+        self._filling = True
+        try:
+            item.setBackground(QBrush(QColor(_EDITED_BG)))
+        finally:
+            self._filling = False
+        self._update_buttons()
+
+    def edit_setting(self, key: str, text: str) -> None:
+        """Type ``text`` as the value of ``key`` in the settings table."""
+        self.settings.item(self._rows.index(key), 1).setText(text)
+
+    def _discard_edits(self) -> None:
+        self._edits = {}
+        self._fill_settings()
+        self._update_buttons()
+
+    def save_edits(self) -> bool:
+        """Write the typed values into the site file. Returns False on an error."""
+        from diive.flux.postprocessingchain.site import parse_setting, set_flux_settings
+        pending = {name: edits for name, edits in self._edits.items() if edits}
+        if not pending:
+            return True
+        try:
+            parsed = {name: {key: parse_setting(text) for key, text in edits.items()}
+                      for name, edits in pending.items()}
+            for name, values in parsed.items():
+                set_flux_settings(self._result.site_file, name, values)
+                self._edits.pop(name, None)
+        except (ValueError, OSError) as err:
+            QMessageBox.warning(self, "Save to site file", str(err))
+            self._update_buttons()
+            return False
+        self._recheck()
+        return True
+
+    def _recheck(self) -> None:
+        """Check the site file again for the loaded levels of the selected flux."""
+        flux = self._flux()
+        data = self._data.get(flux.name) if flux else None
+        if data is not None:
+            self._runner.submit(_check_payload, self._result, flux, data)
+        self._fill_settings()
+        self._update_buttons()
+
+    # --- compare ---------------------------------------------------------
+    def _other_flux(self):
+        """The selected flux in the other run, None if not comparing or the
+        other run has no such flux."""
+        if self._other is None:
+            return None
+        return self._other.result.fluxes.get(self.flux_combo.currentText())
+
+    def compare_with(self, folder) -> bool:
+        """Compare with the run in the result folder ``folder``. Returns False
+        if it cannot be read."""
+        from diive.flux.postprocessingchain.resultview import read_result
+        try:
+            result = read_result(folder)
+        except (ValueError, OSError) as err:
+            QMessageBox.warning(self, "Compare with", str(err))
+            return False
+        self._set_other(_Other(label=str(result.folder), result=result,
+                               records=_read_records(result.folder)))
+        return True
+
+    def _choose_compare(self) -> None:
+        start = str(self._result.folder.parent) if self._result else str(Path.home())
+        folder = QFileDialog.getExistingDirectory(self, "Compare with run result", start)
+        if folder:
+            self.compare_with(folder)
+
+    def stop_comparing(self) -> None:
+        """Show this run alone again."""
+        self._set_other(None)
+
+    def _set_other(self, other: _Other | None, show: bool = True) -> None:
+        self._other_runner.cancel()
+        self._other_pending = None
+        self._other = other
+        self._update_compare_bar()
+        if show:
+            self._show_level()
+
+    def _update_compare_bar(self) -> None:
+        """Text of the compare bar, and the changes of the run record of the selected flux."""
+        from diive.flux.postprocessingchain.record import compare_records
+        other = self._other
+        self.compare_bar.setVisible(other is not None)
+        self.compare_btn.setEnabled(self._result is not None)
+        if other is None or self._result is None:
+            self._changes = []
+            return
+        name = self.flux_combo.currentText()
+        this = _read_records(self._result.folder)
+        if name in this and name in other.records:
+            self._changes = [c for c in compare_records(other.records, this) if c.flux == name]
+            found = (f"{len(self._changes)} changes in the run record of {name}"
+                     if self._changes else f"no change in the run record of {name}")
+        else:
+            self._changes = []
+            found = f"no run record of {name} to compare"
+        self.compare_label.setText(f"Comparing with {other.label}: {found}.")
+        self.changes_btn.setEnabled(bool(self._changes))
+
+    def _show_changes(self) -> None:
+        from diive.flux.postprocessingchain.record import format_changes
+        box = QMessageBox(self)
+        box.setWindowTitle("Changes")
+        box.setText(f"Changes from {self._other.label} to this run "
+                    f"({len(self._changes)}). Missing values are shown as "
+                    "'default' (settings) or 'missing'.")
+        box.setDetailedText(format_changes(self._changes))
+        box.exec()
+
+    def _on_other_loaded(self, payload) -> None:
+        folder, name, data = payload
+        if self._other is None or str(self._other.result.folder) != folder:
+            return
+        self._other.data[name] = data
+        self._other_pending = None
+        if name == self.flux_combo.currentText():
+            self._show_level()
+
+    def _on_other_failed(self, message: str) -> None:
+        if self._other is not None and self._other_pending:
+            self._other.errors[self._other_pending] = message
+        self._other_pending = None
+        self._show_level()
+
+    # --- re-run ----------------------------------------------------------
+    def _rerun_block(self) -> str | None:
+        """Why the selected level cannot run again now, None if it can."""
+        if getattr(sys, 'frozen', False):
+            return "In the packaged app, run diive run from the command line."
+        if self._result is None or not self._can_edit():
+            return ("A run is running." if self._process is not None
+                    else "The site file of the run is not found.")
+        flux = self._flux()
+        level = self._level
+        i = _LEVELS.index(level)
+        if i > 0 and not any(lv in flux.saved for lv in _LEVELS[:i]):
+            return f"No level before {level} is saved."
+        check = self._checks.get(flux.name)
+        if check is not None:
+            earlier = [lv for lv in check.out_of_date if _LEVELS.index(lv) < i]
+            if earlier:
+                return f"{earlier[0]} is out of date. Re-run from {earlier[0]} first."
+        return None
+
+    def _update_buttons(self) -> None:
+        flux = self._flux()
+        edits = bool(flux and self._edits.get(flux.name))
+        self.save_btn.setEnabled(edits and self._process is None)
+        self.discard_btn.setEnabled(edits)
+        self.rerun_btn.setText(f"Re-run from {self._level}")
+        block = self._rerun_block() if flux else "No result folder."
+        self.rerun_btn.setEnabled(block is None)
+        self.rerun_btn.setToolTip(block or (
+            f"Save the changes, then run {self._level} and the later levels again "
+            f"(diive run --level {self._level})."))
+        self.gui_btn.setText(f"Open {self._level} in the GUI")
+        gui_block = self._gui_block()
+        self.gui_btn.setEnabled(gui_block is None)
+        self.gui_btn.setToolTip(gui_block or (
+            f"Open the input data with the results up to {self._level} of "
+            f"{flux.name} in the main window of diive."))
+
+    def _gui_block(self) -> str | None:
+        """Why the selected level cannot open in the GUI now, None if it can."""
+        flux = self._flux()
+        if flux is None:
+            return "No result folder."
+        if self._level not in flux.saved:
+            return "This level is not saved."
+        if self._process is not None:
+            return "A run is running."
+        if self._gui_pending is not None:
+            return f"Loading {self._gui_pending} for the GUI..."
+        return None
+
+    def open_in_gui(self) -> bool:
+        """Load the input data with the results up to the selected level and
+        give them to the main window (``openInGui``). Returns False if the
+        level cannot open now."""
+        if self._gui_block() is not None:
+            return False
+        self._gui_pending = self._level
+        self._gui_runner.submit(_frame_payload, self._result, self._flux(), self._level)
+        self._update_buttons()
+        return True
+
+    def _on_frame_loaded(self, payload) -> None:
+        self._gui_pending = None
+        self._update_buttons()
+        frame, source, site = payload
+        self.openInGui.emit(frame, source, site)
+
+    def _on_frame_failed(self, message: str) -> None:
+        self._gui_pending = None
+        self._update_buttons()
+        QMessageBox.warning(self, "Open in the GUI", f"Cannot load the data: {message}")
+
+    def rerun(self) -> bool:
+        """Save the typed values and run the selected level and the later
+        levels again in a separate ``diive run`` process. Returns False if the
+        run did not start."""
+        from diive.flux.postprocessingchain.resultview import rerun_args
+        if self._rerun_block() is not None or not self.save_edits():
+            return False
+        args = rerun_args(self._result, self._level)
+        process = QProcess(self)
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        env = QProcessEnvironment.systemEnvironment()
+        for key, value in (('PYTHONIOENCODING', 'utf-8'), ('PYTHONUNBUFFERED', '1'),
+                           ('NO_COLOR', '1'), ('COLUMNS', '160')):
+            env.insert(key, value)
+        process.setProcessEnvironment(env)
+        process.readyReadStandardOutput.connect(self._on_process_output)
+        process.finished.connect(self._on_process_finished)
+        self._process = process
+        self.log.clear()
+        self.log.appendPlainText("diive " + " ".join(args))
+        self.log_label.setText(f"<b>Run from {self._level}</b> (running)")
+        self.log_header.setVisible(True)
+        self.log.setVisible(True)
+        self.stop_btn.setEnabled(True)
+        # The run writes the folder again: keep what is loaded, to compare after the run
+        self._before = _Other(
+            label=f"this folder before the re-run of {datetime.now():%H:%M}",
+            result=self._result, records=_read_records(self._result.folder),
+            data=dict(self._data), loadable=False)
+        self._fill_settings()  # read only while the run writes the folder
+        self._update_buttons()
+        process.start(sys.executable, ['-m', 'diive', *args])
+        return True
+
+    def _on_process_output(self) -> None:
+        process = self.sender()
+        text = bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace')
+        self.log.moveCursor(QTextCursor.MoveOperation.End)
+        self.log.insertPlainText(text.replace('\r\n', '\n'))
+        self.log.moveCursor(QTextCursor.MoveOperation.End)
+
+    def _on_process_finished(self, exit_code: int, _status) -> None:
+        process = self.sender()
+        if process is not self._process:
+            return
+        self._on_process_output()
+        self._process = None
+        process.deleteLater()
+        self.stop_btn.setEnabled(False)
+        ok = exit_code == 0
+        self.log_label.setText("<b>Run</b> finished" if ok else
+                               f"<b>Run</b> <span style='color:{_RED}'>failed "
+                               f"(exit code {exit_code})</span>, see the output")
+        before, self._before = self._before, None
+        if ok:
+            # Compare with the levels from before the run
+            self._other_runner.cancel()
+            self._other_pending = None
+            self._other = before
+            self._reload()
+        else:
+            self._fill_settings()
+            self._update_buttons()
+
+    def _stop_run(self) -> None:
+        if self._process is not None:
+            self._process.kill()
+
+    @property
+    def running(self) -> bool:
+        """True while a re-run is running."""
+        return self._process is not None
+
+    def _reload(self) -> None:
+        """Read the result folder again, with the same flux and level."""
+        name, level = self.flux_combo.currentText(), self._level
+        if not self.open_folder(self._result.folder, keep_compare=True):
+            return
+        idx = self.flux_combo.findText(name)
+        if idx >= 0:
+            self.flux_combo.setCurrentIndex(idx)
+        self.select_level(level)
+
+    # --- loading ---------------------------------------------------------
+    def _on_loaded(self, payload) -> None:
+        name, data, check = payload
+        self._data[name] = data
+        self._checks[name] = check
+        if name == self.flux_combo.currentText():
+            self._update_rail()
+            self._show_level()
+
+    def _on_load_failed(self, message: str) -> None:
+        self._set_views([], f"Cannot load the saved levels: {message}")
+
+    @property
+    def views(self) -> list:
+        """The views of the selected level (for tests)."""
+        return list(self._views)
+
+    def select_level(self, level: str) -> None:
+        """Show ``level`` of the selected flux."""
+        self._on_stage_selected(_LEVELS.index(level))
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self._process is not None:
+            answer = QMessageBox.question(
+                self, "Close", "A run is still running. Stop it and close?")
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self._process.kill()
+            self._process.waitForFinished(5000)
+        super().closeEvent(event)
+
+
+class _MainWindowHost(QObject):
+    """Main window for a run viewer started alone, made on first use."""
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.window = None
+
+    def open_data(self, frame, source: str, site: dict) -> None:
+        from diive.gui.app import new_main_window
+        # A closed main window has let go of the app-wide managers: make a new one
+        if self.window is not None and not self.window.isVisible():
+            self.window.deleteLater()
+            self.window = None
+        if self.window is None:
+            self.window = new_main_window()
+        self.window.open_run_level(frame, source, site)
+
+
+def run_viewer(folder=None, compare=None) -> int:
+    """Start a Qt application with only the run viewer, compared with the
+    result folder ``compare`` if given. **Open in the GUI** opens the main
+    window. Returns the Qt exit code."""
+    from diive.gui import _create_application
+    from diive.gui import config, theme
+    from diive.gui.widgets.worker import shutdown_process_pool
+    app = _create_application()
+    app.aboutToQuit.connect(shutdown_process_pool)
+    theme.manager.load_dict(config.load_config().get("theme", {}))
+    theme.manager.apply()
+    window = RunViewer(folder, compare=compare)
+    host = _MainWindowHost(window)
+    window.openInGui.connect(host.open_data)
+    window.show()
+    return app.exec()

@@ -278,6 +278,109 @@ def read_site_file(path) -> SiteFile:
                     fluxes=MappingProxyType(fluxes), roles=roles, decisions=decisions)
 
 
+def format_setting(value) -> str:
+    """A setting value as a TOML value, as the site file has it.
+
+    ``None`` gives ``''`` (the key is not in the site file). See
+    :func:`parse_setting` for the other direction.
+    """
+    from diive.flux.postprocessingchain.codegen import _toml_value
+    return '' if value is None else _toml_value(value, 'value')
+
+
+def parse_setting(text: str):
+    """A TOML value, as typed for a site file setting, as a Python value.
+
+    Args:
+        text: A TOML value, for example ``0.1``, ``"mds"``, ``[0.1, 0.2]``,
+            ``true`` or ``{apply = true}``. ``''`` (or only spaces) gives
+            ``None``: the key is removed, so the setting gets its default.
+
+    Raises:
+        ValueError: If ``text`` is not one TOML value.
+    """
+    text = str(text).strip()
+    if not text:
+        return None
+    try:
+        return tomllib.loads(f"value = {text}")['value']
+    except tomllib.TOMLDecodeError as err:
+        raise ValueError(f"{text!r} is not a TOML value ({err}). Text needs quotes, "
+                         f"for example \"mds\".") from None
+
+
+def _flux_header(line: str, name: str) -> bool:
+    m = re.fullmatch(r'\s*\[\s*flux\s*\.\s*(?:"([^"]*)"|([\w-]+))\s*\]\s*(#.*)?', line)
+    return m is not None and (m.group(1) if m.group(1) is not None else m.group(2)) == name
+
+
+def set_flux_settings(path, flux: str, values: Mapping) -> None:
+    """Write settings into the ``[flux.<flux>]`` table of a site file.
+
+    Only the lines of these keys change, so comments and the order of the
+    other lines stay. A key that is in the table gets the new value on its
+    line. A new key is added after the last key of the table. A value of
+    ``None`` removes the key, so the setting gets its default. The keys are
+    ``FluxConfig`` fields or ``preset``.
+
+    The file is read again with :func:`read_site_file` after the change. If
+    it cannot be read, the old file is written back. This checks the keys and
+    the TOML, not the values: :func:`plan_site` (``diive check``) checks
+    the values.
+
+    Args:
+        path: Path of the site file.
+        flux: Name of the ``[flux.*]`` table.
+        values: ``{key: value}``. A dict value is written as an inline table.
+
+    Raises:
+        ValueError: If the table is not in the file, a key is defined on more
+            than one line (for example as a ``[flux.FC.key]`` table), or the
+            file cannot be read after the change. The file is then unchanged.
+    """
+    path = Path(path)
+    old = path.read_bytes()
+    newline = '\r\n' if b'\r\n' in old else '\n'  # keep the line ends of the file
+    lines = old.decode('utf-8').splitlines()
+    where = f"{path.name} [flux.{flux}]"
+    start = next((i for i, line in enumerate(lines) if _flux_header(line, flux)), None)
+    if start is None:
+        raise ValueError(f"{path.name}: no [flux.{flux}] table.")
+    for key, value in values.items():
+        # The table ends at the next table header, also a [flux.<flux>.<key>] table
+        end = next((i for i in range(start + 1, len(lines))
+                    if lines[i].lstrip().startswith('[')), len(lines))
+        if any(re.match(rf'\s*\[\s*flux\.{re.escape(flux)}\.{re.escape(key)}\s*[.\]]', line)
+               for line in lines):
+            raise ValueError(f"{where}: {key} is a table in the site file. Change it there.")
+        found = [i for i in range(start + 1, end)
+                 if re.match(rf'\s*{re.escape(key)}\s*=', lines[i])]
+        if len(found) > 1:
+            raise ValueError(f"{where}: {key} is on more than one line.")
+        new = None if value is None else f"{key} = {format_setting(value)}"
+        if found:
+            i = found[0]
+            indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+            if new is None:
+                del lines[i]
+            else:
+                lines[i] = indent + new
+        elif new is not None:
+            last = max((i for i in range(start, end)
+                        if lines[i].strip() and not lines[i].lstrip().startswith('#')),
+                       default=start)
+            lines.insert(last + 1, new)
+    text = newline.join(lines) + (newline if old.endswith((b'\n', b'\r')) else '')
+    path.write_bytes(text.encode('utf-8'))
+    try:
+        site = read_site_file(path)
+        if flux not in site.fluxes:
+            raise ValueError(f"no [flux.{flux}] table after the change")
+    except (ValueError, KeyError, TypeError, tomllib.TOMLDecodeError) as err:
+        path.write_bytes(old)
+        raise ValueError(f"{where}: the change was not saved: {err}") from None
+
+
 def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
     """Read the input files of ``site`` and add the derived columns.
 

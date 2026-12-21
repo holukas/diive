@@ -179,6 +179,56 @@ The argument is the result folder or its `record.json`. `--flux NAME` shows only
 Open `report.html` in a browser for the full report. The diive desktop app (`diive-gui`) opens
 the result folder as a project.
 
+To look at the levels in plots, open the result folder in the run viewer:
+
+```bash
+diive view CH-LAE/CH-LAE.diive
+```
+
+The run viewer shows one card per level, with the state of the level (saved or not saved). Click
+a card to show the level:
+
+- the summary of the level, from the run record
+- the settings that the run used for this level
+- the series of the level as a time series and a date/time heatmap. A red point is a record
+  that the level removed. For Level 4.1 the gap-filled records are blue.
+
+Levels 3.3, 4.1 and 4.2 have one series per u* scenario, gap-filling method or partitioning
+variant. Select the series in **Show**. **Open report** opens `report.html`. The run viewer needs
+the `gui` extra. In the desktop app, use **File > Open run result**.
+
+The settings table shows the settings of the site file as it is now:
+
+- A setting with an amber background changed in the site file since the run. Its tooltip shows the
+  value that the run used.
+- A level card that shows **out of date** gives other results in a new run: the first level with
+  a changed setting and all saved levels after it.
+- Grey settings come from `[site]`, `[init]`, `[roles]` or the decision file. Change them in the
+  site file.
+
+To change a setting of the `[flux.*]` table and run again:
+
+1. Double-click the value and type the new value as in the site file, for example `[0.15]`,
+   `"mds"` or `true`. Text needs quotes. An empty value removes the key, so the setting gets its
+   default.
+2. Click **Save to site file**. The viewer writes only the changed lines, so the comments in the
+   site file stay. A value that the site file cannot take is not saved.
+3. Click **Re-run from** to run the selected level and the later levels again. This is the same as
+   `diive run SITE_FILE --level LEVEL --until LAST --out RESULT`, for all fluxes of the result. The
+   output of the run shows below the plot. After the run, the viewer reads the result folder
+   again.
+
+You cannot run a level again while an earlier level is out of date. Run from the earlier level
+first.
+
+To use the other tools of diive on the data of a level, select the level and click **Open L3.2 in
+the GUI** (the button names the selected level). The main window of diive opens the input data
+with the columns of the levels up to the selected level. For example, L3.2 gives the flags of
+Level 2 and the outlier tests, but not the u* scenarios of Level 3.3. The site details of the
+run replace the site details in the main window. The data open as new data, not as a project:
+**Save** asks for a new project folder, so the result folder does not change. With `diive view`,
+the button opens a main window when you first use it.
+
 ### 6. Compare two runs
 
 ```bash
@@ -193,6 +243,31 @@ shows `No changes.`
 
 A run into the result folder of an earlier run also compares the two runs. See
 [Result folder](cli-result-folder).
+
+To compare the data of two runs in plots, open one run in the run viewer and compare it with
+the other:
+
+```bash
+diive view CH-LAE/CH-LAE.diive --compare CH-LAE_old.diive
+```
+
+You can also click **Compare with** in the run viewer and select the other result folder. After
+**Re-run from**, the viewer compares with the levels from before the run. The run viewer then
+shows:
+
+- a bar with the other run and the number of changes in the run record. **Show changes** lists
+  them, as `diive diff` does.
+- the summary of the level in both runs
+- a third column **Other run** in the settings table. A violet background marks a value that is
+  not the same as in this run.
+- for each series, both runs (this run blue, the other run grey), the difference of this run
+  minus the other run, and the difference as a date/time heatmap. A green point is a record that
+  only this run has, a red point a record that only the other run has. The line above the plot
+  counts these records.
+
+Click **Stop comparing** to show this run alone. The viewer keeps only the levels that it had
+loaded before a re-run. For a flux that you did not open before the re-run, it compares only the
+run record.
 
 (cli-settings-order)=
 ## Where the settings come from
@@ -293,6 +368,7 @@ The commands use functions of `diive.flux.postprocessingchain` that you can also
 | `diive run` | `site.run_site` |
 | `diive summary` | `summary.format_summary` with `record.read_records` |
 | `diive diff` | `record.compare_records` with `record.format_changes` |
+| `diive view` | `resultview.read_result`, `resultview.level_views`, `resultview.check_site`, `site.set_flux_settings`, `resultview.compare_views`, `resultview.pair_stats` and `resultview.level_frame` |
 
 `site.read_site_file` reads and checks a site file. `presets.apply_preset` gives the `FluxConfig`
 after a preset.

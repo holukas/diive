@@ -314,6 +314,7 @@ class MainWindow(QMainWindow):
         self._project_dir: Path | None = None
         self._project_name: str | None = None
         self._last_project_dir: str = self._config.get("last_project_dir") or ""
+        self._run_viewer = None  # RunViewer of File > Open run result, made on first use
         self._last_project: str = self._config.get("last_project") or ""
         self._menu_tab_list: list = []  # open menu-activated tabs (multi-instance)
         # File reads/writes (project open/save, export, startup load) run on this
@@ -559,6 +560,7 @@ class MainWindow(QMainWindow):
         file_menu = add_menu("&File")
         file_menu.addAction(_io_act("&Open data file...", self._open_file, "Ctrl+O"))
         file_menu.addAction(_io_act("Open &project...", self._open_project, "Ctrl+Shift+O"))
+        file_menu.addAction(_act("Open &run result...", self._open_run_result))
         file_menu.addSeparator()
         file_menu.addAction(_io_act("&Save project", self._save_project, "Ctrl+S"))
         file_menu.addAction(_io_act("Save project &as...", self._save_project_as, "Ctrl+Shift+S"))
@@ -1944,6 +1946,38 @@ class MainWindow(QMainWindow):
                      on_done=partial(self._apply_project, folder),
                      on_failed=self._on_project_open_failed)
 
+    def _open_run_result(self) -> None:
+        """Pick a result folder of ``diive run`` and show it in the run viewer."""
+        from diive.gui.runviewer import RunViewer
+        start = self._last_project_dir or str(Path.home())
+        folder = QFileDialog.getExistingDirectory(self, "Open run result", start)
+        if not folder:
+            return
+        # One viewer window, kept here so it is not garbage-collected
+        if self._run_viewer is None:
+            self._run_viewer = RunViewer()
+            self._run_viewer.openInGui.connect(self.open_run_level)
+        if self._run_viewer.open_folder(folder):
+            self._run_viewer.show()
+            self._run_viewer.raise_()
+            self._run_viewer.activateWindow()
+
+    def open_run_level(self, frame, source: str, site_details: dict) -> None:
+        """Show the data of one level of a ``diive run`` result (from the run
+        viewer's Open in the GUI). The site details of the run replace the
+        current ones, as when a project opens."""
+        if not self._confirm_discard("opening the run result data"):
+            return
+        if site_details:
+            site.manager.load_dict(site_details)
+            site.manager.changed.emit()
+        # Clean: a run result is made again by the next run, so keep no tags/notes for it
+        self._set_data(frame, source=source, persist_metadata=False)
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
     def _on_project_open_failed(self, message: str) -> None:
         QMessageBox.critical(self, "Open failed", f"Could not open project:\n{message}")
 
@@ -2132,6 +2166,8 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard("closing"):
             event.ignore()
             return
+        if self._run_viewer is not None:  # else it keeps the app running
+            self._run_viewer.close()
         for signal in (metadata_store.manager.changed, site.manager.changed):
             try:
                 signal.disconnect(self._mark_modified)
@@ -2172,6 +2208,25 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
 
+def _restore_preferences(cfg: dict) -> None:
+    """Load the saved site details, events and last file type (not the theme)."""
+    site.manager.load_dict(cfg.get("site", {}))
+    events.manager.load_dict(cfg.get("events", {}))
+    from diive.gui.widgets import open_data_dialog as odd
+    odd._last_choice = cfg.get("last_filetype")
+
+
+def new_main_window() -> MainWindow:
+    """Build and show a main window without data, as ``run`` does but without
+    the startup load. The run viewer started alone (``diive view``) uses it.
+    The QApplication must exist and have the theme applied."""
+    cfg = config.load_config()
+    _restore_preferences(cfg)
+    window = MainWindow(cfg, autoload=False)
+    window.show_filling_workarea()
+    return window
+
+
 def run(app: QApplication | None = None, splash=None) -> int:
     """Boot the QApplication, show the main window, run the event loop.
 
@@ -2194,10 +2249,7 @@ def run(app: QApplication | None = None, splash=None) -> int:
     cfg = config.load_config()
     theme.manager.load_dict(cfg.get("theme", {}))
     theme.manager.apply()
-    site.manager.load_dict(cfg.get("site", {}))
-    events.manager.load_dict(cfg.get("events", {}))
-    from diive.gui.widgets import open_data_dialog as odd
-    odd._last_choice = cfg.get("last_filetype")
+    _restore_preferences(cfg)
 
     # Splash while the window builds and loads the last project or the example.
     show_message(splash, "Loading…")

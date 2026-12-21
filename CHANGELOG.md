@@ -122,6 +122,23 @@ site, with source-area contour lines.*
   summary to continue, to run the level again after a change of the site file, or to stop. diive
   stops with a message when the input, the settings of an earlier level or the diive version
   changed since the saved run. A continued run gives the same results as a full run.
+- **Run viewer:** `diive view RESULT` (also **File > Open run result** in the GUI) opens the
+  result folder of a run in a small window. It shows the levels of each flux, the summary and the
+  settings of each level, and its series as a time series and a heatmap, with the records that the
+  level removed or filled (`read_result()`, `level_views()`).
+- **Change settings and run again in the run viewer:** the viewer shows the settings of the site
+  file as they are now, marks the settings and levels that changed since the run
+  (`check_site()`), saves changed values into the `[flux.*]` table of the site file and keeps its
+  comments (`set_flux_settings()`). **Re-run from** runs `diive run --level` for the selected
+  level and shows the output.
+- **Compare two runs in the run viewer:** **Compare with** (or `diive view RESULT --compare
+  OTHER`) shows a run next to another run. After **Re-run from**, the viewer compares with the
+  levels from before the run. The viewer shows the settings and the summary of both runs, the
+  changes in the run record, and each series of both runs with their difference
+  (`compare_views()`, `pair_stats()`).
+- **Open a level in the GUI from the run viewer:** **Open L3.2 in the GUI** gives the input data
+  with the results up to the selected level to the main window of diive, with the site details
+  of the run (`level_frame()`). With `diive view`, the button opens a main window.
 - **Review queue:** `review_queue()` lists the periods and results of a chain run that need a
   decision (high QCF rejection, long gaps, a wide spread of the annual sums, years without a u*
   threshold), ranked by the number of records they affect. Each item gives the arguments for a

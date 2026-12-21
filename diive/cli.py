@@ -29,6 +29,10 @@ Backs the ``diive`` console script and ``python -m diive``.
 - ``diive summary RESULT [--flux FC]`` shows the short summary per level of a
   run: a result folder or a ``record.json`` (see
   :func:`diive.flux.postprocessingchain.summary.level_summary`).
+- ``diive view RESULT [--compare OTHER]`` opens a result folder in the run
+  viewer: the levels of each flux, their summary and settings, and their
+  series as plots. With ``--compare`` it shows the run next to the run in
+  ``OTHER`` (see :mod:`diive.gui.runviewer`). It needs the ``gui`` extra.
 
 Part of the diive library: https://github.com/holukas/diive
 """
@@ -85,6 +89,11 @@ def _parser() -> argparse.ArgumentParser:
     summary.add_argument('result', help='Result folder or record.json of the run.')
     summary.add_argument('--flux', action='append', metavar='NAME',
                          help='Only this flux. Repeat for more fluxes. Default: all.')
+    view = sub.add_parser('view', help='Open a result folder in the run viewer (needs the '
+                                       'gui extra).')
+    view.add_argument('result', help='Result folder of diive run.')
+    view.add_argument('--compare', metavar='OTHER',
+                      help='Result folder of another run to compare with.')
     return p
 
 
@@ -160,6 +169,19 @@ def main(argv=None) -> int:
             records = {n: records[n] for n in args.flux}
         _console.console.print(format_summary(records), markup=False, highlight=False,
                                soft_wrap=True)
+    elif args.command == 'view':
+        from diive.flux.postprocessingchain.resultview import read_result
+        try:
+            read_result(args.result)  # check the folders before Qt starts
+            if args.compare:
+                read_result(args.compare)
+            from diive.gui import _require_pyside6
+            _require_pyside6()
+        except (ValueError, OSError, ModuleNotFoundError) as err:
+            error(escape(str(err)))
+            return 1
+        from diive.gui.runviewer import run_viewer
+        return run_viewer(args.result, compare=args.compare)
     return 0
 
 
