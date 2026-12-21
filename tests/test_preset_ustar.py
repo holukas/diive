@@ -73,15 +73,42 @@ preset = "{preset}"
                     self.assertEqual(apply_preset(cfg, name).ustar_detection_mode, 'bootstrap')
 
     def test_kept_mode_is_reported(self):
-        import importlib
-        from unittest import mock
-        module = importlib.import_module('diive.flux.postprocessingchain.run_chain')
-        with mock.patch.object(module, 'info') as info:
-            plan = self._plan('diive', self.LIST)
+        plan = self._plan('diive', self.LIST)
         self.assertEqual(plan.problems, (), plan.problems)
-        messages = [c.args[0] for c in info.call_args_list]
-        self.assertIn("run_chain: preset 'diive', user settings kept: ustar_detection_mode",
-                      messages)
+        (note,) = [n for n in plan.notes if 'instead of the preset' in n]
+        self.assertIn('ustar_detection_mode = "constant" (preset: "bootstrap")', note)
+
+    def test_site_file_key_with_default_value_wins(self):
+        from diive.flux.postprocessingchain.site import read_site_file
+        plan = self._plan('oneflux-1.3.7', 'ustar_threshold_type = "cut"')
+        self.assertEqual(plan.problems, (), plan.problems)
+        config = read_site_file(self.tmp / 'oneflux-1.3.7.toml').fluxes['FC'].config
+        self.assertEqual(config.ustar_threshold_type, 'cut')  # the FluxConfig default
+        self.assertEqual(config.ustar_detection_mode, 'bootstrap')  # from the preset
+        self.assertTrue(config.ustar_reference)
+        (l33,) = [text for level, text in plan.steps if level == 'L3.3']
+        self.assertIn('u* detection oneflux, CUT, percentiles 16, 50, 84', l33)
+        (note,) = [n for n in plan.notes if 'instead of the preset' in n]
+        self.assertIn('ustar_threshold_type = "cut" (preset: "vut")', note)
+
+    def test_apply_preset_keep(self):
+        from diive.flux.postprocessingchain import FluxConfig
+        from diive.flux.postprocessingchain.presets import apply_preset
+        cfg = FluxConfig(fluxcol='FC')
+        self.assertEqual(apply_preset(cfg, 'oneflux-1.3.7').ustar_threshold_type, 'vut')
+        kept = apply_preset(cfg, 'oneflux-1.3.7', keep=['ustar_threshold_type'])
+        self.assertEqual(kept.ustar_threshold_type, 'cut')
+        self.assertEqual(kept.mds_mode, 'oneflux')
+
+    def test_few_night_records_note(self):
+        plan = self._plan('diive', '')
+        self.assertEqual(plan.problems, (), plan.problems)
+        (note,) = [n for n in plan.notes if n.startswith('u* detection')]
+        self.assertIn('few nighttime records with a flux value (2021:', note)
+        self.assertIn('ustar_thresholds and ustar_labels', note)
+        # Given thresholds: no detection, no note
+        plan = self._plan('diive', self.LIST)
+        self.assertFalse([n for n in plan.notes if n.startswith('u* detection')])
 
     def test_diive_preset_with_list_is_ready(self):
         plan = self._plan('diive', self.LIST)
@@ -111,6 +138,43 @@ preset = "{preset}"
         self.assertEqual(plan.problems, (), plan.problems)
         (l33,) = [text for level, text in plan.steps if level == 'L3.3']
         self.assertEqual(l33, 'given u* thresholds per year (2022) for percentiles 5, 50, 95')
+
+
+class TestUstarDetectionError(unittest.TestCase):
+    """A u* detection without a threshold gives a short error, also in the CLI."""
+
+    def test_message_names_the_reasons(self):
+        import pandas as pd
+        from diive.flux.postprocessingchain.levels.level33 import (
+            UstarDetectionError,
+            _detected_values,
+        )
+
+        class Detection:
+            failures_ = {2021: {'cp': 'Too few selected change points: 0/400'}, 2022: {}}
+
+            def get_cut_threshold(self):
+                return {}
+
+        index = pd.date_range('2021-07-01', periods=3, freq='30min')
+        with self.assertRaises(UstarDetectionError) as ctx:
+            _detected_values(Detection(), [16, 50, 84], ['CUT_16', 'CUT_50', 'CUT_84'],
+                             'cut', index)
+        text = str(ctx.exception)
+        self.assertIn('no threshold for percentile 16', text)
+        self.assertIn('2021: CP Too few selected change points: 0/400', text)
+        self.assertIn('ustar_thresholds and ustar_labels', text)
+        self.assertIsInstance(ctx.exception, RuntimeError)
+
+    def test_cli_shows_the_message(self):
+        from unittest import mock
+        from diive import cli
+        from diive.flux.postprocessingchain.levels.level33 import UstarDetectionError
+        error = UstarDetectionError("no threshold for percentile 16")
+        with mock.patch('diive.flux.postprocessingchain.site.run_site', side_effect=error), \
+                mock.patch('diive.core.utils.console.error') as shown:
+            self.assertEqual(cli.main(['run', 'site.toml']), 1)
+        self.assertIn('no threshold for percentile 16', shown.call_args.args[0])
 
 
 if __name__ == '__main__':

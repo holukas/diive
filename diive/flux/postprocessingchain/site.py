@@ -112,7 +112,12 @@ _TOP_KEYS = ('site', 'input', 'init', 'roles', 'flux')
 
 @dataclass(frozen=True)
 class FluxSpec:
-    """One ``[flux.*]`` table: the ``FluxConfig`` and the optional preset."""
+    """One ``[flux.*]`` table: the ``FluxConfig`` and the optional preset.
+
+    ``config`` is the config after the preset: the preset sets every field
+    that the table does not give. A key in the table keeps its value, also
+    the default value. Run the chain with ``config`` and without ``preset``.
+    """
     config: FluxConfig
     preset: str | None = None
 
@@ -198,7 +203,7 @@ def read_site_file(path) -> SiteFile:
     """
     from diive.configs.filetypes import get_filetypes
     from diive.flux.postprocessingchain.codegen import _config_from_dict, _init_defaults
-    from diive.flux.postprocessingchain.presets import get_preset
+    from diive.flux.postprocessingchain.presets import apply_preset, get_preset
 
     path = Path(path).resolve()
     with open(path, 'rb') as f:
@@ -267,6 +272,9 @@ def read_site_file(path) -> SiteFile:
         if preset is not None:
             get_preset(preset)  # raises for an unknown name
         config = _config_from_dict({'fluxcol': name, **table}, FluxConfig, source=w)
+        if preset is not None:
+            # A key in the table wins over the preset, also with its default value
+            config = apply_preset(config, preset, keep=table)
         fluxes[name] = FluxSpec(config=config, preset=preset)
     if not fluxes:
         raise ValueError(f"{where}: needs at least one [flux.<column>] table.")
@@ -323,10 +331,12 @@ def set_flux_settings(path, flux: str, values: Mapping) -> None:
     ``None`` removes the key, so the setting gets its default. The keys are
     ``FluxConfig`` fields or ``preset``.
 
-    The file is read again with :func:`read_site_file` after the change. If
-    it cannot be read, the old file is written back. This checks the keys and
-    the TOML, not the values: :func:`plan_site` (``diive check``) checks
-    the values.
+    The file is read again with :func:`read_site_file` after the change, and
+    the settings of the table are checked as ``run_chain`` checks them before
+    a run: the keys, the type of each value, and values out of their range
+    (after the preset). If a check fails, the old file is written back. The
+    columns of the input are not checked: :func:`plan_site` (``diive check``)
+    checks them.
 
     Args:
         path: Path of the site file.
@@ -335,8 +345,9 @@ def set_flux_settings(path, flux: str, values: Mapping) -> None:
 
     Raises:
         ValueError: If the table is not in the file, a key is defined on more
-            than one line (for example as a ``[flux.FC.key]`` table), or the
-            file cannot be read after the change. The file is then unchanged.
+            than one line (for example as a ``[flux.FC.key]`` table), the file
+            cannot be read after the change, or a value is not valid. The
+            file is then unchanged.
     """
     path = Path(path)
     old = path.read_bytes()
@@ -376,6 +387,10 @@ def set_flux_settings(path, flux: str, values: Mapping) -> None:
         site = read_site_file(path)
         if flux not in site.fluxes:
             raise ValueError(f"no [flux.{flux}] table after the change")
+        from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS, _invalid_values
+        bad = _invalid_values(site.fluxes[flux].config, len(CHAIN_LEVELS) - 1)
+        if bad:
+            raise ValueError('; '.join(bad))
     except (ValueError, KeyError, TypeError, tomllib.TOMLDecodeError) as err:
         path.write_bytes(old)
         raise ValueError(f"{where}: the change was not saved: {err}") from None
@@ -424,10 +439,15 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
     Args:
         site: Path of the site file, or a :class:`SiteFile`.
         fluxes: Names of the ``[flux.*]`` tables to run. ``None`` (default)
-            runs all of them, in file order.
+            runs all of them, in file order. The other fluxes of an earlier
+            run in ``outdir`` stay in the result folder with their saved
+            levels and their record.
         outdir: Result folder. ``None`` (default): ``<site id>.diive`` next to
             the site file. An existing diive project there is updated, and
             the changes against its record are reported (``changes.txt``).
+            The record and the report of the earlier run are kept in
+            ``history/``. A warning names the saved levels that the run
+            removes and does not make again (the levels after ``until``).
         until: Last level to run (``'L2'``, ``'L3.1'``, ``'L3.2'``, ``'L3.3'``,
             ``'L4.1'`` or ``'L4.2'``), see ``run_chain``. ``None``: all, or
             only ``level`` if ``level`` is given without ``ask``.
@@ -478,11 +498,25 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
     info(f"Input: {len(site.input_paths())} file(s), {len(df)} records, "
          f"{len(df.columns)} columns")
     # Check every flux before anything runs or is written.
-    runs = {name: open_flux(site, name, df, outdir, first=first, stop=stop) for name in names}
+    runs = {}
+    for name in names:
+        try:
+            runs[name] = open_flux(site, name, df, outdir, first=first, stop=stop)
+        except ValueError as err:
+            hinted = _preset_hint(str(err), site.fluxes[name])
+            if hinted == str(err):
+                raise
+            raise ValueError(hinted) from None
     if level not in (None, 'L2'):
         info(f"Loaded the saved levels before {level} from {outdir / 'chain'}")
+    _warn_removed_levels(runs, outdir, first)
+    # With --flux the other fluxes of the folder stay. A full run follows the site file.
+    kept = _kept_fluxes(outdir, names) if fluxes is not None else {}
+    if kept:
+        info(f"Kept from the earlier run (not run now): {', '.join(kept)}")
 
-    out = _Output(outdir=outdir, names=names, started=started, tic=tic, figures=figures)
+    out = _Output(outdir=outdir, names=names, started=started, tic=tic, figures=figures,
+                  kept=kept)
     seen = _site_bytes(site)
     pos, last = CHAIN_LEVELS.index(first), CHAIN_LEVELS.index(stop or CHAIN_LEVELS[-1])
     ran_last = None
@@ -533,6 +567,38 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
                                soft_wrap=True)
     info(f"Results: {outdir}")
     return outdir
+
+
+def _warn_removed_levels(runs: dict, outdir: Path, first: str) -> None:
+    """Warn about the saved levels that the run removes and does not make
+    again: the levels from ``first`` on that the run does not reach."""
+    from diive.flux.postprocessingchain.levelstore import saved_levels
+    from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS
+    for name, run in runs.items():
+        gone = [lv for lv in saved_levels(run.folder)
+                if CHAIN_LEVELS.index(lv) >= CHAIN_LEVELS.index(first) and lv not in run.levels]
+        if gone:
+            warn(f"{name}: this run removes the saved level(s) {', '.join(gone)} from "
+                 f"{outdir}. It does not run them (see --until).")
+
+
+def _kept_fluxes(outdir: Path, names: list) -> dict:
+    """The fluxes of an earlier run in ``outdir`` that this run does not run:
+    ``{name: (data, record)}`` with their saved levels and their record. They
+    stay in the result folder."""
+    from diive.flux.postprocessingchain.levelstore import load_levels, saved_levels
+    from diive.flux.postprocessingchain.stepwise import chain_folder
+    kept = {}
+    for name, record in _previous_records(outdir).items():
+        folder = chain_folder(outdir, name)
+        if name in names or not saved_levels(folder):
+            continue
+        try:
+            kept[name] = (load_levels(folder, verbose=0), record)
+        except (ValueError, FileNotFoundError) as err:
+            warn(f"{name}: the saved levels of the earlier run cannot be read ({err}). "
+                 f"The flux is not in the new result.")
+    return kept
 
 
 def _stopped(runs: dict, level: str) -> str | None:
@@ -603,6 +669,7 @@ class _Output:
     started: datetime
     tic: float
     figures: bool
+    kept: dict = dataclasses.field(default_factory=dict)
     records: dict = dataclasses.field(default_factory=dict)
     _previous: tuple | None = None
     _read_previous: bool = False
@@ -611,24 +678,38 @@ class _Output:
               until: str | None) -> None:
         if not self._read_previous:
             self._read_previous = True
-            previous = _previous_records(self.outdir, self.names)
+            previous = _previous_records(self.outdir, [*self.names, *self.kept])
             if previous:
                 old_created = next(iter(previous.values())).get('created', 'unknown')
-                history = f"{HISTORY_DIR}/record_{str(old_created).replace(':', '')}.json"
+                stamp = base = str(old_created).replace(':', '')
+                n = 1
+                while (self.outdir / HISTORY_DIR / f"record_{stamp}.json").exists():
+                    n += 1  # two runs in the same second
+                    stamp = f"{base}_{n}"
+                history = f"{HISTORY_DIR}/record_{stamp}.json"
                 (self.outdir / HISTORY_DIR).mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(self.outdir / 'record.json', self.outdir / history)
+                # The report too: the run writes it again. Its figures are replaced.
+                for ext in ('html', 'md'):
+                    report = self.outdir / f'report.{ext}'
+                    if report.is_file():
+                        shutil.copyfile(report, self.outdir / HISTORY_DIR / f'report_{stamp}.{ext}')
+                info(f"The record and the report of the run of {old_created} are kept "
+                     f"in {HISTORY_DIR}/")
                 self._previous = (previous, old_created, history)
         _write_results(site, self.outdir, df, removed, runs, self.started,
-                       time.time() - self.tic, until, self.figures, self._previous, self.records)
+                       time.time() - self.tic, until, self.figures, self._previous, self.records,
+                       kept=self.kept)
 
 
 def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list, runs: dict,
                    started: datetime, seconds: float, until: str | None, figures: bool,
-                   previous: tuple | None, records: dict) -> None:
+                   previous: tuple | None, records: dict, kept: dict | None = None) -> None:
     """Write the project, the records, the change report and the report.
-    ``records`` gets the record of each flux."""
+    ``records`` gets the record of each flux. ``kept`` (``{name: (data,
+    record)}``) are fluxes of the earlier run that did not run now: their
+    saved data and record are written again as they are."""
     from diive.core.io.project import DiiveProject, save_project
-    from diive.flux.postprocessingchain.presets import apply_preset
     from diive.flux.postprocessingchain.record import run_record
     from diive.flux.postprocessingchain.roles import config_with_roles
 
@@ -641,17 +722,28 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
             combined = data.full_df.copy()
         new = [c for c in data.fpc_df.columns if c not in combined.columns]
         combined = pd.concat([combined, data.fpc_df[new]], axis=1)
-        config = apply_preset(spec.config, spec.preset) if spec.preset else spec.config
-        config, _ = config_with_roles(config, data.meta.roles)
+        config, _ = config_with_roles(spec.config, data.meta.roles)
         blocks_runs.append({'name': name, 'preset': spec.preset, 'config': config,
                             'levels': list(data.level_ids), 'columns': new,
                             'seconds': run.seconds, 'figures': images,
                             'record': run_record(data, config=config, preset=spec.preset,
                                                  inputs=site.input_paths())})
+    for name, (data, record) in (kept or {}).items():
+        if combined is None:
+            combined = data.full_df.copy()
+        new = [c for c in data.fpc_df.columns if c not in combined.columns]
+        combined = pd.concat([combined, data.fpc_df[new]], axis=1)
+        blocks_runs.append({'name': name, 'preset': record.get('preset'), 'config': None,
+                            'levels': list(data.level_ids), 'columns': new, 'seconds': 0.0,
+                            'figures': _saved_figures(outdir, name), 'record': record,
+                            'kept': True})
+    order = list(site.fluxes)
+    blocks_runs.sort(key=lambda b: order.index(b['name']) if b['name'] in order else len(order))
     extras = {
         'site': {'name': site.site_id, 'latitude': site.lat, 'longitude': site.lon,
                  'utc_offset': site.utc_offset, 'configured': True},
-        'diive_run': {'site_file': str(site.path), 'fluxes': list(runs), 'until': until,
+        'diive_run': {'site_file': str(site.path),
+                      'fluxes': [b['name'] for b in blocks_runs], 'until': until,
                       'started': started.isoformat(timespec='seconds'),
                       'report': 'report.md', 'record': 'record.json'},
     }
@@ -774,7 +866,8 @@ def _steps(prep: dict, data) -> list:
             text = (f"manual removal ({n} period(s)), " if n else '') + 'Hampel filter'
         elif level == 'L3.3':
             if c.ustar_detection_mode == 'bootstrap':
-                text = (f"u* detection {c.ustar_bootstrap_detection_mode}, percentiles "
+                text = (f"u* detection {c.ustar_bootstrap_detection_mode}, "
+                        f"{c.ustar_threshold_type.upper()}, percentiles "
                         f"{', '.join(map(str, c.ustar_bootstrap_percentiles))}")
             elif isinstance(c.ustar_thresholds, dict):
                 thr = c.ustar_thresholds
@@ -838,6 +931,55 @@ def _unit_notes(prep: dict, roles: tuple) -> tuple:
     if not found:
         return ()
     return (f"not declared in [roles], so read in these units: {', '.join(found)}",)
+
+
+def _preset_hint(message: str, spec: FluxSpec) -> str:
+    """``message`` with a hint when the preset of the flux set VUT, which needs
+    the given u* thresholds per year."""
+    if spec.preset is None or "ustar_threshold_type='vut'" not in message:
+        return message
+    return (f"{message} The preset {spec.preset!r} sets ustar_threshold_type='vut'. Give the "
+            f"thresholds per year, or write ustar_threshold_type = \"cut\" in the "
+            f"[flux.{spec.config.fluxcol}] table.")
+
+
+def _preset_notes(spec: FluxSpec) -> tuple:
+    """A note that lists the settings of the site file that the preset would
+    set otherwise: they keep the value of the site file."""
+    if spec.preset is None:
+        return ()
+    from diive.flux.postprocessingchain.presets import get_preset
+    own = [f"{name} = {format_setting(getattr(spec.config, name)) or 'none'} "
+           f"(preset: {format_setting(value) or 'none'})"
+           for name, value in get_preset(spec.preset).fields.items()
+           if getattr(spec.config, name) != value]
+    if not own:
+        return ()
+    return (f"the site file sets, instead of the preset: {', '.join(own)}",)
+
+
+#: Valid nighttime records per year that the ONEFlux change point detection needs.
+_USTAR_MIN_NIGHT = 4000
+
+
+def _ustar_notes(prep: dict, data) -> tuple:
+    """A note for each year with few nighttime records of the flux when the
+    chain detects the u* thresholds. The detection can then fail."""
+    c = prep['config']
+    if 'L3.3' not in prep['levels'] or c.ustar_detection_mode != 'bootstrap':
+        return ()
+    night = data.full_df.get(data.meta.night_col)
+    if night is None:
+        return ()
+    flux = data.full_df[data.meta.fluxcol]
+    counts = (flux.notna() & (night == 1)).groupby(flux.index.year).sum()
+    few = {int(y): int(n) for y, n in counts.items() if n < _USTAR_MIN_NIGHT}
+    if not few:
+        return ()
+    years = ', '.join(f"{y}: {n}" for y, n in few.items())
+    return (f"u* detection: few nighttime records with a flux value ({years}). The detection "
+            f"can fail (ONEFlux change point needs {_USTAR_MIN_NIGHT} valid ones per year). "
+            f"Then give the thresholds: ustar_thresholds and ustar_labels.",)
 
 
 def _short_columns(message: str, n_columns: int) -> str:
@@ -912,12 +1054,14 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
                                       site_lon=site.lon, utc_offset=site.utc_offset,
                                       roles=site.roles, decisions=site.decisions, **site.init)
                 roles, decisions = data.meta.roles, data.meta.decisions
-                prep = prepare_chain(data, spec.config, preset=spec.preset, until=until)
+                prep = prepare_chain(data, spec.config, until=until)
                 levels, steps = tuple(prep['levels']), tuple(_steps(prep, data))
-                notes = _unit_notes(prep, data.meta.roles)
+                notes = (_preset_notes(spec) + _unit_notes(prep, data.meta.roles)
+                         + _ustar_notes(prep, data))
             except (ValueError, KeyError) as err:
-                flux_problems.append(_short_columns(
-                    str(err.args[0] if isinstance(err, KeyError) else err), len(df.columns)))
+                flux_problems.append(_preset_hint(_short_columns(
+                    str(err.args[0] if isinstance(err, KeyError) else err), len(df.columns)),
+                    spec))
         plans[name] = FluxPlan(name=name, preset=spec.preset, levels=levels, steps=steps,
                                problems=tuple(flux_problems), notes=notes)
     idx = df.index if df is not None else None
@@ -980,9 +1124,9 @@ def _file_stem(text: str) -> str:
     return re.sub(r'[^\w.-]', '_', str(text))
 
 
-def _previous_records(outdir: Path, names: list) -> dict:
-    """Records of the fluxes in ``names`` from an earlier run in ``outdir``,
-    empty if there is none or it cannot be read."""
+def _previous_records(outdir: Path, names: list | None = None) -> dict:
+    """Records of the fluxes in ``names`` (``None``: all) from an earlier run
+    in ``outdir``, empty if there is none or it cannot be read."""
     from diive.flux.postprocessingchain.record import read_records
     path = outdir / 'record.json'
     if not path.is_file():
@@ -992,7 +1136,20 @@ def _previous_records(outdir: Path, names: list) -> dict:
     except (ValueError, KeyError) as err:
         warn(f"The record of the previous run cannot be read ({err}). No change report.")
         return {}
+    if names is None:
+        return dict(old)
     return {name: old[name] for name in names if name in old}
+
+
+def _saved_figures(outdir: Path, name: str) -> list:
+    """``[(caption, relative path), ...]`` of the figures of ``name`` that an
+    earlier run saved in ``outdir/figures``."""
+    prefix = f"{_file_stem(name)}_"
+    folder = outdir / FIGURES_DIR
+    if not folder.is_dir():
+        return []
+    return [(p.stem[len(prefix):].replace('_', ' '), f"{FIGURES_DIR}/{p.name}")
+            for p in sorted(folder.glob(f"{prefix}*.png"))]
 
 
 def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
@@ -1048,9 +1205,13 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
                 ('Run time', f"{run['seconds']:.1f} s"),
                 ('New columns', str(len(run['columns']))),
             ]),
+            *([('p', 'Not run in this run: the results and the record of the earlier run.')]
+              if run.get('kept') else []),
             *_summary_blocks(run['record']),
             ('p', 'Settings (FluxConfig after the preset, fields that differ from the default):'),
-            ('code', run['config'].to_toml()),
+            ('code', run['config'].to_toml() if run['config'] is not None
+             else '\n'.join(f"{k} = {format_setting(v)}"
+                            for k, v in (run['record'].get('config') or {}).items())),
         ]
         if methods:
             blocks += [('p', 'Methods:'), ('p', methods),

@@ -111,11 +111,16 @@ Flux FC (preset diive):
   L2: quality tests ssitc, gas_completeness, spectral_correction_factor, raw_data_screening_vm97
   L3.1: storage term detected from the flux name, gaps filled
   L3.2: Hampel filter
-  L3.3: u* detection oneflux, percentiles 16, 50, 84
+  L3.3: u* detection oneflux, CUT, percentiles 16, 50, 84
   L4.1: gap-filling XGBoost (main)
   L4.2: partitioning nighttime diive
 Ready to run.
 ```
+
+A line `NOTE:` does not stop the run. It tells you, for example, which keys of the site file
+are not the same as in the preset, or that a year has few nighttime records for the u*
+detection. With too few records the detection can fail. Then give the thresholds with
+`ustar_thresholds` and `ustar_labels`.
 
 The exit code is 0 when the site file is ready, and 1 when there are problems. `diive plan` is
 the same command.
@@ -139,10 +144,12 @@ the file, and writes the result folder. At the end, it shows the summary per lev
 Options:
 
 - `--flux NAME`: run only the table `[flux.NAME]`. To run more fluxes, use the option more than
-  one time.
+  one time. The other fluxes in the result folder stay as they are: their saved levels, their
+  columns in `data.parquet` and their record.
 - `--out FOLDER`: the result folder. The default is `<id>.diive` next to the site file.
 - `--until LEVEL`: stop after this level. Use it for a first check of the data, for example
-  `--until L3.3`.
+  `--until L3.3`. In a result folder with later levels, the run removes these levels and warns
+  about them.
 - `--no-figures`: write the report without figures.
 - `--level LEVEL`: run only this level. The run uses the saved results of the levels before it.
   With `--until`, the run goes from this level to the `--until` level.
@@ -275,18 +282,18 @@ run record.
 The chain gets the settings of a flux from four sources. A source that is higher in the list
 wins:
 
-1. **The values in `[flux.*]`.** A value counts as your setting when it is different from the
-   `FluxConfig` default.
+1. **The values in `[flux.*]`.** Each key that you write is your setting, also when its value
+   is the `FluxConfig` default.
 2. **The preset.** `preset = "diive"`, `"oneflux-1.3.7"` or `"reddyproc-1.3.4"` sets all method
-   modes of the chain at one time. It sets the fields that you did not set.
+   modes of the chain at one time. It sets the fields that you did not write.
 3. **`[roles]`.** The roles fill the column fields that are still empty, for example `mds_ta` or
    `gapfilling_features`. They fill only the fields of the methods that run.
 4. **The `FluxConfig` defaults.** All other fields keep their default.
 
-A preset does not change a field that you set, but it cannot see a value that is equal to the
-default. Example: `gapfill_main = "xgb"` is the default. With `preset = "oneflux-1.3.7"`, the
-preset changes it to `"mds"`. To keep a default value against a preset, expand the preset in
-Python with `apply_preset` and change the field there.
+Example: `preset = "oneflux-1.3.7"` sets `ustar_threshold_type = "vut"`. With
+`ustar_threshold_type = "cut"` in the same table, the run uses CUT and the other ONEFlux modes.
+`diive check` lists the keys that are not the same as in the preset. In Python, give the fields
+to keep to `apply_preset(config, preset, keep=[...])`.
 
 Given u* thresholds (`ustar_thresholds`) also count as your setting. The preset then does not
 switch on the u* detection, but it still sets the other u* fields. Thus the thresholds must fit
@@ -331,14 +338,15 @@ settings of the run after the preset and the roles.
 | `report.md`, `report.html` | The report: a summary per level, a methods paragraph with references, and the annual sums with their range |
 | `figures/` | The figures of the report (annual budget and cumulative sums of each flux), as PNG files. `report.md` links them, `report.html` contains them. Not written with `--no-figures`. |
 | `changes.txt` | Only after a run into an existing result folder: the changes since the earlier run |
-| `history/` | Only after a run into an existing result folder: the `record.json` of the earlier runs |
+| `history/` | Only after a run into an existing result folder: the `record.json` and the report (`.md`, `.html`) of the earlier runs |
 | `chain/<flux>/` | The saved result of each level, for `--level` and `--step` |
 
 The file `report.html` contains its figures, so you can send this file alone.
 
 A run into the result folder of an earlier run compares the new records with the old records.
-The changes go into `changes.txt` and to the top of the report. The old `record.json` goes into
-`history/`.
+The changes go into `changes.txt` and to the top of the report. The old `record.json` and the
+old report go into `history/`. The run writes `data.parquet` and the figures again, so copy the
+folder or use `--out` to keep the data of the earlier run.
 
 ## Decision file
 

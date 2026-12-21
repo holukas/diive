@@ -292,6 +292,31 @@ class TestSiteSettings(unittest.TestCase):
             set_flux_settings(self.path, 'FC', {'level2_test_settings': {'ssitc': {}}})
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_invalid_values_are_not_saved(self):
+        from diive.flux.postprocessingchain.site import set_flux_settings
+        before = self.path.read_bytes()
+        cases = [({'outlier_sigma_nighttime': 'abc'}, 'needs a number'),
+                 ({'gapfill_rf': 1}, 'needs true or false'),
+                 ({'ustar_labels': ['A', 'B']}, '2 label(s) for 1 threshold(s)'),
+                 ({'outlier_sigma_daytime': -1.0}, 'must be a number above 0')]
+        for values, message in cases:
+            with self.subTest(values=values):
+                with self.assertRaises(ValueError) as ctx:
+                    set_flux_settings(self.path, 'FC', values)
+                self.assertIn(message, str(ctx.exception))
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_read_site_file_checks_types(self):
+        from diive.flux.postprocessingchain.site import read_site_file
+        self.path.write_bytes((self.TEXT + 'outlier_sigma_daytime = "3"\r\ngapfill_main = 2\r\n')
+                              .encode('utf-8'))
+        with self.assertRaises(ValueError) as ctx:
+            read_site_file(self.path)
+        text = str(ctx.exception)
+        self.assertIn('[flux.LE]: wrong type of value', text)
+        self.assertIn('outlier_sigma_daytime = "3" (needs a number)', text)
+        self.assertIn('gapfill_main = 2 (needs text in quotes)', text)
+
 
 if __name__ == '__main__':
     unittest.main()

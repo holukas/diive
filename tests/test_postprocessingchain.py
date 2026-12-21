@@ -2812,7 +2812,10 @@ mds_vpd = "VPD_kPa"
         run_site(self._site(), figures=False)
         text = (folder / 'changes.txt').read_text(encoding='utf-8')
         self.assertIn('No changes.', text)
-        (kept,) = (folder / 'history').iterdir()
+        (kept,) = (folder / 'history').glob('record_*.json')
+        # The old report too
+        self.assertEqual(sorted(p.suffix for p in (folder / 'history').glob('report_*')),
+                         ['.html', '.md'])
         self.assertEqual(json.loads(kept.read_text(encoding='utf-8'))['FC']['created'],
                          first['created'])
         # Another threshold: the threshold, the counts and the annual sums change

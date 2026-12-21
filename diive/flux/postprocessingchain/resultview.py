@@ -233,7 +233,7 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
         if spec is None:
             return SiteCheck({}, [], f"The site file has no [flux.{flux.name}] table now.")
         last = flux.saved[-1] if flux.saved else None
-        now = level_settings(data, spec.config, preset=spec.preset, until=last)
+        now = level_settings(data, spec.config, until=last)
     except (ValueError, KeyError, TypeError, OSError) as err:
         return SiteCheck({}, [], f"The site file cannot be checked: {err}")
     changed = {}

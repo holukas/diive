@@ -306,7 +306,8 @@ class FluxRun:
         from diive.flux.postprocessingchain.levelstore import LEVELS, save_level
         from diive.flux.postprocessingchain.run_chain import run_chain_level
         tic = time.time()
-        self.data = run_chain_level(self.data, self.spec.config, level, preset=self.spec.preset)
+        # spec.config is after the preset (read_site_file)
+        self.data = run_chain_level(self.data, self.spec.config, level)
         self.seconds += time.time() - tic
         pos = CHAIN_LEVELS.index(level)
         self.ran = {lv: s for lv, s in self.ran.items() if CHAIN_LEVELS.index(lv) < pos}
@@ -365,11 +366,11 @@ def open_flux(site, name: str, df, outdir, *, first: str = 'L2',
     start = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
                            utc_offset=site.utc_offset, roles=site.roles,
                            decisions=site.decisions, **site.init)
-    plan = _quiet_prepare(start, spec.config, spec.preset, stop)['levels']
+    plan = _quiet_prepare(start, spec.config, None, stop)['levels']
     if first not in plan:
         raise ValueError(f"{name}: the settings do not run {first}. Levels with these "
                          f"settings: {', '.join(plan)}.")
-    settings = level_settings(start, spec.config, preset=spec.preset, until=stop)
+    settings = level_settings(start, spec.config, until=stop)
     h = input_hash(df)
     levels = plan[plan.index(first):]
     if first == 'L2':
@@ -423,11 +424,11 @@ def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
     start = init_flux_data(df=df, fluxcol=run.name, site_lat=site.lat, site_lon=site.lon,
                            utc_offset=site.utc_offset, roles=site.roles,
                            decisions=site.decisions, **site.init)
-    plan = _quiet_prepare(start, spec.config, spec.preset, stop)['levels']
+    plan = _quiet_prepare(start, spec.config, None, stop)['levels']
     if rerun and level not in plan:
         raise ValueError(f"{run.name}: the settings do not run {level}. Levels with these "
                          f"settings: {', '.join(plan)}.")
-    settings = level_settings(start, spec.config, preset=spec.preset, until=stop)
+    settings = level_settings(start, spec.config, until=stop)
     if level != 'L2':
         earlier = [lv for lv in run.data.level_ids
                    if CHAIN_LEVELS.index(lv) < CHAIN_LEVELS.index(level)]

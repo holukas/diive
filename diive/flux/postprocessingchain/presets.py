@@ -160,13 +160,13 @@ def get_preset(name: str) -> ChainPreset:
                          f"{list(PRESETS)}.") from None
 
 
-def preset_overrides(config: FluxConfig, preset: str) -> dict:
+def preset_overrides(config: FluxConfig, preset: str, keep=()) -> dict:
     """``FluxConfig`` values that the preset sets on ``config``.
 
     A field of ``config`` counts as set by the user when its value differs
-    from the ``FluxConfig`` default. Such a field keeps its value, and the
-    preset does not set it. A field that has its default value gets the
-    preset value.
+    from the ``FluxConfig`` default, or when it is in ``keep``. Such a field
+    keeps its value, and the preset does not set it. A field that has its
+    default value gets the preset value.
 
     One exception: when ``config.ustar_thresholds`` is given (not ``None``
     and not empty), the preset does not set ``ustar_detection_mode``. The
@@ -177,6 +177,8 @@ def preset_overrides(config: FluxConfig, preset: str) -> dict:
     Args:
         config: Configuration to apply the preset to.
         preset: Preset name, see :data:`PRESETS`.
+        keep: Names of fields that the user gave, also with their default
+            value. A site file passes the keys of its ``[flux.*]`` table.
 
     Returns:
         ``{field: value}`` for the fields the preset changes.
@@ -185,34 +187,36 @@ def preset_overrides(config: FluxConfig, preset: str) -> dict:
     defaults = _config_defaults()
     # Given thresholds are a decision of the user: do not replace them with
     # detected thresholds.
-    user_fields = {'ustar_detection_mode'} if config.ustar_thresholds else set()
+    user_fields = set(keep) | ({'ustar_detection_mode'} if config.ustar_thresholds else set())
     return {name: value for name, value in get_preset(preset).fields.items()
             if name not in user_fields and getattr(config, name) == defaults[name]}
 
 
-def apply_preset(config: FluxConfig, preset: str) -> FluxConfig:
+def apply_preset(config: FluxConfig, preset: str, keep=()) -> FluxConfig:
     """Return a copy of ``config`` with the modes of ``preset``.
 
-    Fields that differ from their ``FluxConfig`` default are user settings and
-    keep their values. Given u* thresholds (``ustar_thresholds``) keep
-    ``ustar_detection_mode='constant'`` (see :func:`preset_overrides`).
+    Fields that differ from their ``FluxConfig`` default, and the fields in
+    ``keep``, are user settings and keep their values. Given u* thresholds
+    (``ustar_thresholds``) keep ``ustar_detection_mode='constant'`` (see
+    :func:`preset_overrides`).
 
-    A preset cannot set a field back to its default value. To do that,
-    expand the preset with this function and change the field with
-    ``dataclasses.replace``, then call ``run_chain`` without ``preset``. For
-    example, one given threshold per percentile (CUT) with the other ONEFlux
-    modes::
+    To keep a field at its default value against the preset, name it in
+    ``keep``. For example, one given threshold per percentile (CUT) with the
+    other ONEFlux modes::
 
-        cfg = apply_preset(cfg, 'oneflux-1.3.7')
-        cfg = dataclasses.replace(cfg, ustar_threshold_type='cut',
-                                  ustar_reference=False, partition_reference=False)
+        cfg = apply_preset(cfg, 'oneflux-1.3.7',
+                           keep=['ustar_threshold_type', 'ustar_reference',
+                                 'partition_reference'])
         data = run_chain(data, cfg)
+
+    A site file does this for every key of its ``[flux.*]`` table.
 
     Args:
         config: Configuration to apply the preset to. It is not changed.
         preset: Preset name, see :data:`PRESETS`.
+        keep: Names of fields that keep their value, also their default value.
 
     Returns:
         A new ``FluxConfig``.
     """
-    return dataclasses.replace(config, **preset_overrides(config, preset))
+    return dataclasses.replace(config, **preset_overrides(config, preset, keep=keep))

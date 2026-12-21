@@ -43,6 +43,11 @@ if TYPE_CHECKING:
     from diive.flux.lowres.ustar_detection import UstarThresholdDetection
 
 
+class UstarDetectionError(RuntimeError):
+    """The u* threshold detection found no threshold for a percentile,
+    usually because the data have too few valid nighttime records."""
+
+
 
 def _swin_for_nighttime_only(data: FluxLevelData, nighttime_only: bool,
                              swin_col: str | None):
@@ -753,10 +758,15 @@ def _detected_values(det, percentiles, labels, mode, index) -> dict:
     for p in percentiles:
         thr = cut.get(f'p{_pfmt(p)}', np.nan)
         if np.isnan(thr):
-            raise RuntimeError(
-                f"USTAR threshold detection produced NaN for percentile {p:g}. "
-                "Check that the dataset has enough valid nighttime records "
-                "(see data.levels.ustar_detection.failures_ for the reasons per year)."
+            reasons = '; '.join(
+                f"{year}: " + ', '.join(f"{method.upper()} {text}" for method, text in fails.items())
+                for year, fails in (getattr(det, 'failures_', None) or {}).items() if fails)
+            raise UstarDetectionError(
+                f"The u* threshold detection found no threshold for percentile {p:g}"
+                + (f" ({reasons})" if reasons else "") + ". "
+                "It needs enough valid nighttime records, for example a full year. "
+                "Give the thresholds instead (ustar_thresholds and ustar_labels). "
+                "data.levels.ustar_detection.failures_ has the reasons per year."
             )
         cut_values.append(float(thr))
     if mode == 'cut':

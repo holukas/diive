@@ -198,6 +198,10 @@ site, with source-area contour lines.*
 
 ### Changed
 
+- **Site file keys win over the preset (changes results):** a key in a `[flux.*]` table keeps its
+  value also when the value is the `FluxConfig` default. Before, the preset replaced it, so for
+  example `ustar_threshold_type = "cut"` with `preset = "oneflux-1.3.7"` ran VUT. `diive check`
+  lists the keys that are not the same as in the preset (`apply_preset(keep=...)`).
 - **Given u* thresholds and presets (changes results):** `ustar_thresholds` in the config now
   replace the u* detection of a preset. Before, the preset detected the thresholds and ignored the
   given ones. The presets `'oneflux-1.3.7'` and `'reddyproc-1.3.4'` need the thresholds per year.
@@ -283,6 +287,17 @@ site, with source-area contour lines.*
 
 ### Fixed
 
+- **u* detection without a threshold:** `diive run` shows a short message with the reason per year
+  instead of a traceback (`UstarDetectionError`). `diive check` notes the years with few
+  nighttime records.
+- **`diive run --flux`:** the other fluxes of the result folder stay in `record.json`,
+  `data.parquet` and the report. Before, the run removed them.
+- **Values of the wrong type in the site file:** `diive check`, `diive run` and **Save to site
+  file** in the run viewer refuse a value of the wrong type (for example text for a number) and
+  u* labels that do not match the number of thresholds. Before, the viewer saved such a value and
+  the run failed later.
+- **Run into an existing result folder:** the report of the earlier run goes into `history/` with
+  its record, and `diive run` warns about saved levels that it removes and does not run again.
 - **Level 3.2 run again:** `make_level32_detector` now also works when Level 3.2 ran before and
   Level 3.3 did not. Before, it stopped with an error.
 - **Time lag plot:** the time series uses the histogram range, so negative lags are visible.

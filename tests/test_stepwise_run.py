@@ -159,7 +159,8 @@ class TestStepwiseRun(unittest.TestCase):
         self.assertEqual(_steps(out)['levels']['L3.3']['settings_hash'],
                          _steps(full)['levels']['L3.3']['settings_hash'])
         self.assertTrue((out / 'changes.txt').is_file())
-        self.assertEqual(len(list((out / 'history').iterdir())), 2)
+        history = [p.name.split('_')[0] for p in (out / 'history').iterdir()]
+        self.assertEqual(sorted(history), ['record'] * 2 + ['report'] * 4)  # .html and .md
         # --level with --until runs from LEVEL to UNTIL
         self._run(out, level='L3.2', until='L3.3')
         self.assertEqual(_record(out), _record(full))
@@ -332,6 +333,42 @@ class TestStepwiseRun(unittest.TestCase):
             self._run(out, changed, level='L4.2')
         self._run(out, changed, level='L4.1', until='L4.2')
         self.assertEqual(_record(out)['gapfilling']['mds']['mode'], 'oneflux')
+
+    def test_flux_keeps_the_other_fluxes(self):
+        """diive run --flux H runs only H and keeps FC in the result folder."""
+        import importlib
+        from unittest import mock
+        site_module = importlib.import_module('diive.flux.postprocessingchain.site')
+        text = self.site_text + ('\n[flux.H]\nustar_thresholds = [0]\n'
+                                 'ustar_labels = ["CUT_NONE"]\nset_storage_to_zero = true\n')
+        out = self._run('two.diive', text, until='L3.2')
+        before, fc_record = _project_data(out), _record(out, 'FC')
+        with mock.patch.object(site_module, 'warn') as warn:
+            self._run('two.diive', text, fluxes=['H'], until='L3.1')
+        after = _project_data(out)
+        records = json.loads((out / 'record.json').read_text(encoding='utf-8'))
+        self.assertEqual(list(records), ['FC', 'H'])
+        self.assertEqual(_record(out, 'FC'), fc_record)
+        # Only the L3.2 columns of H are gone; all other columns are the same
+        gone = [c for c in before.columns if c not in after.columns]
+        self.assertTrue(gone)
+        self.assertTrue(all('L3.2' in c and 'H' in c for c in gone), gone)
+        pd.testing.assert_frame_equal(after, before[list(after.columns)], check_exact=True)
+        # The removed level of H is named, the old record and report are kept
+        messages = [c.args[0] for c in warn.call_args_list]
+        self.assertTrue(any(m.startswith('H: this run removes the saved level(s) L3.2')
+                            for m in messages), messages)
+        history = sorted(p.name for p in (out / 'history').iterdir())
+        self.assertEqual([n.split('_')[0] for n in history], ['record', 'report', 'report'])
+        report = (out / 'report.md').read_text(encoding='utf-8')
+        self.assertEqual(report.count('Not run in this run'), 1)
+        from diive.flux.postprocessingchain.resultview import read_result
+        self.assertEqual(list(read_result(out).fluxes), ['FC', 'H'])
+
+        # A run without --flux follows the site file: a flux that is not in it is left out
+        self._run('two.diive', self.site_text, until='L3.1')
+        records = json.loads((out / 'record.json').read_text(encoding='utf-8'))
+        self.assertEqual(list(records), ['FC'])
 
 
 def re_escape(text: str) -> str:

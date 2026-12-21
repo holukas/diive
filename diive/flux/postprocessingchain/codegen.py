@@ -30,6 +30,8 @@ import inspect
 import json
 import numbers
 import re
+import types
+import typing
 
 #: Columns init_flux_data computes itself and rejects if already present.
 _RESERVED = ("SW_IN_POT", "DAYTIME", "NIGHTTIME")
@@ -756,12 +758,53 @@ def _config_from_dict(raw: dict, cls, source: str):
         raise ValueError(f"{source}: unknown FluxConfig field(s) {unknown}. "
                          f"Valid fields: {names}.")
     defaults = _config_defaults()
-    kwargs = {}
+    hints = typing.get_type_hints(cls)
+    kwargs, wrong = {}, []
     for key, value in raw.items():
         value = _numeric_keys(value)
         if isinstance(defaults.get(key), tuple) and isinstance(value, list):
             value = tuple(value)
         if key in _NONE_AS_STRING and value == 'none':
             value = None
+        if not _fits_type(value, hints.get(key, typing.Any)):
+            wrong.append(f"{key} = {_toml_value(value, key)} (needs {_type_text(hints[key])})")
         kwargs[key] = value
+    if wrong:
+        raise ValueError(f"{source}: wrong type of value:\n"
+                         + '\n'.join(f"  - {w}" for w in wrong))
     return cls(**kwargs)
+
+
+_TYPE_NAMES = {bool: 'true or false', int: 'a whole number', float: 'a number',
+               str: 'text in quotes', list: 'a list [...]', tuple: 'a list [...]',
+               dict: 'a table {...}'}
+
+
+def _fits_type(value, hint) -> bool:
+    """True if ``value`` (read from TOML) fits the type hint of a FluxConfig
+    field. Only the outer type is checked; the chain checks the values."""
+    if hint is typing.Any:
+        return True
+    if hint is type(None):
+        return value is None
+    if typing.get_origin(hint) in (typing.Union, types.UnionType):
+        return any(_fits_type(value, a) for a in typing.get_args(hint))
+    base = typing.get_origin(hint) or hint
+    if base is bool:
+        return isinstance(value, bool)
+    if base is int:
+        return isinstance(value, int) and not isinstance(value, bool)
+    if base is float:
+        return isinstance(value, numbers.Real) and not isinstance(value, bool)
+    if base in (list, tuple):
+        return isinstance(value, (list, tuple))
+    return isinstance(value, base) if isinstance(base, type) else True
+
+
+def _type_text(hint) -> str:
+    """The type hint of a FluxConfig field in words, for an error message."""
+    if typing.get_origin(hint) in (typing.Union, types.UnionType):
+        names = [_type_text(a) for a in typing.get_args(hint) if a is not type(None)]
+        return ' or '.join(dict.fromkeys(names))
+    base = typing.get_origin(hint) or hint
+    return _TYPE_NAMES.get(base, getattr(base, '__name__', str(base)))

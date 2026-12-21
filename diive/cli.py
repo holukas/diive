@@ -118,12 +118,13 @@ def main(argv=None) -> int:
     elif args.command == 'run':
         import matplotlib
         matplotlib.use('Agg')  # figures go to files, never to a window
+        from diive.flux.postprocessingchain.levels.level33 import UstarDetectionError
         from diive.flux.postprocessingchain.site import run_site
         try:
             folder = run_site(args.site_file, fluxes=args.flux, outdir=args.out,
                               until=args.until, figures=args.figures, level=args.level,
                               ask=_ask if args.step else None)
-        except (ValueError, KeyError, FileNotFoundError) as err:
+        except (ValueError, KeyError, FileNotFoundError, UstarDetectionError) as err:
             error(escape(str(err)))  # keep [site], [input] etc. as text
             return 1
         success(f"Done: {folder}")

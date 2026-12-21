@@ -161,6 +161,10 @@ def _invalid_values(config: FluxConfig, stop: int) -> list[str]:
             if bad:
                 out.append(f"ustar_thresholds {bad} (u* thresholds must be numbers, "
                            f"0 or more, in m s-1)")
+            labels = config.ustar_labels
+            if labels is not None and not isinstance(thr, dict) and len(labels) != len(thr):
+                out.append(f"ustar_labels {list(labels)} ({len(labels)} label(s) for "
+                           f"{len(thr)} threshold(s): give one label per threshold)")
         if config.ustar_detection_mode == 'bootstrap':
             bad = [p for p in config.ustar_bootstrap_percentiles if not (number(p) and 0 < p < 100)]
             if bad:
