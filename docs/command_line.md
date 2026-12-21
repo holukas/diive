@@ -5,12 +5,50 @@ write Python code. The site file is a TOML text file. It gives the site, the inp
 settings of each flux. diive keeps a record of each run, so you can compare two runs later.
 {doc}`flux_postprocessing` explains the methods of the levels.
 
-The command comes with the library (`python -m pip install diive`, see {doc}`installation`).
-`python -m diive` is the same as `diive`.
-
 The commands are grouped by workflow, so each command says what runs. `diive fluxchain` is the
 group of the flux post-processing chain. `diive --help` lists the groups, and
 `diive fluxchain run --help` lists the options of one command.
+
+## Install
+
+Install the `diive` command with [uv](https://docs.astral.sh/uv/). uv installs Python programs,
+and it gets Python itself if the computer has no Python.
+
+1. Install uv.
+
+   Windows (PowerShell):
+
+   ```powershell
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   ```
+
+   macOS and Linux:
+
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   ```
+
+2. Open a new terminal.
+3. Install diive:
+
+   ```bash
+   uv tool install "diive[gui]"
+   ```
+
+   The `gui` extra adds the run viewer (`diive fluxchain view`). Without the run viewer, use
+   `uv tool install diive`.
+
+4. Check the installation:
+
+   ```bash
+   diive --help
+   ```
+
+The `diive` command now works in each folder. If the terminal does not find it, run
+`uv tool update-shell` and open a new terminal. To update diive, run `uv tool upgrade diive`.
+
+You can also install diive into a Python environment with `python -m pip install diive` (see
+{doc}`installation`). Then `python -m diive` is the same as `diive`.
 
 ## Workflow
 
