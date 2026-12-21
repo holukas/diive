@@ -1,0 +1,458 @@
+"""
+POSTPROCESSINGCHAIN.STEPWISE: RUN THE CHAIN LEVEL BY LEVEL FROM A SITE FILE
+===========================================================================
+
+Settings per level, saved level results and the checks before a run continues.
+
+Part of the diive library: https://github.com/holukas/diive
+
+``diive run`` (:func:`~diive.flux.postprocessingchain.site.run_site`) saves
+the chain of each flux in ``<result folder>/chain/<flux>/``. The level store
+(:mod:`~diive.flux.postprocessingchain.levelstore`) writes the start data and
+one folder per level. This module writes ``steps.json`` next to them::
+
+    chain/FC/
+      init.parquet, init.json    # start data (level store)
+      L2/, L3.1/, ...            # one folder per saved level (level store)
+      steps.json                 # diive version, input hash, settings per level
+
+``steps.json`` holds the diive version, the hash of the input data
+(:func:`input_hash`) and, for each saved level, the settings the level used
+(:func:`level_settings`) and a hash of the settings of this level and all
+earlier levels (:func:`settings_hashes`).
+
+A run that starts at a later level (``diive run SITE --level L3.2``) loads
+the saved levels before it. First :func:`check_saved` makes sure that the
+saved results still fit. It stops with :class:`StaleResultError` if:
+
+- the level before is not saved,
+- the saved results were made with another diive version,
+- the input data changed,
+- the settings of an earlier level changed. The message names the first
+  level that changed and its changed settings.
+
+The settings of a level are its ``FluxConfig`` fields
+(:func:`~diive.flux.postprocessingchain.run_chain.config_fields_by_level`),
+from the config after the preset and the roles, as ``prepare_chain`` gives
+it for a run that stops after this level. Level 2 also has the values of
+``[site]`` and ``[init]`` (``lat``, ``lon``, ``utc_offset``,
+``nighttime_threshold``, ``daytime_accept_qcf_below``,
+``nighttime_accept_qcf_below``, ``ustarcol``), the ``roles`` and the
+``decisions`` on other variables, because these change the start data of
+the chain. Level 3.2 also has the ``decisions`` on the flux, because Level
+3.2 removes these periods. The reason, author and date of a decision are
+not settings.
+"""
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import time
+import warnings
+from pathlib import Path
+
+from diive.flux.postprocessingchain.run_chain import (
+    CHAIN_LEVELS,
+    config_fields_by_level,
+    prepare_chain,
+)
+
+#: Folder in the result folder for the saved chain, one subfolder per flux.
+CHAIN_DIR = 'chain'
+
+#: File in the folder of a flux with the version, input hash and settings per level.
+STEPS_FILE = 'steps.json'
+
+STEPS_VERSION = 1
+
+_DECISION_KEYS = ('variable', 'action', 'start', 'end', 'value')
+
+
+class StaleResultError(ValueError):
+    """The saved results do not fit the site file, the input or the diive version."""
+
+
+def chain_folder(outdir, flux: str) -> Path:
+    """Folder of the saved chain of one flux in the result folder ``outdir``."""
+    return Path(outdir) / CHAIN_DIR / flux
+
+
+def input_hash(df) -> str:
+    """Hash of the input data (``load_site_input``): values, index, names and dtypes."""
+    from diive.flux.postprocessingchain.levelstore import frame_sha256
+    return frame_sha256(df)
+
+
+def _diive_version() -> str:
+    from diive import __version__
+    return __version__
+
+
+def _plain(value):
+    from diive.flux.postprocessingchain.record import _jsonable
+    return _jsonable(value)
+
+
+def _hash(obj) -> str:
+    text = json.dumps(obj, sort_keys=True, allow_nan=True, separators=(',', ':'))
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def _quiet_prepare(data, config, preset, until) -> dict:
+    """``prepare_chain`` without its console text and warnings."""
+    from diive.core.utils.console import VERBOSE_ERROR, get_verbosity, set_verbosity
+    previous = get_verbosity()
+    set_verbosity(min(previous, VERBOSE_ERROR))
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            return prepare_chain(data, config, preset=preset, until=until)
+    finally:
+        set_verbosity(previous)
+
+
+def _decision(applied) -> dict:
+    return {k: _plain(getattr(applied.decision, k)) for k in _DECISION_KEYS}
+
+
+def level_settings(data, config, *, preset: str | None = None,
+                   until: str | None = None) -> dict[str, dict]:
+    """Settings that each level uses, for the levels up to ``until``.
+
+    See the module docstring for what the settings of a level are.
+
+    Args:
+        data: Container from ``init_flux_data``. Its ``meta`` gives the
+            ``[site]`` and ``[init]`` values, the roles and the decisions.
+        config: The ``FluxConfig`` of the flux, as in the site file.
+        preset: Optional preset name.
+        until: Last level. ``None``: all levels.
+
+    Returns:
+        ``{level: {setting: value}}`` with JSON values, in chain order.
+
+    Raises:
+        ValueError: A setting of a level up to ``until`` is missing or not valid.
+        KeyError: A column that a level up to ``until`` needs is not in the data.
+    """
+    if until is not None and until not in CHAIN_LEVELS:
+        raise ValueError(f"until must be one of {CHAIN_LEVELS} or None, got {until!r}.")
+    stop = CHAIN_LEVELS.index(until) if until else len(CHAIN_LEVELS) - 1
+    meta = data.meta
+    fields = config_fields_by_level()
+    decisions = getattr(meta, 'decisions', ())
+    out = {}
+    for level in CHAIN_LEVELS[:stop + 1]:
+        effective = _quiet_prepare(data, config, preset, level)['config']
+        s = {f: getattr(effective, f) for f in fields[level]}
+        if level == 'L2':
+            s.update(lat=meta.site_lat, lon=meta.site_lon, utc_offset=meta.utc_offset,
+                     nighttime_threshold=meta.nighttime_threshold,
+                     daytime_accept_qcf_below=meta.daytime_accept_qcf_below,
+                     nighttime_accept_qcf_below=meta.nighttime_accept_qcf_below,
+                     ustarcol=meta.ustarcol,
+                     roles=[dataclasses.asdict(m) for m in getattr(meta, 'roles', ())],
+                     decisions=[_decision(a) for a in decisions
+                                if a.decision.variable != meta.fluxcol])
+        elif level == 'L3.2':
+            s['decisions'] = [_decision(a) for a in decisions
+                              if a.decision.variable == meta.fluxcol]
+        out[level] = _plain(s)
+    return out
+
+
+def settings_hashes(settings: dict) -> dict[str, str]:
+    """One hash per level, of the settings of the level and of all earlier levels.
+
+    Args:
+        settings: ``{level: {setting: value}}``, as :func:`level_settings`
+            gives it. A level that is not in it (for example ``'L4.1'`` of a
+            run without gap-filling) is left out.
+
+    Returns:
+        ``{level: hash}`` in chain order.
+    """
+    out, upto = {}, []
+    for level in CHAIN_LEVELS:
+        if level in settings:
+            upto.append([level, settings[level]])
+            out[level] = _hash(upto)
+    return out
+
+
+def read_steps(folder) -> dict | None:
+    """Content of ``steps.json`` in the folder of a flux, None if there is none."""
+    path = Path(folder) / STEPS_FILE
+    if not path.is_file():
+        return None
+    try:
+        steps = json.loads(path.read_text(encoding='utf-8'))
+    except ValueError:
+        return None
+    return steps if isinstance(steps, dict) and isinstance(steps.get('levels'), dict) else None
+
+
+def _write_steps(folder: Path, steps: dict) -> None:
+    (folder / STEPS_FILE).write_text(json.dumps(steps, indent=1, allow_nan=True) + '\n',
+                                     encoding='utf-8')
+
+
+def _changed(old: dict, new: dict) -> list[str]:
+    return sorted(k for k in set(old) | set(new)
+                  if k not in old or k not in new or old[k] != new[k])
+
+
+def _settings_message(flux: str, level: str, fields: list) -> str:
+    return (f"{flux}: Settings of {level} changed since the saved run ({', '.join(fields)}). "
+            f"Run --level {level} first.")
+
+
+def _first_changed(flux: str, ran: dict, settings: dict, levels) -> str | None:
+    """Message for the first level in ``levels`` with other settings than it ran with."""
+    for lv in levels:
+        fields = _changed(ran.get(lv) or {}, settings.get(lv) or {})
+        if fields:
+            return _settings_message(flux, lv, fields)
+    return None
+
+
+def check_saved(folder, level: str, *, plan: list, settings: dict, input_hash_now: str,
+                flux: str = '', site_file: str = 'SITE') -> dict:
+    """Check that the saved results in ``folder`` fit for a run that starts at ``level``.
+
+    Args:
+        folder: Folder of the saved chain of the flux.
+        level: First level of the run.
+        plan: The levels of the flux up to ``level``, in order, as
+            ``prepare_chain`` gives them.
+        settings: Settings per level now, see :func:`level_settings`.
+        input_hash_now: Hash of the input data now, see :func:`input_hash`.
+        flux: Name of the flux, for the messages.
+        site_file: Name of the site file, for the messages.
+
+    Returns:
+        The content of ``steps.json``.
+
+    Raises:
+        StaleResultError: The level before ``level`` is not saved, or the
+            saved results are from another diive version, other input data or
+            other settings of an earlier level.
+    """
+    from diive.flux.postprocessingchain.levelstore import LEVELS, saved_levels
+    folder = Path(folder)
+    before = plan[plan.index(level) - 1]
+    if before not in LEVELS:
+        first = next(lv for lv in plan if lv not in LEVELS)
+        raise StaleResultError(
+            f"{flux}: diive cannot save {before} yet, so {level} cannot start from saved "
+            f"results. Run from {first}: diive run {site_file} --level {first} --until {level}.")
+    steps = read_steps(folder) if folder.is_dir() else None
+    if (steps is None or before not in steps['levels']
+            or before not in saved_levels(folder)):
+        raise StaleResultError(
+            f"{flux}: no saved result of {before}. Run {before} first (diive run {site_file} "
+            f"--level {before}, or diive run {site_file} --until {before}).")
+    version = _diive_version()
+    if steps.get('diive_version') != version:
+        raise StaleResultError(
+            f"{flux}: the saved results were made with diive {steps.get('diive_version')}, "
+            f"this is diive {version}. Run again from L2 (diive run {site_file}).")
+    if steps.get('input_hash') != input_hash_now:
+        raise StaleResultError(f"{flux}: The input changed since the saved run. "
+                               f"Run again from L2.")
+    ran = {lv: v.get('settings') for lv, v in steps['levels'].items()}
+    message = _first_changed(flux, ran, settings, plan[:plan.index(level)])
+    if message:
+        raise StaleResultError(message)
+    return steps
+
+
+@dataclasses.dataclass
+class FluxRun:
+    """The chain of one flux during a ``diive run``: its data, the levels to
+    run and the folder where each level is saved. Made by :func:`open_flux`."""
+    name: str
+    spec: object
+    folder: Path
+    data: object
+    levels: list
+    settings: dict
+    ran: dict
+    input_hash: str
+    fresh: bool = False
+    saving: bool = True
+    seconds: float = 0.0
+
+    def begin(self) -> None:
+        """Save the start data of a run that starts at L2. A run that loaded
+        saved levels keeps them."""
+        if not self.fresh:
+            return
+        from diive.flux.postprocessingchain.levelstore import save_start
+        save_start(self.data, self.folder)
+        _write_steps(self.folder, {'steps_version': STEPS_VERSION, 'flux': self.name,
+                                   'diive_version': _diive_version(),
+                                   'input_hash': self.input_hash, 'levels': {}})
+        self.fresh = False
+        self.saving = True
+
+    def run_level(self, level: str) -> None:
+        """Run ``level`` with ``run_chain_level`` and save it. The level and
+        all later levels are deleted first, also on disk. A level that the
+        level store cannot save yet stays in memory only."""
+        from rich.markup import escape
+        from diive.core.utils.console import warn
+        from diive.flux.postprocessingchain.levelstore import LEVELS, save_level
+        from diive.flux.postprocessingchain.run_chain import run_chain_level
+        tic = time.time()
+        self.data = run_chain_level(self.data, self.spec.config, level, preset=self.spec.preset)
+        self.seconds += time.time() - tic
+        pos = CHAIN_LEVELS.index(level)
+        self.ran = {lv: s for lv, s in self.ran.items() if CHAIN_LEVELS.index(lv) < pos}
+        self.ran[level] = self.settings[level]
+        steps = read_steps(self.folder)
+        if steps is None:
+            return  # the start data is not saved, see FluxRun.begin
+        steps['levels'] = {lv: v for lv, v in steps['levels'].items()
+                           if CHAIN_LEVELS.index(lv) < pos}
+        if self.saving and level in LEVELS:
+            try:
+                save_level(self.data, level, self.folder)
+            except Exception as err:  # a failed save must not cost the results of the run
+                warn(escape(f"{self.name}: {level} is not saved ({type(err).__name__}: {err}). "
+                            f"A run with --level must start at {level} or earlier."))
+                self.saving = False
+            else:
+                steps['levels'][level] = {'settings': self.settings[level],
+                                          'settings_hash': settings_hashes(self.ran)[level]}
+        elif self.saving:
+            warn(f"{self.name}: {level} is kept in memory only, because diive cannot save "
+                 f"{level} yet. A run with --level must start at {level} or earlier.")
+            self.saving = False
+        _write_steps(self.folder, steps)
+
+
+def open_flux(site, name: str, df, outdir, *, first: str = 'L2',
+              stop: str | None = None) -> FluxRun:
+    """Get one flux ready to run from ``first`` to ``stop``. No level runs here
+    and nothing is written (see :meth:`FluxRun.begin`).
+
+    With ``first='L2'`` the run starts from the input data. Else the saved
+    levels before ``first`` are loaded, after :func:`check_saved`.
+
+    Args:
+        site: The :class:`~diive.flux.postprocessingchain.site.SiteFile`.
+        name: Name of the ``[flux.*]`` table.
+        df: Input data from ``load_site_input``.
+        outdir: Result folder.
+        first: First level to run.
+        stop: Last level to run. ``None``: the last level of the settings.
+
+    Returns:
+        A :class:`FluxRun`.
+
+    Raises:
+        StaleResultError: See :func:`check_saved`.
+        ValueError: The settings do not run ``first``, or a setting is
+            missing or not valid.
+        KeyError: A column the levels need is not in the input data.
+    """
+    from diive.flux.postprocessingchain.levelstore import load_levels
+    from diive.flux.postprocessingchain.levels import init_flux_data
+    spec = site.fluxes[name]
+    folder = chain_folder(outdir, name)
+    start = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
+                           utc_offset=site.utc_offset, roles=site.roles,
+                           decisions=site.decisions, **site.init)
+    plan = _quiet_prepare(start, spec.config, spec.preset, stop)['levels']
+    if first not in plan:
+        raise ValueError(f"{name}: the settings do not run {first}. Levels with these "
+                         f"settings: {', '.join(plan)}.")
+    settings = level_settings(start, spec.config, preset=spec.preset, until=stop)
+    h = input_hash(df)
+    levels = plan[plan.index(first):]
+    if first == 'L2':
+        return FluxRun(name=name, spec=spec, folder=folder, data=start, levels=levels,
+                       settings=settings, ran={}, input_hash=h, fresh=True)
+    steps = check_saved(folder, first, plan=plan, settings=settings, input_hash_now=h,
+                        flux=name, site_file=site.path.name)
+    before = plan[plan.index(first) - 1]
+    data = load_levels(folder, until=before)
+    ran = {lv: steps['levels'][lv]['settings'] for lv in data.level_ids}
+    return FluxRun(name=name, spec=spec, folder=folder, data=data, levels=levels,
+                   settings=settings, ran=ran, input_hash=h)
+
+
+def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
+                rerun: bool = True) -> dict:
+    """Check the settings of a site file that was read again, before ``level``
+    runs. Nothing changes here: pass the result to :func:`apply_reopen`.
+
+    A re-run of ``'L2'`` starts again from the input data. A later level needs
+    the same input data and the same settings of the earlier levels as when
+    they ran.
+
+    Args:
+        run: The flux, as :func:`open_flux` made it.
+        site: The site file, read again.
+        df: Input data of ``site`` from ``load_site_input``.
+        level: The level that runs next.
+        stop: Last level of the run. ``None``: the last level of the settings.
+        rerun: ``level`` ran already and runs again, so the settings must
+            still run it. With False, a flux whose settings do not run
+            ``level`` goes on with its next level.
+
+    Returns:
+        The new values of the :class:`FluxRun`.
+
+    Raises:
+        StaleResultError: The input or the settings of an earlier level changed.
+        ValueError: The site file has no table for the flux, the settings do
+            not run ``level``, or a setting is missing or not valid.
+        KeyError: A column the levels need is not in the input data.
+    """
+    from diive.flux.postprocessingchain.levels import init_flux_data
+    if run.name not in site.fluxes:
+        raise ValueError(f"{site.path}: no [flux.{run.name}] table any more.")
+    spec = site.fluxes[run.name]
+    h = input_hash(df)
+    if level != 'L2' and h != run.input_hash:
+        raise StaleResultError(f"{run.name}: The input changed since the saved run. "
+                               f"Run again from L2.")
+    start = init_flux_data(df=df, fluxcol=run.name, site_lat=site.lat, site_lon=site.lon,
+                           utc_offset=site.utc_offset, roles=site.roles,
+                           decisions=site.decisions, **site.init)
+    plan = _quiet_prepare(start, spec.config, spec.preset, stop)['levels']
+    if rerun and level not in plan:
+        raise ValueError(f"{run.name}: the settings do not run {level}. Levels with these "
+                         f"settings: {', '.join(plan)}.")
+    settings = level_settings(start, spec.config, preset=spec.preset, until=stop)
+    if level != 'L2':
+        earlier = [lv for lv in run.data.level_ids
+                   if CHAIN_LEVELS.index(lv) < CHAIN_LEVELS.index(level)]
+        message = _first_changed(run.name, run.ran, settings, earlier)
+        if message:
+            raise StaleResultError(message)
+    pos = CHAIN_LEVELS.index(level)
+    new = {'spec': spec, 'settings': settings, 'input_hash': h,
+           'levels': [lv for lv in plan if CHAIN_LEVELS.index(lv) >= pos]}
+    if level == 'L2':
+        new.update(data=start, ran={}, fresh=True)
+    return new
+
+
+def apply_reopen(run: FluxRun, new: dict) -> None:
+    """Take the values from :func:`reopen_flux`."""
+    for key, value in new.items():
+        setattr(run, key, value)
+
+
+def step_answer(answer) -> str | None:
+    """``'c'``, ``'r'`` or ``'q'`` for an answer to the question after a
+    level (``continue``, ``re-run``, ``quit`` or their first letter), else None."""
+    text = str(answer or '').strip().lower()
+    for key, word in (('c', 'continue'), ('r', 're-run'), ('q', 'quit')):
+        if text in (key, word) or (key == 'r' and text == 'rerun'):
+            return key
+    return None
