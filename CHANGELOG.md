@@ -298,6 +298,11 @@ site, with source-area contour lines.*
   the run failed later.
 - **Run into an existing result folder:** the report of the earlier run goes into `history/` with
   its record, and `diive run` warns about saved levels that it removes and does not run again.
+- **Time lag and self-heating plots in Jupyter:** after `TimeLagAnalysis.plot_gas()` or a
+  self-heating plot, the notebook shows all later figures again. Before, the plot style turned off
+  the interactive mode of the inline backend when the plot was the first figure of the session.
+- **Date labels of the time lag plot:** the two time series panels use short date labels, so the
+  labels no longer overlap.
 - **Level 3.2 run again:** `make_level32_detector` now also works when Level 3.2 ran before and
   Level 3.3 did not. Before, it stopped with an error.
 - **Time lag plot:** the time series uses the histogram range, so negative lags are visible.

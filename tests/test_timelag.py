@@ -207,6 +207,39 @@ class TestTimeLagAnalysis(unittest.TestCase):
         self.assertAlmostEqual(lo, -0.55)
         self.assertAlmostEqual(hi, -0.25)
 
+    def test_time_series_panels_use_short_date_labels(self):
+        import matplotlib.dates as mdates
+        from matplotlib.figure import Figure
+        from diive.flux.lowres.timelag_analysis import TimeLagAnalysis
+        idx = pd.date_range('2005-10-12', '2005-11-04', freq='30min')
+        lags = np.random.default_rng(1).normal(1.2, 0.2, len(idx))
+        df = pd.DataFrame({'CO2_TLAG_ACTUAL': lags}, index=idx)
+        fig = TimeLagAnalysis(df).plot_gas('CO2', show=False, fig=Figure(figsize=(18, 9)))
+        series_axes = [ax for ax in fig.axes if ax.get_xlabel() == 'Date']
+        self.assertEqual(len(series_axes), 2)
+        for ax in series_axes:
+            self.assertIsInstance(ax.xaxis.get_major_formatter(), mdates.ConciseDateFormatter)
+            self.assertLessEqual(len(ax.get_xticks()), 12)
+
+
+class TestStyleContext(unittest.TestCase):
+    """The style of one plot method is put back, other rcParams changes stay."""
+
+    def test_puts_back_only_its_own_keys(self):
+        import matplotlib as mpl
+        from diive.core.plotting.plotfuncs import style_context
+        interactive, grid = mpl.is_interactive(), mpl.rcParams['axes.grid']
+        try:
+            with style_context({'axes.grid': not grid}):
+                self.assertEqual(mpl.rcParams['axes.grid'], not grid)
+                # As the Jupyter inline backend does when the first figure loads it
+                mpl.interactive(not interactive)
+            self.assertEqual(mpl.rcParams['axes.grid'], grid)
+            self.assertEqual(mpl.is_interactive(), not interactive)
+        finally:
+            mpl.interactive(interactive)
+            mpl.rcParams['axes.grid'] = grid
+
 
 if __name__ == '__main__':
     unittest.main()

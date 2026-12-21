@@ -37,6 +37,7 @@ References:
 
 import functools
 
+import matplotlib.dates as mdates
 import matplotlib.gridspec as gridspec
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
@@ -44,16 +45,16 @@ from matplotlib.patches import Patch
 import numpy as np
 import warnings
 
-from diive.core.plotting.plotfuncs import default_format
+from diive.core.plotting.plotfuncs import default_format, style_context
 from diive.core.utils.console import info, warn
 from diive.analysis.histogram import Histogram
 
 
 #: Figure styling for this module's plots. Applied per figure via
-#: :func:`matplotlib.pyplot.rc_context`, NOT with a module-level
+#: :func:`~diive.core.plotting.plotfuncs.style_context`, NOT with a module-level
 #: ``plt.rcParams.update``: that ran on import and restyled every plot in the process —
 #: grid lines on everywhere, a grey figure background — for anyone who merely touched
-#: ``dv.flux``, which exports this class. `selfheating.py` uses the same rc_context
+#: ``dv.flux``, which exports this class. `selfheating.py` uses the same
 #: pattern.
 _PLOT_STYLE = {
     'figure.facecolor': '#f8f9fa',
@@ -75,12 +76,19 @@ _PLOT_STYLE = {
 }
 
 
+def _date_axis(ax, maxticks: int) -> None:
+    """Short date labels on the x-axis of a time series panel, at most ``maxticks``."""
+    locator = mdates.AutoDateLocator(minticks=3, maxticks=maxticks)
+    ax.xaxis.set_major_locator(locator)
+    ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
+
+
 def _styled(fn):
     """Draw the wrapped method's figure under :data:`_PLOT_STYLE`."""
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        with plt.rc_context(_PLOT_STYLE):
+        with style_context(_PLOT_STYLE):
             return fn(*args, **kwargs)
 
     return wrapper
@@ -680,10 +688,7 @@ class TimeLagAnalysis:
         zoom_nbins_y_ts = max(5, int(zoom_lag_range / 0.25))
         zoom_nbins_y_ts = self._check_tick_overlap(zoom_nbins_y_ts, zoom_lag_range, 'numeric')
 
-        # Time series x-axis (date range) - reasonable default for dates
         time_range_days = (series.index[-1] - series.index[0]).days
-        nbins_x_ts = max(5, min(12, int(time_range_days / max(1, time_range_days // 6))))
-        nbins_x_ts = self._check_tick_overlap(nbins_x_ts, time_range_days, 'date')
 
         # Create figure and layout. A caller (e.g. the GUI) can pass its own
         # figure to embed the plot; otherwise build a standalone pyplot figure.
@@ -692,6 +697,12 @@ class TimeLagAnalysis:
         else:
             fig.clear()
             fig.set_facecolor('#f8f9fa')
+
+        # Time series x-axis: short date labels (ConciseDateFormatter), as many as
+        # fit in one of the two panel columns of the figure
+        panel_inches = fig.get_size_inches()[0] * 0.4
+        nbins_x_ts = self._check_tick_overlap(12, time_range_days, 'count',
+                                              axis_width_inches=panel_inches)
 
         # Header band
         fig.text(0.5, 0.97, f"Time Lag Analysis  ·  {gascol}",
@@ -756,9 +767,7 @@ class TimeLagAnalysis:
         default_format(ax=ax2, ax_xlabel_txt="Date", ax_ylabel_txt="Lag (s)")
         ax2.set_title("Overview — Time Series")
         ax2.set_ylim([lag_lo, lag_hi])
-        with warnings.catch_warnings():
-            warnings.filterwarnings('ignore', message="'set_params\\(\\)' not defined for locator")
-            ax2.locator_params(axis='x', nbins=nbins_x_ts)
+        _date_axis(ax2, nbins_x_ts)
         ax2.locator_params(axis='y', nbins=overview_nbins_y_ts)
         ax2.tick_params(axis='both', direction='out', top=False, right=False)
         ax2.minorticks_off()
@@ -783,9 +792,7 @@ class TimeLagAnalysis:
         default_format(ax=ax2_z, ax_xlabel_txt="Date", ax_ylabel_txt="Lag (s)")
         ax2_z.set_title(f"Zoom [{self.zoom_margin[0]}s, +{self.zoom_margin[1]}s] — Time Series")
         ax2_z.set_ylim(zoom_min, zoom_max)
-        with warnings.catch_warnings():
-            warnings.filterwarnings('ignore', message="'set_params\\(\\)' not defined for locator")
-            ax2_z.locator_params(axis='x', nbins=nbins_x_ts)
+        _date_axis(ax2_z, nbins_x_ts)
         ax2_z.locator_params(axis='y', nbins=zoom_nbins_y_ts)
         ax2_z.tick_params(axis='both', direction='out', top=False, right=False)
         ax2_z.minorticks_off()

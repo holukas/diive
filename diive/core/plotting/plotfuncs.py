@@ -7,6 +7,7 @@ and tick formatting, legends, grids, zero lines and a quick exploratory plot.
 
 Part of the diive library: https://github.com/holukas/diive
 """
+import contextlib
 import time
 from pathlib import Path
 from typing import Literal
@@ -178,6 +179,29 @@ def hide_xaxis_yaxis(ax):
 #         except:
 #             pass
 #     return twin_ax
+
+@contextlib.contextmanager
+def style_context(rc: dict):
+    """Use the rcParams ``rc`` in the block, then put back these keys only.
+
+    Use it in place of :func:`matplotlib.pyplot.rc_context` to style the
+    figures of one plot method. ``rc_context`` puts back every rcParam. The
+    first pyplot figure of a session loads the backend, maybe in the block:
+    the Jupyter inline backend then switches on interactive mode, and
+    ``rc_context`` switched it off again. The notebook then showed no figure
+    after the first one.
+
+    Args:
+        rc: ``{rcParam: value}`` for the figures made in the block.
+    """
+    import matplotlib as mpl
+    old = {key: mpl.rcParams[key] for key in rc}
+    mpl.rcParams.update(rc)
+    try:
+        yield
+    finally:
+        mpl.rcParams.update(old)
+
 
 def default_format(ax,
                    ax_labels_fontsize: float = theme.AX_LABELS_FONTSIZE,

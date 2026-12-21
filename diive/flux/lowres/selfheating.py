@@ -93,6 +93,7 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import minimize_scalar
 
+from diive.core.plotting.plotfuncs import style_context
 from diive.core.utils.console import console as _console, info, detail, vspace, warn
 from diive.variables import dry_air_density, aerodynamic_resistance
 from diive.variables import DaytimeNighttimeFlag
@@ -788,7 +789,7 @@ class ScopPhysics:
         # Settings
         rc_settings = {'font.family': 'sans-serif', 'font.size': 11}
 
-        with plt.rc_context(rc_settings):
+        with style_context(rc_settings):
             fig = plt.figure(figsize=(22, 12), constrained_layout=True)
             gs = gridspec.GridSpec(2, 4, figure=fig)
             axes = [fig.add_subplot(gs[i // 4, i % 4]) for i in range(8)]
@@ -1642,7 +1643,7 @@ class ScopApplicator:
             'figure.titlesize': 20
         }
 
-        with plt.rc_context(rc_settings):
+        with style_context(rc_settings):
 
             # --- 3. LAYOUT SETUP ---
             fig = plt.figure(figsize=(24, 20), constrained_layout=True)
