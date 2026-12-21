@@ -192,12 +192,13 @@ def make_level32_detector(
     **Returns a tuple ``(data, sod)``.** The returned ``data`` is normally the
     same container the caller passed in, *except* in the re-run case below.
 
-    **Re-run support:** if L3.3 has already run on the input container,
-    ``data.filteredseries`` is ``None`` (cleared by L3.3 because there is no
-    unambiguous filtered series across USTAR scenarios). To allow a re-run
-    of L3.2, this factory pre-emptively performs the L3.2 cascade reset on
-    the input and returns the cascaded container as the first element of
-    the tuple. The caller **must** rebind ``data`` to the returned value to
+    **Re-run support:** if L3.2 (or L3.3) has already run on the input
+    container, the detector must start from the L3.1 result, not from the
+    old L3.2 result. After L3.3, ``data.filteredseries`` is ``None`` (L3.3
+    clears it because there is no single filtered series across USTAR
+    scenarios). To allow a re-run of L3.2, this factory performs the L3.2
+    cascade reset on the input and returns the cascaded container as the
+    first element of the tuple. The caller **must** rebind ``data`` to the returned value to
     keep the rest of their script consistent — the detector's input column
     only exists in the cascaded snapshot.
 
@@ -217,11 +218,12 @@ def make_level32_detector(
 
         data = run_level32(data, outlier_detector=sod)
     """
-    # Re-run support: when L3.3 already ran, filteredseries was cleared. We
-    # apply the cascade now and return the cascaded ``data`` to the caller
-    # explicitly (tuple return) so they can update their reference — staleness
-    # of the caller's data was a real footgun before this signature change.
-    if 'L3.3' in data.level_ids:
+    # Re-run support: when L3.2 or L3.3 already ran, the detector must be
+    # built on the L3.1 result. We apply the cascade now and return the
+    # cascaded ``data`` to the caller explicitly (tuple return) so they can
+    # update their reference. Without the L3.2 case, a re-run before L3.3 built
+    # the detector on the old L3.2 series and stopped in run_level32.
+    if 'L3.2' in data.level_ids or 'L3.3' in data.level_ids:
         from diive.flux.postprocessingchain.levels._rerun import cascade_reset
         data = cascade_reset(data, 'L3.2')
 
