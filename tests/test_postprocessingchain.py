@@ -2727,6 +2727,66 @@ mds_vpd = "VPD_kPa"
         self.assertEqual(main(['plan', str(no_drivers)]), 1)
         self.assertEqual(main(['plan', str(no_drivers), '--until', 'L3.3']), 0)
 
+    def test_check_site_values(self):
+        from diive.cli import main
+        from diive.flux.postprocessingchain import read_site_file
+        text = (self.site_text.replace('id = "CH-AWS"', 'id = ""')
+                .replace('lat = 46.583056', 'lat = 146.6')
+                .replace('lon = 9.790639', 'lon = nan')
+                .replace('utc_offset = 1', 'utc_offset = 1.5'))
+        bad = self._site(text, name='badsite.toml')
+        with self.assertRaises(ValueError) as cm:
+            read_site_file(bad)
+        for part in ('[site] id', '[site] lat = 146.6', '[site] lon = nan',
+                     '[site] utc_offset = 1.5'):
+            self.assertIn(part, str(cm.exception))
+        # A message, not a traceback
+        self.assertEqual(main(['check', str(bad)]), 1)
+
+    def test_check(self):
+        from diive.cli import main
+        from diive.flux.postprocessingchain import plan_site
+        plan = plan_site(self._site())
+        self.assertEqual(plan.resolution, '30min')
+        self.assertIn('Time resolution: 30min', plan.text())
+        # The MDS drivers are not in [roles]: a note says in which units they are read
+        self.assertIn('NOTE: not declared in [roles], so read in these units: '
+                      'mds_swin = SW_IN_1_1_1 (W m-2), mds_ta = TA_1_1_1 (degC), '
+                      'mds_vpd = VPD_kPa (kPa)', plan.text())
+        # Values out of range stop the run, for the levels that run
+        text = self.site_text.replace('ustar_thresholds = [0.1]', 'ustar_thresholds = [-0.1]')
+        text += 'outlier_sigma_daytime = 0\n'
+        bad = self._site(text, name='values.toml')
+        (problem,) = plan_site(bad).fluxes['FC'].problems
+        self.assertIn('outlier_sigma_daytime=0 (must be a number above 0)', problem)
+        self.assertIn('ustar_thresholds [-0.1]', problem)
+        (problem,) = plan_site(bad, until='L3.2').fluxes['FC'].problems
+        self.assertNotIn('ustar_thresholds', problem)
+        self.assertTrue(plan_site(bad, until='L3.1').ok)
+        # Without u* thresholds, a run up to L3.2 needs none
+        no_ustar = self._site(self.site_text.replace('ustar_thresholds = [0.1]\n', ''),
+                              name='noustar.toml')
+        self.assertFalse(plan_site(no_ustar).ok)
+        self.assertTrue(plan_site(no_ustar, until='L3.2').ok)
+        # A missing column of a Level-2 test, and a short message without all columns
+        text = self.site_text + 'level2_test_settings = { ssitc = { apply = true, col = "NOPE" } }\n'
+        (problem,) = plan_site(self._site(text, name='l2.toml')).fluxes['FC'].problems
+        self.assertIn("Level-2 test ssitc: column 'NOPE'", problem)
+        self.assertIn('(the input has', problem)
+        self.assertNotIn("'FC_SSITC_TEST'", problem)
+        self.assertEqual(main(['check', str(self._site())]), 0)
+
+    def test_cli_setup(self):
+        from diive.cli import main
+        folder = self.tmp / 'new'
+        self.assertEqual(main(['setup', str(folder), '--site-id', 'CH-XYZ']), 0)
+        site = folder / 'CH-XYZ.toml'
+        self.assertTrue(site.is_file())
+        self.assertEqual(main(['setup', str(folder), '--site-id', 'CH-XYZ']), 1)  # exists
+        self.assertEqual(main(['setup', str(folder), '--site-id', 'CH-XYZ', '--force']), 0)
+        # The untouched template is not ready
+        self.assertEqual(main(['check', str(site)]), 1)
+
     def test_run_until(self):
         import json
         from diive.cli import main

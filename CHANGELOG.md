@@ -100,10 +100,28 @@ site, with source-area contour lines.*
   and the site file apply them on every run, removals of the flux as the first Level 3.2 test. A
   decision that matches no data gives a warning, and the record, methods text and report list
   the decisions ([#465](https://github.com/holukas/diive/issues/465)).
-- **Plan before a run:** `diive plan SITE_FILE` (`plan_site()`) reads the input and shows, per
-  flux, the levels that will run and every missing setting or column, without running the chain.
-  `run_chain(until=...)`, `run_site(until=...)` and `diive run --until L3.3` stop after a given
-  level ([#463](https://github.com/holukas/diive/issues/463)).
+- **Check before a run:** `diive check SITE_FILE` (also `diive plan`, `plan_site()`) reads the
+  input and shows, per flux, the time resolution, the levels that will run and every missing
+  setting or column, without running the chain. It also reports site values out of range, values
+  of the chain settings out of range, missing input columns of the Level 2 tests, and the units in
+  which drivers outside `[roles]` are read. `run_chain(until=...)`, `run_site(until=...)` and
+  `diive run --until L3.3` stop after a given level, and need no settings of the later levels
+  ([#463](https://github.com/holukas/diive/issues/463)).
+- **Templates for a new site:** `diive setup [FOLDER]` (`write_site_template()`) writes a site
+  file to fill in, an empty decision file and a README with the next steps. `diive check` on the
+  untouched site file lists the values to fill in.
+- **Summary per level:** `diive run` prints a short summary of each level (records kept, u*
+  thresholds, gaps to fill, annual sums), the report shows it as a table, and
+  `diive summary RESULT` shows it again for an earlier run (`level_summary()`, `format_summary()`).
+- **One level at a time:** `run_chain_level(data, config, level)` runs one level of the chain with
+  the settings `run_chain` would use. A level that ran before runs again, and its results and those
+  of the later levels are removed first. The results are the same as with `run_chain`.
+- **Level by level from the command line:** every `diive run` saves the result of each level in
+  the result folder (`chain/<flux>/`). `diive run SITE_FILE --level L3.3` runs one level from the
+  saved results of the levels before it, and `--step` runs level by level and asks after each
+  summary to continue, to run the level again after a change of the site file, or to stop. diive
+  stops with a message when the input, the settings of an earlier level or the diive version
+  changed since the saved run. A continued run gives the same results as a full run.
 - **Review queue:** `review_queue()` lists the periods and results of a chain run that need a
   decision (high QCF rejection, long gaps, a wide spread of the annual sums, years without a u*
   threshold), ranked by the number of records they affect. Each item gives the arguments for a
@@ -163,6 +181,9 @@ site, with source-area contour lines.*
 
 ### Changed
 
+- **Given u* thresholds and presets (changes results):** `ustar_thresholds` in the config now
+  replace the u* detection of a preset. Before, the preset detected the thresholds and ignored the
+  given ones. The presets `'oneflux-1.3.7'` and `'reddyproc-1.3.4'` need the thresholds per year.
 - **XGBoost is the main gap-filling method (changes results):** `run_chain` gap-fills with
   XGBoost by default (`gapfill_main='xgb'`). MDS and random forest run only as extra methods, with
   `gapfill_mds=True` or `gapfill_rf=True`. The presets `'oneflux-1.3.7'` and `'reddyproc-1.3.4'`
@@ -245,6 +266,8 @@ site, with source-area contour lines.*
 
 ### Fixed
 
+- **Level 3.2 run again:** `make_level32_detector` now also works when Level 3.2 ran before and
+  Level 3.3 did not. Before, it stopped with an error.
 - **Time lag plot:** the time series uses the histogram range, so negative lags are visible.
 - **START or END timestamps:** `init_flux_data` moves the index to `TIMESTAMP_MIDDLE`, so Level 3.2
   no longer fails and day and night are correct.

@@ -52,17 +52,27 @@ project files (``data.parquet`` with the input columns and the results of all
 fluxes, ``project.json``), a copy of the site file (``site.toml``) and of the
 decision file (``decisions.toml``), the run
 record of each flux (``record.json``, see ``record.py``) and the run report
-with a methods paragraph, references and the annual sums with their range
+with a summary per level (see ``summary.py``, also shown on the console), a
+methods paragraph, references and the annual sums with their range
 (``report.md``, ``report.html``). With ``figures=True`` (default) the report
 shows the annual budget and the cumulative sums of each flux, saved as PNG
 files in ``figures/``: ``report.md`` links them, ``report.html`` embeds them,
 so the HTML file alone shows the run.
 
+The chain of each flux is saved level by level in ``chain/<flux>/`` (start
+data, one folder per level and ``steps.json`` with the diive version, the
+input hash and the settings per level, see ``stepwise.py``). A run with
+``level='L3.2'`` (``diive run CH-LAE.toml --level L3.2``) loads the saved
+levels before L3.2 and runs from there. It stops if the saved results do not
+fit the site file, the input or the diive version. A run with ``ask``
+(``diive run CH-LAE.toml --step``) asks after each level whether to continue,
+to run the level again after a change of the site file, or to quit.
+
 A run into a result folder of an earlier run compares the new records with
 the old ones (``compare_records``): the changes go to ``changes.txt`` and to
 the top of the report, and the old ``record.json`` is kept in ``history/``.
-Each run still runs every level, so new input files or changed settings give
-the same results as a run into a new folder.
+A run without ``level`` runs every level from the input files, so new input
+files or changed settings give the same results as a run into a new folder.
 
 Part of the diive library: https://github.com/holukas/diive
 """
@@ -153,6 +163,30 @@ def _table(raw: dict, key: str, where: str) -> dict:
     return value
 
 
+def _site_value_problems(site: dict) -> list[str]:
+    """Values in ``[site]`` that are empty or out of range (the ranges of
+    ``potrad``)."""
+    import math
+    import numbers
+
+    def number(v) -> bool:
+        return isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v)
+
+    problems = []
+    if not (isinstance(site['id'], str) and site['id'].strip()):
+        problems.append("[site] id: the site ID, for example \"CH-LAE\"")
+    for key, low, high, text in (('lat', -90, 90, 'latitude in decimal degrees'),
+                                 ('lon', -180, 180, 'longitude in decimal degrees')):
+        v = site[key]
+        if not (number(v) and low <= v <= high):
+            problems.append(f"[site] {key} = {v!r}: {text}, {low} to {high}")
+    v = site['utc_offset']
+    if not (number(v) and float(v).is_integer() and -12 <= v <= 12):
+        problems.append(f"[site] utc_offset = {v!r}: UTC offset of the timestamps in whole "
+                        f"hours, -12 to 12")
+    return problems
+
+
 def read_site_file(path) -> SiteFile:
     """Read and check a site file. See the module docstring for the format.
 
@@ -177,12 +211,19 @@ def read_site_file(path) -> SiteFile:
     missing = [k for k in _SITE_KEYS if k not in site]
     if missing:
         raise ValueError(f"{where} [site]: missing key(s) {missing}.")
+    problems = _site_value_problems(site)
 
     inp = _table(raw, 'input', where)
     _check_keys(inp, _INPUT_KEYS, f"{where} [input]")
     if 'files' not in inp or 'filetype' not in inp:
         raise ValueError(f"{where} [input]: needs 'files' and 'filetype'.")
     files = (inp['files'],) if isinstance(inp['files'], str) else tuple(inp['files'])
+    if not files or not all(isinstance(f, str) and f.strip() for f in files):
+        problems.append("[input] files: give at least one file name or glob pattern, "
+                        "relative to the site file")
+    if problems:
+        raise ValueError(f"{where}: fill in or correct:\n"
+                         + '\n'.join(f"  - {p}" for p in problems))
     filetypes = sorted(k for k, v in get_filetypes().items() if v.suffix == '.yml')
     if inp['filetype'] not in (*filetypes, PARQUET):
         raise ValueError(f"{where} [input]: unknown filetype {inp['filetype']!r}. "
@@ -268,8 +309,14 @@ def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
 
 
 def run_site(site, fluxes=None, outdir=None, until: str | None = None,
-             figures: bool = True) -> Path:
+             figures: bool = True, level: str | None = None, ask=None) -> Path:
     """Run the chain for the fluxes of a site file and write the result folder.
+
+    The levels run one at a time (``run_chain_level``), with the same results
+    as one call of ``run_chain``. After each level the result is saved in
+    ``chain/<flux>/`` of the result folder (see
+    :mod:`~diive.flux.postprocessingchain.stepwise`), so a later run can
+    continue from it with ``level``.
 
     Args:
         site: Path of the site file, or a :class:`SiteFile`.
@@ -279,19 +326,30 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
             the site file. An existing diive project there is updated, and
             the changes against its record are reported (``changes.txt``).
         until: Last level to run (``'L2'``, ``'L3.1'``, ``'L3.2'``, ``'L3.3'``,
-            ``'L4.1'`` or ``'L4.2'``), see ``run_chain``. ``None``: all.
+            ``'L4.1'`` or ``'L4.2'``), see ``run_chain``. ``None``: all, or
+            only ``level`` if ``level`` is given without ``ask``.
         figures: Save the figures of each flux to ``figures/`` and show them
             in the report.
+        level: First level to run. ``None`` (default): ``'L2'``, from the
+            input files. A later level loads the saved levels before it from
+            the result folder and runs from there. It first deletes the saved
+            result of ``level`` and of all later levels. The run stops with
+            ``StaleResultError`` (a ``ValueError``) if the saved results do
+            not fit: the level before is not saved, or the diive version, the
+            input data or the settings of an earlier level changed.
+        ask: Run step by step. A function that gets the level that ran and
+            returns the answer: ``'c'`` (continue with the next level),
+            ``'r'`` (read the site file again and run the level again) or
+            ``'q'`` (quit). After each level the result folder is written,
+            the summary of the level is shown and ``ask`` is called. Other
+            answers ask again. ``None`` (default): no questions.
 
     Returns:
         The result folder.
     """
-    from diive.core.io.project import DiiveProject, project_name_to_dirname, save_project
-    from diive.flux.postprocessingchain.levels import init_flux_data
-    from diive.flux.postprocessingchain.presets import apply_preset
-    from diive.flux.postprocessingchain.record import run_record
-    from diive.flux.postprocessingchain.roles import config_with_roles
-    from diive.flux.postprocessingchain.run_chain import run_chain
+    from diive.core.io.project import project_name_to_dirname
+    from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS
+    from diive.flux.postprocessingchain.stepwise import open_flux
 
     if not isinstance(site, SiteFile):
         site = read_site_file(site)
@@ -300,6 +358,13 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
     if unknown:
         raise ValueError(f"{site.path}: no [flux.*] table for {unknown}. "
                          f"Available: {list(site.fluxes)}.")
+    for name, value in (('level', level), ('until', until)):
+        if value is not None and value not in CHAIN_LEVELS:
+            raise ValueError(f"{name} must be one of {CHAIN_LEVELS} or None, got {value!r}.")
+    first = level or 'L2'
+    if until is not None and CHAIN_LEVELS.index(until) < CHAIN_LEVELS.index(first):
+        raise ValueError(f"The last level ({until}) is before the first level ({first}).")
+    stop = until if (until or ask or level is None) else level
     outdir = (Path(outdir) if outdir is not None
               else site.path.parent / project_name_to_dirname(site.site_id))
 
@@ -309,16 +374,165 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
     df, removed = load_site_input(site)
     info(f"Input: {len(site.input_paths())} file(s), {len(df)} records, "
          f"{len(df.columns)} columns")
+    # Check every flux before anything runs or is written.
+    runs = {name: open_flux(site, name, df, outdir, first=first, stop=stop) for name in names}
+    if level not in (None, 'L2'):
+        info(f"Loaded the saved levels before {level} from {outdir / 'chain'}")
+
+    out = _Output(outdir=outdir, names=names, started=started, tic=tic, figures=figures)
+    seen = _site_bytes(site)
+    pos, last = CHAIN_LEVELS.index(first), CHAIN_LEVELS.index(stop or CHAIN_LEVELS[-1])
+    ran_last = None
+    while pos <= last:
+        lv = CHAIN_LEVELS[pos]
+        todo = [r for r in runs.values() if lv in r.levels]
+        if not todo:
+            pos += 1
+            continue
+        for r in todo:
+            r.begin()
+            r.run_level(lv)
+        ran_last = lv
+        if ask is None:
+            pos += 1
+            continue
+        out.write(site, df, removed, runs, until=_stopped(runs, lv))
+        _print_level(out.records, lv)
+        following = [x for x in CHAIN_LEVELS[pos + 1:last + 1]
+                     if any(x in r.levels for r in runs.values())]
+        while True:
+            answer = _ask(ask, lv)
+            if answer == 'q':
+                break
+            target = lv if answer == 'r' else (following[0] if following else None)
+            # On 'c' the site file is read again only if it changed meanwhile.
+            if target is None or (answer == 'c' and _site_bytes(site) == seen):
+                break
+            reread = _reread(site, runs, target, stop, rerun=answer == 'r')
+            if reread is not None:
+                site, df, removed = reread
+                seen = _site_bytes(site)
+                break
+        if answer == 'q':
+            if following:
+                info(f"Stopped after {lv}. Continue with: diive run {site.path.name} "
+                     f"--level {following[0]}" + (f" --until {until}" if until else '')
+                     + " --step")
+            break
+        if answer == 'c':
+            pos += 1
+    if ask is None:
+        report_until = until if level is None else ran_last
+        out.write(site, df, removed, runs, until=report_until)
+        from diive.core.utils import console as _console
+        from diive.flux.postprocessingchain.summary import format_summary
+        _console.console.print(format_summary(out.records), markup=False, highlight=False,
+                               soft_wrap=True)
+    info(f"Results: {outdir}")
+    return outdir
+
+
+def _stopped(runs: dict, level: str) -> str | None:
+    """The level after which the run stopped, None after the last level."""
+    return level if any(r.levels and r.levels[-1] != level for r in runs.values()) else None
+
+
+def _site_bytes(site: SiteFile) -> bytes:
+    """Content of the site file and of the decision file, to see if they changed."""
+    out = site.path.read_bytes()
+    if site.decisions is not None and site.decisions.is_file():
+        out += site.decisions.read_bytes()
+    return out
+
+
+def _ask(ask, level: str) -> str:
+    """The answer of ``ask`` as ``'c'``, ``'r'`` or ``'q'``. Asks again for other answers."""
+    from diive.flux.postprocessingchain.stepwise import step_answer
+    while True:
+        answer = step_answer(ask(level))
+        if answer is not None:
+            return answer
+        warn("Answer c (continue), r (re-run this level) or q (quit).")
+
+
+def _print_level(records: dict, level: str) -> None:
+    """The summary of one level of each flux, on the console."""
+    from diive.core.utils import console as _console
+    from diive.flux.postprocessingchain.summary import level_summary
+    lines = [f"Summary of {level}:"]
+    for flux, record in records.items():
+        lines += [f"  {flux}: {text}" for lv, text in level_summary(record) if lv == level]
+    _console.console.print('\n'.join(lines), markup=False, highlight=False, soft_wrap=True)
+
+
+def _reread(site: SiteFile, runs: dict, level: str, stop: str | None, rerun: bool = True):
+    """Read the site file again before ``level`` runs (again) and check it.
+
+    Returns:
+        ``(site, df, removed)`` if every flux can run ``level``, else None
+        after the problem is shown on the console. Nothing changes then.
+    """
+    from rich.markup import escape
+    from diive.core.utils.console import error
+    from diive.flux.postprocessingchain.stepwise import apply_reopen, reopen_flux
+    try:
+        new_site = read_site_file(site.path)
+        df, removed = load_site_input(new_site)
+        updates = {name: reopen_flux(run, new_site, df, level, stop=stop,
+                                     rerun=rerun and level in run.levels)
+                   for name, run in runs.items()}
+    except (ValueError, KeyError, FileNotFoundError) as err:
+        error(escape(str(err.args[0] if isinstance(err, KeyError) and err.args else err)))
+        info("Correct the site file and answer again, or answer q.")
+        return None
+    for name, run in runs.items():
+        apply_reopen(run, updates[name])
+    info(f"Site file read again: {level} runs " + ("again." if rerun else "with the new settings."))
+    return new_site, df, removed
+
+
+@dataclass
+class _Output:
+    """Writes the result folder of :func:`run_site`. The record of the earlier
+    run in the folder is read and kept in ``history/`` once, at the first write."""
+    outdir: Path
+    names: list
+    started: datetime
+    tic: float
+    figures: bool
+    records: dict = dataclasses.field(default_factory=dict)
+    _previous: tuple | None = None
+    _read_previous: bool = False
+
+    def write(self, site: SiteFile, df: pd.DataFrame, removed: list, runs: dict,
+              until: str | None) -> None:
+        if not self._read_previous:
+            self._read_previous = True
+            previous = _previous_records(self.outdir, self.names)
+            if previous:
+                old_created = next(iter(previous.values())).get('created', 'unknown')
+                history = f"{HISTORY_DIR}/record_{str(old_created).replace(':', '')}.json"
+                (self.outdir / HISTORY_DIR).mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(self.outdir / 'record.json', self.outdir / history)
+                self._previous = (previous, old_created, history)
+        _write_results(site, self.outdir, df, removed, runs, self.started,
+                       time.time() - self.tic, until, self.figures, self._previous, self.records)
+
+
+def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list, runs: dict,
+                   started: datetime, seconds: float, until: str | None, figures: bool,
+                   previous: tuple | None, records: dict) -> None:
+    """Write the project, the records, the change report and the report.
+    ``records`` gets the record of each flux."""
+    from diive.core.io.project import DiiveProject, save_project
+    from diive.flux.postprocessingchain.presets import apply_preset
+    from diive.flux.postprocessingchain.record import run_record
+    from diive.flux.postprocessingchain.roles import config_with_roles
 
     combined = None
-    runs = []
-    for name in names:
-        spec = site.fluxes[name]
-        tic_flux = time.time()
-        data = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
-                              utc_offset=site.utc_offset, roles=site.roles,
-                              decisions=site.decisions, **site.init)
-        data = run_chain(data, spec.config, preset=spec.preset, until=until)
+    blocks_runs = []
+    for name, run in runs.items():
+        data, spec = run.data, run.spec
         images = _flux_figures(data, name, outdir) if figures else []
         if combined is None:
             combined = data.full_df.copy()
@@ -326,29 +540,25 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
         combined = pd.concat([combined, data.fpc_df[new]], axis=1)
         config = apply_preset(spec.config, spec.preset) if spec.preset else spec.config
         config, _ = config_with_roles(config, data.meta.roles)
-        runs.append({'name': name, 'preset': spec.preset, 'config': config,
-                     'levels': list(data.level_ids), 'columns': new,
-                     'seconds': time.time() - tic_flux, 'figures': images,
-                     'record': run_record(data, config=config, preset=spec.preset,
-                                          inputs=site.input_paths())})
-
+        blocks_runs.append({'name': name, 'preset': spec.preset, 'config': config,
+                            'levels': list(data.level_ids), 'columns': new,
+                            'seconds': run.seconds, 'figures': images,
+                            'record': run_record(data, config=config, preset=spec.preset,
+                                                 inputs=site.input_paths())})
     extras = {
         'site': {'name': site.site_id, 'latitude': site.lat, 'longitude': site.lon,
                  'utc_offset': site.utc_offset, 'configured': True},
-        'diive_run': {'site_file': str(site.path), 'fluxes': names, 'until': until,
+        'diive_run': {'site_file': str(site.path), 'fluxes': list(runs), 'until': until,
                       'started': started.isoformat(timespec='seconds'),
                       'report': 'report.md', 'record': 'record.json'},
     }
-    records = {run['name']: run['record'] for run in runs}
-    previous = _previous_records(outdir, names)
+    records.clear()
+    records.update({run['name']: run['record'] for run in blocks_runs})
     changes = None
-    if previous:
+    if previous is not None:
         from diive.flux.postprocessingchain.record import compare_records
-        old_created = next(iter(previous.values())).get('created', 'unknown')
-        history = f"{HISTORY_DIR}/record_{str(old_created).replace(':', '')}.json"
-        (outdir / HISTORY_DIR).mkdir(exist_ok=True)
-        shutil.copyfile(outdir / 'record.json', outdir / history)
-        changes = (old_created, history, compare_records(previous, records))
+        old, old_created, history = previous
+        changes = (old_created, history, compare_records(old, records))
         extras['diive_run']['previous_record'] = history
     save_project(outdir, DiiveProject(name=site.site_id, data=combined, extras=extras))
     shutil.copyfile(site.path, outdir / 'site.toml')
@@ -363,13 +573,11 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
             f"Changes since the previous run ({old_created}, {history}):\n"
             f"{format_changes(found)}\n", encoding='utf-8')
         info(f"{len(found)} change(s) since the previous run of {old_created} (changes.txt)")
-    blocks = _report_blocks(site, df, removed, runs, started, time.time() - tic, until,
+    blocks = _report_blocks(site, df, removed, blocks_runs, started, seconds, until,
                             changes=changes)
     (outdir / 'report.md').write_text(_to_markdown(blocks), encoding='utf-8')
     (outdir / 'report.html').write_text(_to_html(blocks, site.site_id, root=outdir),
                                         encoding='utf-8')
-    info(f"Results: {outdir}")
-    return outdir
 
 
 # ------------------------------------------------------------------ plan
@@ -377,12 +585,13 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
 @dataclass(frozen=True)
 class FluxPlan:
     """What :func:`run_site` would do for one flux: the levels, one line per
-    level, and the problems that would stop the run."""
+    level, the problems that would stop the run and notes that do not stop it."""
     name: str
     preset: str | None
     levels: tuple
     steps: tuple
     problems: tuple
+    notes: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -398,6 +607,7 @@ class SitePlan:
     decisions: tuple
     fluxes: Mapping
     problems: tuple
+    resolution: str = ''
 
     @property
     def ok(self) -> bool:
@@ -414,6 +624,7 @@ class SitePlan:
         if self.records:
             lines.append(f"  {self.records} records, {self.period[0]} to {self.period[1]}, "
                          f"{self.columns} columns")
+            lines.append(f"  Time resolution: {self.resolution or 'not detected'}")
         if self.roles:
             lines.append("Roles: " + ", ".join(
                 f"{m.role} = {m.column}" + (f" -> {m.chain_column}"
@@ -428,6 +639,7 @@ class SitePlan:
         for f in self.fluxes.values():
             lines.append(f"Flux {f.name}" + (f" (preset {f.preset})" if f.preset else '') + ":")
             lines += [f"  {level}: {text}" for level, text in f.steps]
+            lines += [f"  NOTE: {n}" for n in f.notes]
             lines += [f"  PROBLEM: {p}" for p in f.problems]
         lines += [f"PROBLEM: {p}" for p in self.problems]
         lines.append("Ready to run." if self.ok else "Not ready: fix the problems above.")
@@ -462,7 +674,13 @@ def _steps(prep: dict, data) -> list:
                 text = (f"u* detection {c.ustar_bootstrap_detection_mode}, percentiles "
                         f"{', '.join(map(str, c.ustar_bootstrap_percentiles))}")
             elif isinstance(c.ustar_thresholds, dict):
-                text = f"given u* thresholds for percentiles {', '.join(map(str, c.ustar_thresholds))}"
+                thr = c.ustar_thresholds
+                if any(isinstance(v, dict) for v in thr.values()):  # per year (VUT)
+                    pcts = sorted({p for v in thr.values() for p in v}, key=float)
+                    text = (f"given u* thresholds per year ({', '.join(map(str, thr))}) "
+                            f"for percentiles {', '.join(map(str, pcts))}")
+                else:
+                    text = f"given u* thresholds for percentiles {', '.join(map(str, thr))}"
             else:
                 text = (f"given u* thresholds {', '.join(map(str, c.ustar_thresholds))}"
                         + (f" ({', '.join(c.ustar_labels)})" if c.ustar_labels else ''))
@@ -482,6 +700,61 @@ def _steps(prep: dict, data) -> list:
                 text += ', GPP and RECO REF'
         steps.append((level, text))
     return steps
+
+
+# Driver fields of FluxConfig and their kind of quantity (see roles.py), per feature.
+_DRIVER_FIELDS = {
+    'mds': (('mds_swin', 'sw_in'), ('mds_ta', 'ta'), ('mds_vpd', 'vpd')),
+    'ustar': (('ustar_bootstrap_ta_col', 'ta'), ('ustar_bootstrap_swin_col', 'sw_in')),
+    'partitioning': (('partition_ta', 'ta'), ('partition_sw_in', 'sw_in'),
+                     ('partition_ta_f', 'ta'), ('partition_sw_in_f', 'sw_in'),
+                     ('partition_vpd_f', 'vpd')),
+}
+
+
+def _unit_notes(prep: dict, roles: tuple) -> tuple:
+    """A note that lists the driver columns not declared in ``[roles]``, with
+    the unit the chain reads them in. The unit is not checked, only stated."""
+    from diive.flux.postprocessingchain.roles import CHAIN_UNITS
+    c = prep['config']
+    declared = {m.column for m in roles} | {m.chain_column for m in roles}
+    active = []
+    if c.gapfill_mds:
+        active += _DRIVER_FIELDS['mds']
+    if 'L3.3' in prep['levels'] and c.ustar_detection_mode == 'bootstrap':
+        active += _DRIVER_FIELDS['ustar']
+    if prep['partitioning']:
+        active += _DRIVER_FIELDS['partitioning']
+    found = {}
+    for fld, kind in active:
+        col = getattr(c, fld)
+        if col and col not in declared:
+            unit = 'hPa' if fld == 'partition_vpd_f' and not c.partition_vpd_in_kpa \
+                else CHAIN_UNITS[kind]
+            found[f"{fld} = {col} ({unit})"] = None
+    if not found:
+        return ()
+    return (f"not declared in [roles], so read in these units: {', '.join(found)}",)
+
+
+def _short_columns(message: str, n_columns: int) -> str:
+    """The message without the list of all input columns."""
+    head, sep, _ = message.partition('Available columns:')
+    return f"{head.rstrip()} (the input has {n_columns} columns)" if sep else message
+
+
+def _resolution(index) -> str:
+    """Time resolution of the input, as set on the index or detected."""
+    if index is None or len(index) < 3:
+        return ''
+    freq = getattr(index, 'freqstr', None)
+    if freq:
+        return freq
+    try:
+        from diive.core.times.times import DetectFrequency
+        return str(DetectFrequency(index).get() or '')
+    except Exception:  # an irregular index is reported by init_flux_data
+        return ''
 
 
 def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
@@ -529,7 +802,7 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
     plans, roles, decisions = {}, (), ()
     for name in names:
         spec = site.fluxes[name]
-        steps, levels, flux_problems = (), (), []
+        steps, levels, flux_problems, notes = (), (), [], ()
         if df is not None:
             try:
                 data = init_flux_data(df=df, fluxcol=name, site_lat=site.lat,
@@ -538,17 +811,19 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
                 roles, decisions = data.meta.roles, data.meta.decisions
                 prep = prepare_chain(data, spec.config, preset=spec.preset, until=until)
                 levels, steps = tuple(prep['levels']), tuple(_steps(prep, data))
+                notes = _unit_notes(prep, data.meta.roles)
             except (ValueError, KeyError) as err:
-                flux_problems.append(str(err.args[0] if isinstance(err, KeyError) else err))
+                flux_problems.append(_short_columns(
+                    str(err.args[0] if isinstance(err, KeyError) else err), len(df.columns)))
         plans[name] = FluxPlan(name=name, preset=spec.preset, levels=levels, steps=steps,
-                               problems=tuple(flux_problems))
+                               problems=tuple(flux_problems), notes=notes)
     idx = df.index if df is not None else None
     return SitePlan(site=site, files=tuple(files),
                     records=0 if idx is None else len(idx),
                     period=() if idx is None or not len(idx) else (idx.min(), idx.max()),
                     columns=0 if df is None else len(df.columns), roles=roles,
                     decisions=decisions, fluxes=MappingProxyType(plans),
-                    problems=tuple(problems))
+                    problems=tuple(problems), resolution=_resolution(idx))
 
 
 # ------------------------------------------------------------------ report
@@ -670,6 +945,7 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
                 ('Run time', f"{run['seconds']:.1f} s"),
                 ('New columns', str(len(run['columns']))),
             ]),
+            *_summary_blocks(run['record']),
             ('p', 'Settings (FluxConfig after the preset, fields that differ from the default):'),
             ('code', run['config'].to_toml()),
         ]
@@ -681,6 +957,17 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
         blocks += [('image', image) for image in run.get('figures', [])]
         blocks += [('p', 'Columns:'), ('list', run['columns'])]
     return blocks
+
+
+def _summary_blocks(record: dict) -> list:
+    """The short summary per level of one flux, as a table."""
+    from diive.flux.postprocessingchain.summary import level_summary
+    rows = [[level, text] for level, text in level_summary(record)]
+    if not rows:
+        return []
+    note = (" * Incomplete year or missing records." if any(' *' in t for _, t in rows)
+            else '')
+    return [('p', f"Summary per level:{note}"), ('grid', (['Level', 'Summary'], rows))]
 
 
 def _decision_blocks(decisions: list) -> list:
