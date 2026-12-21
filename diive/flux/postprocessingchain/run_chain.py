@@ -66,12 +66,106 @@ _GAPFILL_FLAGS = {'mds': 'gapfill_mds', 'rf': 'gapfill_rf', 'xgb': 'gapfill_xgb'
                   'xgbwn': 'gapfill_xgb_wetnight'}
 
 
+# FluxConfig fields of each level: the first level that uses the field.
+_CONFIG_FIELDS_BY_LEVEL: dict[str, tuple[str, ...]] = {
+    'L2': ('fluxcol', 'level2_test_settings', 'signal_strength_col'),
+    'L3.1': ('set_storage_to_zero', 'gapfill_storage_term', 'storage_col',
+             'screen_storage_term', 'storage_screening', 'storage_concentration_col',
+             'storage_restart_screening', 'storage_concentration_valid'),
+    'L3.2': ('outlier_window_length', 'outlier_sigma_daytime', 'outlier_sigma_nighttime'),
+    'L3.3': ('ustar_detection_mode', 'ustar_thresholds', 'ustar_labels',
+             'ustar_bootstrap_ta_col', 'ustar_bootstrap_swin_col',
+             'ustar_bootstrap_detection_mode', 'ustar_bootstrap_n_iter',
+             'ustar_bootstrap_n_jobs', 'ustar_bootstrap_percentiles', 'ustar_nighttime_only',
+             'ustar_swin_col', 'ustar_threshold_type', 'ustar_reference'),
+    'L4.1': ('gapfill_main', 'gapfill_mds', 'gapfill_rf', 'gapfill_xgb', 'gapfill_xgb_wetnight',
+             'gapfilling_features', 'gapfill_reduce_features', 'wetnight_wet', 'wetnight_ta',
+             'wetnight_dry', 'wetnight_min_records', 'mds_swin', 'mds_ta', 'mds_vpd',
+             'mds_mode', 'mds_fill_long_gaps', 'mds_swin_qc', 'mds_ta_qc', 'mds_vpd_qc'),
+    'L4.2': ('partition_nighttime_oneflux', 'partition_nighttime_reddyproc',
+             'partition_daytime_reddyproc', 'partition_daytime_oneflux',
+             'partition_nighttime_diive', 'partition_daytime_diive', 'partition_method',
+             'partition_mode', 'partition_gapfill_method', 'partition_ta', 'partition_sw_in',
+             'partition_ta_f', 'partition_sw_in_f', 'partition_vpd_f', 'partition_nee_sd',
+             'partition_vpd_in_kpa', 'partition_reference'),
+}
+
+
+def config_fields_by_level() -> dict[str, tuple[str, ...]]:
+    """The ``FluxConfig`` fields of each level of the chain.
+
+    Each field belongs to the first level that uses it. For example
+    ``ustar_reference`` belongs to ``'L3.3'`` (it adds the REF percentiles),
+    although Level 4.1 reads it too. ``fluxcol`` belongs to ``'L2'``. A
+    changed field makes the result of its level and of all later levels out
+    of date.
+
+    Returns:
+        ``{level: (field, ...)}`` for the levels in ``CHAIN_LEVELS``.
+    """
+    return dict(_CONFIG_FIELDS_BY_LEVEL)
+
+
 def _level_index(level: str | None) -> int:
     if level is None:
         return len(CHAIN_LEVELS) - 1
     if level not in CHAIN_LEVELS:
         raise ValueError(f"until must be one of {CHAIN_LEVELS} or None, got {level!r}.")
     return CHAIN_LEVELS.index(level)
+
+
+def _level2_column_misses(level2_settings: dict, data: FluxLevelData) -> list[str]:
+    """Input columns of the enabled Level-2 tests that are not in the data."""
+    from diive.flux.postprocessingchain.levels.level2 import level2_test_inputs
+    inputs = level2_test_inputs(data.meta.fluxcol, data.meta.fluxbasevar)
+    # Setting keys that name another input column than the EddyPro default.
+    overrides = {'gas_completeness': ('expect_nr_col', 'basevar_nr_col'),
+                 'signal_strength': ('signal_strength_col',)}
+    misses = []
+    for test, settings in level2_settings.items():
+        if not (settings and settings.get('apply')) or test not in inputs:
+            continue
+        keys = overrides.get(test, ('col',))
+        cols = [settings.get(k) or default
+                for k, default in zip(keys, inputs[test]['inputs'] or [None] * len(keys))]
+        misses += [f"Level-2 test {test}: column {c!r}" for c in cols
+                   if c is not None and c not in data.full_df.columns]
+    return misses
+
+
+def _invalid_values(config: FluxConfig, stop: int) -> list[str]:
+    """Settings with a value out of its valid range, for the levels up to
+    ``stop`` (index in ``CHAIN_LEVELS``). Empty if all are valid."""
+    import math
+    import numbers
+
+    def number(v) -> bool:
+        return isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v)
+
+    out = []
+    if stop >= _level_index('L3.2'):
+        for name in ('outlier_sigma_daytime', 'outlier_sigma_nighttime'):
+            v = getattr(config, name)
+            if v is not None and not (number(v) and v > 0):
+                out.append(f"{name}={v!r} (must be a number above 0)")
+        v = config.outlier_window_length
+        if v is not None and not (isinstance(v, numbers.Integral) and not isinstance(v, bool)
+                                  and v >= 1):
+            out.append(f"outlier_window_length={v!r} (must be a number of records, 1 or more)")
+    if stop >= _level_index('L3.3'):
+        thr = config.ustar_thresholds
+        if config.ustar_detection_mode == 'constant' and thr:
+            values = (list(thr) if not isinstance(thr, dict) else
+                      [x for v in thr.values() for x in (v.values() if isinstance(v, dict) else [v])])
+            bad = [x for x in values if not (number(x) and x >= 0)]
+            if bad:
+                out.append(f"ustar_thresholds {bad} (u* thresholds must be numbers, "
+                           f"0 or more, in m s-1)")
+        if config.ustar_detection_mode == 'bootstrap':
+            bad = [p for p in config.ustar_bootstrap_percentiles if not (number(p) and 0 < p < 100)]
+            if bad:
+                out.append(f"ustar_bootstrap_percentiles {bad} (must be between 0 and 100)")
+    return out
 
 
 def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None = None,
@@ -150,17 +244,44 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
         if config.ustar_threshold_type == 'vut' and not _thr_by_percentile:
             raise ValueError(
                 "ustar_threshold_type='vut' with ustar_detection_mode='constant' needs "
-                "ustar_thresholds per year: {year: {percentile: threshold}}.")
+                "ustar_thresholds per year: {year: {percentile: threshold}}."
+                + (f" The preset {preset!r} sets ustar_threshold_type='vut'. Give the "
+                   f"thresholds per year, or use the preset 'diive' (CUT)." if preset else ""))
         if config.ustar_reference and not _thr_by_percentile:
             raise ValueError(
                 "ustar_reference=True with ustar_detection_mode='constant' needs "
                 "ustar_thresholds keyed by percentile, including the 40 ONEFlux "
                 "percentiles (ONEFLUX_REF_PERCENTILES).")
+        if config.ustar_reference and stop >= _level_index('L3.3'):
+            # Check here, not after L2 to L3.2 have run.
+            from diive.flux.lowres.ustar_reference import ONEFLUX_REF_PERCENTILES
+            thr = config.ustar_thresholds
+            tables = ([v for v in thr.values() if isinstance(v, dict)]
+                      if any(isinstance(v, dict) for v in thr.values()) else [thr])
+            for table in tables:
+                keys = {float(k) for k in table}
+                missing = [p for p in ONEFLUX_REF_PERCENTILES if p not in keys]
+                if missing:
+                    raise ValueError(
+                        f"ustar_reference=True needs a threshold for each of the 40 ONEFlux "
+                        f"percentiles (ONEFLUX_REF_PERCENTILES: 1.25, 3.75, ..., 98.75). "
+                        f"{len(missing)} are missing, for example {missing[0]}.")
+    if config.ustar_detection_mode == 'bootstrap':
+        from diive.flux.lowres.ustar_detection import USTAR_MODES
+        if config.ustar_bootstrap_detection_mode not in USTAR_MODES:
+            raise ValueError(
+                f"ustar_bootstrap_detection_mode must be one of {USTAR_MODES}; "
+                f"got {config.ustar_bootstrap_detection_mode!r}."
+            )
+    # The u* thresholds and their drivers are needed only when L3.3 runs.
+    _ustar_runs = stop >= _level_index('L3.3')
     _missing: list[str] = []
     if config.ustar_reference and not config.gapfill_mds and stop >= _level_index('L4.1'):
         _missing.append("gapfill_mds=True (ustar_reference=True selects the REF "
                         "among the MDS gap-filled scenarios)")
-    if config.ustar_detection_mode == 'constant':
+    if not _ustar_runs:
+        pass
+    elif config.ustar_detection_mode == 'constant':
         if not config.ustar_thresholds:
             _missing.append(
                 "ustar_thresholds (ustar_detection_mode='constant')"
@@ -177,12 +298,6 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
                 "thresholds; e.g. ['CUT_16', 'CUT_50', 'CUT_84'])"
             )
     else:  # 'bootstrap'
-        from diive.flux.lowres.ustar_detection import USTAR_MODES
-        if config.ustar_bootstrap_detection_mode not in USTAR_MODES:
-            raise ValueError(
-                f"ustar_bootstrap_detection_mode must be one of {USTAR_MODES}; "
-                f"got {config.ustar_bootstrap_detection_mode!r}."
-            )
         if not config.ustar_bootstrap_ta_col:
             _missing.append(
                 "ustar_bootstrap_ta_col (ustar_detection_mode='bootstrap')"
@@ -191,9 +306,13 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
             _missing.append(
                 "ustar_bootstrap_swin_col (ustar_detection_mode='bootstrap')"
             )
-    if (config.ustar_nighttime_only and config.ustar_detection_mode == 'constant'
-            and not config.ustar_swin_col):
+    if (_ustar_runs and config.ustar_nighttime_only
+            and config.ustar_detection_mode == 'constant' and not config.ustar_swin_col):
         _missing.append("ustar_swin_col (ustar_nighttime_only=True)")
+    _invalid = _invalid_values(config, stop)
+    if _invalid:
+        raise ValueError("FluxConfig has invalid value(s):\n"
+                         + "\n".join(f"  - {m}" for m in _invalid))
     # L3.2 runs unconditionally in run_chain (L3.3 depends on it), but the
     # Hampel filter ships its own sensible defaults — window_length=48*13,
     # n_sigma_daytime/nighttime=5.5, use_differencing=True, day/night split.
@@ -270,81 +389,6 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
               "per-level API if you genuinely need to skip outlier removal."
         )
 
-    # Validate that every driver / feature column the chain will read from
-    # data.full_df actually exists there. The per-level functions perform the
-    # same check, but failing here lets the user fix all column-name typos
-    # in one round instead of after each level runs.
-    _column_misses: list[str] = []
-    if config.gapfill_mds:
-        for _fld, _val in (('mds_swin', config.mds_swin),
-                           ('mds_ta', config.mds_ta),
-                           ('mds_vpd', config.mds_vpd),
-                           ('mds_swin_qc', config.mds_swin_qc),
-                           ('mds_ta_qc', config.mds_ta_qc),
-                           ('mds_vpd_qc', config.mds_vpd_qc)):
-            if _fld.endswith('_qc') and _val is None:
-                continue
-            if _val not in data.full_df.columns:
-                _column_misses.append(f"{_fld}={_val!r}")
-    if config.ustar_detection_mode == 'bootstrap':
-        for _fld, _val in (('ustar_bootstrap_ta_col', config.ustar_bootstrap_ta_col),
-                           ('ustar_bootstrap_swin_col', config.ustar_bootstrap_swin_col)):
-            if _val not in data.full_df.columns:
-                _column_misses.append(f"{_fld}={_val!r}")
-    if _gapfill_ml:
-        for _val in (config.gapfilling_features or ()):
-            if _val not in data.full_df.columns:
-                _column_misses.append(f"gapfilling_features entry {_val!r}")
-    if config.gapfill_xgb_wetnight:
-        for _fld, _val in (('wetnight_wet', config.wetnight_wet),
-                           ('wetnight_ta' if config.wetnight_ta else 'mds_ta', _wetnight_ta),
-                           ('wetnight_dry', config.wetnight_dry)):
-            if _val and _val not in data.full_df.columns:
-                _column_misses.append(f"{_fld}={_val!r}")
-    # Partitioning driver columns must exist in data.full_df. Dedupe across
-    # variants (they share TA / SW_IN columns) so the error lists each once.
-    _part_misses: dict[str, None] = {}
-    for flag in partition_enabled:
-        for fld in _PARTITION_REQUIRED[flag]:
-            val = getattr(config, fld)
-            if val and val not in data.full_df.columns:
-                _part_misses[f"{fld}={val!r}"] = None
-    if 'partition_daytime_reddyproc' in partition_enabled and config.partition_nee_sd:
-        if config.partition_nee_sd not in data.full_df.columns:
-            _part_misses[f"partition_nee_sd={config.partition_nee_sd!r}"] = None
-    _column_misses.extend(_part_misses)
-    if _column_misses:
-        raise KeyError(
-            "FluxConfig references column(s) not present in data.full_df:\n"
-            + "\n".join(f"  - {m}" for m in _column_misses)
-            + f"\nAvailable columns: {list(data.full_df.columns)}"
-        )
-
-    # Warn when a single threshold is passed without an explicit label —
-    # the underlying function will auto-generate 'CUT_0' (positional index,
-    # not percentile), and that's almost never what a FLUXNET-style user
-    # wants when they supply a real threshold value like 0.18. Same idea as
-    # the multi-threshold error above, just softened to a warning for the
-    # single-threshold case (no risk of *silent mislabelling between*
-    # scenarios — there is only one).
-    if (config.ustar_detection_mode == 'constant'
-            and config.ustar_thresholds
-            and not _thr_by_percentile
-            and len(config.ustar_thresholds) == 1
-            and not config.ustar_labels):
-        import warnings
-        warnings.warn(
-            f"FluxConfig.ustar_thresholds={config.ustar_thresholds} but "
-            f"ustar_labels is None — the L3.3 scenario will be labelled "
-            f"'CUT_0' (positional index, not percentile). For a "
-            f"percentile-based threshold pass an explicit label like "
-            f"ustar_labels=['CUT_50']; for a non-percentile threshold "
-            f"pass any descriptive name to make the scenario column "
-            f"self-documenting.",
-            UserWarning,
-            stacklevel=4,
-        )
-
     # Resolve effective Level-2 test settings.
     #   - ``level2_test_settings is None``  -> use the chain defaults
     #     (ssitc, gas_completeness, spectral_correction_factor,
@@ -397,6 +441,84 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
                 'threshold': 60,
             }
 
+    # Validate that every driver / feature column the chain will read from
+    # data.full_df actually exists there. The per-level functions perform the
+    # same check, but failing here lets the user fix all column-name typos
+    # in one round instead of after each level runs.
+    _column_misses: list[str] = []
+    if config.gapfill_mds:
+        for _fld, _val in (('mds_swin', config.mds_swin),
+                           ('mds_ta', config.mds_ta),
+                           ('mds_vpd', config.mds_vpd),
+                           ('mds_swin_qc', config.mds_swin_qc),
+                           ('mds_ta_qc', config.mds_ta_qc),
+                           ('mds_vpd_qc', config.mds_vpd_qc)):
+            if _fld.endswith('_qc') and _val is None:
+                continue
+            if _val not in data.full_df.columns:
+                _column_misses.append(f"{_fld}={_val!r}")
+    if _ustar_runs and config.ustar_detection_mode == 'bootstrap':
+        for _fld, _val in (('ustar_bootstrap_ta_col', config.ustar_bootstrap_ta_col),
+                           ('ustar_bootstrap_swin_col', config.ustar_bootstrap_swin_col)):
+            if _val not in data.full_df.columns:
+                _column_misses.append(f"{_fld}={_val!r}")
+    if _gapfill_ml:
+        for _val in (config.gapfilling_features or ()):
+            if _val not in data.full_df.columns:
+                _column_misses.append(f"gapfilling_features entry {_val!r}")
+    if config.gapfill_xgb_wetnight:
+        for _fld, _val in (('wetnight_wet', config.wetnight_wet),
+                           ('wetnight_ta' if config.wetnight_ta else 'mds_ta', _wetnight_ta),
+                           ('wetnight_dry', config.wetnight_dry)):
+            if _val and _val not in data.full_df.columns:
+                _column_misses.append(f"{_fld}={_val!r}")
+    # Columns the Level-2 quality tests read (EddyPro FLUXNET names, or the
+    # column a test setting names). The tests would stop with a KeyError.
+    _column_misses += _level2_column_misses(effective_l2, data)
+    # Partitioning driver columns must exist in data.full_df. Dedupe across
+    # variants (they share TA / SW_IN columns) so the error lists each once.
+    _part_misses: dict[str, None] = {}
+    for flag in partition_enabled:
+        for fld in _PARTITION_REQUIRED[flag]:
+            val = getattr(config, fld)
+            if val and val not in data.full_df.columns:
+                _part_misses[f"{fld}={val!r}"] = None
+    if 'partition_daytime_reddyproc' in partition_enabled and config.partition_nee_sd:
+        if config.partition_nee_sd not in data.full_df.columns:
+            _part_misses[f"partition_nee_sd={config.partition_nee_sd!r}"] = None
+    _column_misses.extend(_part_misses)
+    if _column_misses:
+        raise KeyError(
+            "FluxConfig references column(s) not present in data.full_df:\n"
+            + "\n".join(f"  - {m}" for m in _column_misses)
+            + f"\nAvailable columns: {list(data.full_df.columns)}"
+        )
+
+    # Warn when a single threshold is passed without an explicit label —
+    # the underlying function will auto-generate 'CUT_0' (positional index,
+    # not percentile), and that's almost never what a FLUXNET-style user
+    # wants when they supply a real threshold value like 0.18. Same idea as
+    # the multi-threshold error above, just softened to a warning for the
+    # single-threshold case (no risk of *silent mislabelling between*
+    # scenarios — there is only one).
+    if (_ustar_runs and config.ustar_detection_mode == 'constant'
+            and config.ustar_thresholds
+            and not _thr_by_percentile
+            and len(config.ustar_thresholds) == 1
+            and not config.ustar_labels):
+        import warnings
+        warnings.warn(
+            f"FluxConfig.ustar_thresholds={config.ustar_thresholds} but "
+            f"ustar_labels is None — the L3.3 scenario will be labelled "
+            f"'CUT_0' (positional index, not percentile). For a "
+            f"percentile-based threshold pass an explicit label like "
+            f"ustar_labels=['CUT_50']; for a non-percentile threshold "
+            f"pass any descriptive name to make the scenario column "
+            f"self-documenting.",
+            UserWarning,
+            stacklevel=4,
+        )
+
     stop = _level_index(until)
     levels = [lvl for lvl in CHAIN_LEVELS[:stop + 1]
               if (lvl != 'L4.1' or config.gapfill_mds or _gapfill_ml)
@@ -447,7 +569,9 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
     (see :mod:`~diive.flux.postprocessingchain.presets`). A field of
     ``config`` that differs from its ``FluxConfig`` default is a user setting
     and keeps its value, all other fields the preset sets get the preset
-    value. The column names and the other fields still come from ``config``.
+    value. Given ``ustar_thresholds`` also keep ``ustar_detection_mode='constant'``,
+    so they replace the u* detection of the preset. The column names and the
+    other fields still come from ``config``.
     Use :func:`~diive.flux.postprocessingchain.presets.apply_preset` to see the
     resulting ``FluxConfig``. The REF of ``'oneflux-1.3.7'`` equals the ONEFlux
     REF only on input that ONEFlux filtered, because diive keeps the first
@@ -460,7 +584,9 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
     ``'L4.2'``) stops after that level. The settings of the later levels are
     then not checked, so a config without gap-filling drivers can run up to
     ``'L3.3'``. :func:`prepare_chain` runs the same checks without running a
-    level.
+    level. :func:`run_chain_level` runs one level at a time with the same
+    settings, so a run can continue later from the last level that ran, or
+    run one level again with other settings.
 
     Roles
     -----
@@ -611,6 +737,8 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
         config: Per-flux configuration object.
         preset: Optional preset name. ``None`` (default) uses ``config`` as
             it is.
+        until: Optional last level to run (see "Stopping early"). ``None``
+            (default) runs all levels.
 
     Returns:
         New ``FluxLevelData`` with all requested levels populated.
@@ -635,91 +763,156 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
         >>> data = dv.flux.run_chain(data, cfg)
     """
     prep = prepare_chain(data, config, preset=preset, until=until)
-    config, effective_l2 = prep['config'], prep['level2']
-    partition_enabled = prep['partitioning']
-    _thr_by_percentile, _gapfill_ml = prep['_thr_by_percentile'], prep['_gapfill_ml']
-    _wetnight_ta = prep['_wetnight_ta']
-    stop = _level_index(until)
+    rule(f"run_chain: full pipeline for {prep['config'].fluxcol}")
+    for level in prep['levels']:
+        data = _run_level(data, level, prep)
+    return data
 
-    rule(f"run_chain: full pipeline for {config.fluxcol}")
 
-    # ---------------------------------------------------------------- Level-2
-    data = run_level2(data, **effective_l2)
-    if stop == _level_index('L2'):
-        return data
+def run_chain_level(data: FluxLevelData, config: FluxConfig, level: str, *,
+                    preset: str | None = None) -> FluxLevelData:
+    """Run one level of the post-processing chain, with the settings of ``run_chain``.
 
-    # -------------------------------------------------------------- Level-3.1
-    data = run_level31(
-        data,
-        gapfill_storage_term=config.gapfill_storage_term,
-        set_storage_to_zero=config.set_storage_to_zero,
-        strgcol=config.storage_col,
-        screen_storage_term=config.screen_storage_term,
-        storage_screening=config.storage_screening,
-        concentration_col=config.storage_concentration_col,
-        restart_screening=config.storage_restart_screening,
-        concentration_valid=config.storage_concentration_valid,
-    )
-    if stop == _level_index('L3.1'):
-        return data
+    A loop over ``CHAIN_LEVELS`` with this function gives the same result as
+    one call of :func:`run_chain`. Use it to run the chain level by level and
+    to look at the result of each level before the next one runs.
 
-    # -------------------------------------------------------------- Level-3.2
-    # Single Hampel filter. Unconditional — L3.3 USTAR filtering depends on
-    # outlier-screened data, so the chain cannot skip this step. Users who
-    # need a non-Hampel detector, a multi-step pipeline, or want to skip
-    # L3.2 entirely must call the composable per-level API directly.
-    #
-    # Only forward the kwargs the user explicitly overrode on FluxConfig —
-    # the Hampel filter ships sensible defaults of its own (window_length=
-    # 48*13 records = 13 days at 30-min sampling, n_sigma_daytime/nighttime
-    # =5.5, use_differencing=True, separate_day_night=True,
-    # repeat=True), and the run_chain contract is that this is the simple
-    # path: don't pass parameters that would just duplicate the underlying
-    # defaults.
-    hampel_kwargs: dict = {'showplot': False, 'verbose': False}
-    if config.outlier_window_length is not None:
-        hampel_kwargs['window_length'] = config.outlier_window_length
-    if config.outlier_sigma_daytime is not None:
-        hampel_kwargs['n_sigma_daytime'] = config.outlier_sigma_daytime
-    if config.outlier_sigma_nighttime is not None:
-        hampel_kwargs['n_sigma_nighttime'] = config.outlier_sigma_nighttime
+    The checks of :func:`prepare_chain` run with ``until=level``, so only the
+    settings of ``level`` and the levels before it are checked.
 
-    data, sod = make_level32_detector(data)
-    sod.flag_outliers_hampel_test(**hampel_kwargs)
-    sod.addflag()
-    data = run_level32(data, outlier_detector=sod)
-    if stop == _level_index('L3.2'):
-        return data
+    ``data`` must contain the result of the level before ``level`` (in
+    ``data.level_ids``). ``'L2'`` runs on the data of ``init_flux_data``.
+    The level before ``'L4.2'`` is ``'L4.1'``, or ``'L3.3'`` if ``config``
+    has no gap-filling method.
 
-    # -------------------------------------------------------------- Level-3.3
-    if config.ustar_detection_mode == 'constant' and _thr_by_percentile:
-        # Percentile-keyed thresholds: same labels and record as detected ones.
-        data = run_level33_ustar_detection(
+    If ``level`` or a later level already ran on ``data``, the result of
+    ``level`` and of all later levels is removed first, then ``level`` runs
+    again. For ``'L4.1'`` and ``'L4.2'`` this removes all methods of the
+    level, not only the methods of ``config``.
+
+    Args:
+        data: Container from ``init_flux_data()`` (for ``'L2'``) or the result
+            of the level before ``level``.
+        config: Per-flux configuration object, the same as for ``run_chain``.
+        level: The level to run: ``'L2'``, ``'L3.1'``, ``'L3.2'``,
+            ``'L3.3'``, ``'L4.1'`` or ``'L4.2'``.
+        preset: Optional preset name, as for ``run_chain``.
+
+    Returns:
+        New ``FluxLevelData`` with ``level`` added.
+
+    Raises:
+        ValueError: ``level`` is not a chain level, the level before it did
+            not run, ``config`` does not run ``level`` (``'L4.1'`` without a
+            gap-filling method, ``'L4.2'`` without partitioning), or a
+            setting is missing or not valid.
+        KeyError: A column the levels need is not in ``data.full_df``.
+
+    Example:
+        >>> import diive as dv
+        >>> from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS, run_chain_level
+        >>> cfg = dv.flux.FluxConfig(
+        ...     fluxcol='FC', ustar_thresholds=[0.18], ustar_labels=['CUT_50'],
+        ...     gapfill_main='mds', mds_swin='SW_IN_1_1_1', mds_ta='TA_1_1_1',
+        ...     mds_vpd='VPD_kPa')
+        >>> data = dv.flux.init_flux_data(df, fluxcol='FC', site_lat=46.6, site_lon=9.8, utc_offset=1)
+        >>> for level in CHAIN_LEVELS[:5]:
+        ...     data = run_chain_level(data, cfg, level)
+    """
+    if level not in CHAIN_LEVELS:
+        raise ValueError(f"level must be one of {CHAIN_LEVELS}, got {level!r}.")
+    prep = prepare_chain(data, config, preset=preset, until=level)
+    levels = prep['levels']
+    if level not in levels:
+        if level == 'L4.1':
+            why = ("no gap-filling method: gapfill_main is None and gapfill_mds, "
+                   "gapfill_rf, gapfill_xgb and gapfill_xgb_wetnight are False")
+        else:
+            why = "no partitioning: partition_method is None and no partition_* flag is True"
+        raise ValueError(f"run_chain_level: the config does not run {level} ({why}).")
+    before = levels[levels.index(level) - 1] if level != 'L2' else None
+    if before is not None and before not in data.level_ids:
+        raise ValueError(f"run_chain_level: {level} needs the result of {before}, "
+                         f"but data has only {list(data.level_ids) or 'no level'}. "
+                         f"Run {before} first.")
+    from diive.flux.postprocessingchain.levels._rerun import clear_from_level
+    data = clear_from_level(data, level)
+    rule(f"run_chain_level: {level} for {prep['config'].fluxcol}")
+    return _run_level(data, level, prep)
+
+
+def _run_level(data: FluxLevelData, level: str, prep: dict) -> FluxLevelData:
+    """Run one level with the settings of ``prep`` (from ``prepare_chain``)."""
+    config = prep['config']
+
+    if level == 'L2':
+        return run_level2(data, **prep['level2'])
+
+    if level == 'L3.1':
+        return run_level31(
             data,
-            thresholds=dict(config.ustar_thresholds),
-            mode=config.ustar_threshold_type,
-            reference=config.ustar_reference,
-            nighttime_only=config.ustar_nighttime_only,
-            swin_col=config.ustar_swin_col,
-            showplot=False,
-            verbose=False,
+            gapfill_storage_term=config.gapfill_storage_term,
+            set_storage_to_zero=config.set_storage_to_zero,
+            strgcol=config.storage_col,
+            screen_storage_term=config.screen_storage_term,
+            storage_screening=config.storage_screening,
+            concentration_col=config.storage_concentration_col,
+            restart_screening=config.storage_restart_screening,
+            concentration_valid=config.storage_concentration_valid,
         )
-    elif config.ustar_detection_mode == 'constant':
-        data = run_level33_constant_ustar(
-            data,
-            thresholds=list(config.ustar_thresholds),
-            threshold_labels=(list(config.ustar_labels)
-                              if config.ustar_labels is not None else None),
-            nighttime_only=config.ustar_nighttime_only,
-            swin_col=config.ustar_swin_col,
-            showplot=False,
-            verbose=False,
-        )
-    else:  # 'bootstrap' — detect thresholds from the data. Slower than
-        # constant mode but follows the FLUXNET-standard workflow. The fitted
+
+    if level == 'L3.2':
+        # Single Hampel filter. Unconditional: L3.3 USTAR filtering depends on
+        # outlier-screened data, so the chain cannot skip this step. Users who
+        # need a non-Hampel detector, a multi-step pipeline, or want to skip
+        # L3.2 entirely must call the composable per-level API directly.
+        #
+        # Only forward the kwargs the user explicitly overrode on FluxConfig.
+        # The Hampel filter has its own defaults (window_length=48*13 records
+        # = 13 days at 30-min sampling, n_sigma_daytime/nighttime=5.5,
+        # use_differencing=True, separate_day_night=True, repeat=True).
+        hampel_kwargs: dict = {'showplot': False, 'verbose': False}
+        if config.outlier_window_length is not None:
+            hampel_kwargs['window_length'] = config.outlier_window_length
+        if config.outlier_sigma_daytime is not None:
+            hampel_kwargs['n_sigma_daytime'] = config.outlier_sigma_daytime
+        if config.outlier_sigma_nighttime is not None:
+            hampel_kwargs['n_sigma_nighttime'] = config.outlier_sigma_nighttime
+
+        data, sod = make_level32_detector(data)
+        sod.flag_outliers_hampel_test(**hampel_kwargs)
+        sod.addflag()
+        return run_level32(data, outlier_detector=sod)
+
+    if level == 'L3.3':
+        if config.ustar_detection_mode == 'constant' and prep['_thr_by_percentile']:
+            # Percentile-keyed thresholds: same labels and record as detected ones.
+            return run_level33_ustar_detection(
+                data,
+                thresholds=dict(config.ustar_thresholds),
+                mode=config.ustar_threshold_type,
+                reference=config.ustar_reference,
+                nighttime_only=config.ustar_nighttime_only,
+                swin_col=config.ustar_swin_col,
+                showplot=False,
+                verbose=False,
+            )
+        if config.ustar_detection_mode == 'constant':
+            return run_level33_constant_ustar(
+                data,
+                thresholds=list(config.ustar_thresholds),
+                threshold_labels=(list(config.ustar_labels)
+                                  if config.ustar_labels is not None else None),
+                nighttime_only=config.ustar_nighttime_only,
+                swin_col=config.ustar_swin_col,
+                showplot=False,
+                verbose=False,
+            )
+        # 'bootstrap': detect thresholds from the data. Slower than constant
+        # mode but follows the FLUXNET-standard workflow. The fitted
         # UstarThresholdDetection is attached to data.levels.ustar_detection
         # for post-hoc inspection.
-        data = run_level33_ustar_detection(
+        return run_level33_ustar_detection(
             data,
             ta_col=config.ustar_bootstrap_ta_col,
             swin_col=config.ustar_bootstrap_swin_col,
@@ -734,10 +927,17 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
             verbose=False,
         )
 
-    if stop == _level_index('L3.3'):
-        return data
+    if level == 'L4.1':
+        return _run_level41(data, config, prep)
 
-    # -------------------------------------------------------------- Level-4.1
+    if level == 'L4.2':
+        return _run_level42(data, config, prep['partitioning'])
+
+    raise ValueError(f"level must be one of {CHAIN_LEVELS}, got {level!r}.")
+
+
+def _run_level41(data: FluxLevelData, config: FluxConfig, prep: dict) -> FluxLevelData:
+    """Level 4.1 of run_chain: the main and the extra gap-filling methods."""
     if config.gapfill_mds:
         data = run_level41_mds(
             data,
@@ -753,7 +953,7 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
         if config.ustar_reference:
             data = run_level41_ustar_reference(data, verbose=False)
 
-    if _gapfill_ml:
+    if prep['_gapfill_ml']:
         engineer = _default_engineer(config.gapfilling_features)
         if config.gapfill_rf:
             data = run_level41_rf(
@@ -775,7 +975,7 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
                 features=list(config.gapfilling_features),
                 engineer=engineer,
                 wet=config.wetnight_wet,
-                ta=_wetnight_ta,
+                ta=prep['_wetnight_ta'],
                 dry=config.wetnight_dry,
                 min_records=config.wetnight_min_records,
                 reduce_features=config.gapfill_reduce_features,
@@ -784,11 +984,15 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
     if config.gapfill_main is not None and data.levels.has_level41():
         data = dataclasses.replace(
             data, levels=dataclasses.replace(data.levels, gapfill_main=config.gapfill_main))
+    return data
 
-    # -------------------------------------------------------------- Level-4.2
-    # NEE partitioning. Each enabled variant runs once per USTAR scenario. The
-    # nighttime variants read their gap-filled NEE from the L4.1 method named by
-    # config.partition_gapfill_method (validated above to be enabled). Daytime
+
+def _run_level42(data: FluxLevelData, config: FluxConfig,
+                 partition_enabled: list[str]) -> FluxLevelData:
+    """Level 4.2 of run_chain: NEE partitioning and the GPP and RECO REF."""
+    # Each enabled variant runs once per USTAR scenario. The nighttime
+    # variants read their gap-filled NEE from the L4.1 method named by
+    # config.partition_gapfill_method (checked in prepare_chain). Daytime
     # ONEFlux uses it too when that method ran, and works without it.
     if 'partition_nighttime_oneflux' in partition_enabled:
         data = run_level42_nighttime_oneflux(
@@ -865,7 +1069,6 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
                 vpd_in_kpa=config.partition_vpd_in_kpa,
                 verbose=0,
             )
-
     return data
 
 

@@ -140,7 +140,9 @@ class TestPrepareChain(unittest.TestCase):
         self.assertEqual(cfg.gapfill_main, 'xgb')
 
     def test_oneflux_preset_keeps_mds(self):
-        prep = self._prepare(preset='oneflux-1.3.7', ustar_bootstrap_ta_col='TA_1_1_1',
+        # No given thresholds: the preset detects them (given ones would win, see presets.py)
+        prep = self._prepare(preset='oneflux-1.3.7', ustar_thresholds=None, ustar_labels=None,
+                             ustar_bootstrap_ta_col='TA_1_1_1',
                              ustar_bootstrap_swin_col='SW_IN_1_1_1', **_MDS, **_PARTITION)
         cfg = prep['config']
         self.assertEqual((cfg.gapfill_main, cfg.partition_gapfill_method), ('mds', 'mds'))

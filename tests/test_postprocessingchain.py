@@ -2429,7 +2429,11 @@ class TestRunChainStorageOptions(unittest.TestCase):
             storage_concentration_col='CO2_MOLAR_DENSITY',
             storage_restart_screening={'skip_after_gaps': 3},
             storage_concentration_valid='CO2_VALID')
-        data = SimpleNamespace(meta=SimpleNamespace(fluxcol='FC'))
+        import pandas as pd
+        # The input columns of the default Level-2 tests, checked before the run
+        l2_cols = ['FC_SSITC_TEST', 'EXPECT_NR', 'CO2_NR', 'FC_SCF', 'CO2_VM97_TEST']
+        data = SimpleNamespace(meta=SimpleNamespace(fluxcol='FC', fluxbasevar='CO2'),
+                               full_df=pd.DataFrame(columns=l2_cols))
         mod = 'diive.flux.postprocessingchain.run_chain'
         with mock.patch(f'{mod}.run_level2', side_effect=lambda d, **kw: d), \
                 mock.patch(f'{mod}.run_level31', side_effect=_fake_level31), \

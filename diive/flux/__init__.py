@@ -32,6 +32,7 @@ from diive.flux.postprocessingchain import (
     add_driver,
     init_flux_data,
     run_chain,
+    run_chain_level,
 )
 from diive.flux.lowres.boundarylayer import boundary_layer_height
 from diive.flux.lowres.footprint import FFPClimatology
@@ -85,6 +86,7 @@ __all__ = [
     'add_driver',
     'init_flux_data',
     'run_chain',
+    'run_chain_level',
     'boundary_layer_height',
     'ffp_footprint',
     'ffp_climatology',

@@ -20,6 +20,10 @@ independent dict keyed by USTAR scenario), so each ``run_level41_*`` /
 A cascade from any earlier (cascade-aware) level still clears both additive
 levels, because their state was computed against the now-stale upstream.
 
+:func:`clear_from_level` clears a level and every later level, with L4.1 and
+L4.2 as a whole (all methods). ``run_chain_level`` uses it before it runs a
+level again.
+
 Part of the diive library: https://github.com/holukas/diive
 """
 
@@ -262,3 +266,45 @@ def clear_partitioning_reference(data: FluxLevelData, variant: str | None = None
         return data
     return dataclasses.replace(
         data, levels=dataclasses.replace(data.levels, partitioning_reference=refs))
+
+
+#: Levels in chain order, for :func:`clear_from_level`.
+_CHAIN_ORDER: tuple[str, ...] = ('L2', 'L3.1', 'L3.2', 'L3.3', 'L4.1', 'L4.2')
+
+
+def clear_from_level(data: FluxLevelData, level: str) -> FluxLevelData:
+    """Remove the result of ``level`` and of every later level from ``data``.
+
+    L2 to L3.3 use :func:`cascade_reset`, as the per-level functions do on a
+    re-run. L4.1 and L4.2 are cleared as a whole, with all their methods (the
+    per-level functions of L4.1 and L4.2 clear only the method they run).
+    Returns ``data`` unchanged if neither ``level`` nor a later level ran.
+
+    Args:
+        data: The chain data.
+        level: ``'L2'``, ``'L3.1'``, ``'L3.2'``, ``'L3.3'``, ``'L4.1'`` or ``'L4.2'``.
+
+    Returns:
+        The chain data without the results of ``level`` and the later levels.
+    """
+    if level not in _CHAIN_ORDER:
+        raise ValueError(f"level must be one of {_CHAIN_ORDER}, got {level!r}.")
+    cleared = _CHAIN_ORDER[_CHAIN_ORDER.index(level):]
+    if not any(lvl in data.level_ids for lvl in cleared):
+        return data
+    if level not in _ADDITIVE_LEVEL_IDS:
+        return cascade_reset(data, level)
+    # Keys in added_columns are 'L4.1_<method>', 'L4.2_<variant>' and
+    # 'L4.2_ref_<variant>'.
+    drop_keys = [k for k in data.added_columns if k.split('_', 1)[0] in cleared]
+    drop_cols = {c for k in drop_keys for c in data.added_columns[k]}
+    fields = [f for f in _ADDITIVE_FIELDS
+              if level == 'L4.1' or f.startswith('level42_') or f == 'partitioning_reference']
+    resets = {f: {} if isinstance(getattr(data.levels, f), dict) else None for f in fields}
+    return dataclasses.replace(
+        data,
+        fpc_df=data.fpc_df[[c for c in data.fpc_df.columns if c not in drop_cols]].copy(),
+        levels=dataclasses.replace(data.levels, **resets),
+        level_ids=[lid for lid in data.level_ids if lid not in cleared],
+        added_columns={k: list(v) for k, v in data.added_columns.items() if k not in drop_keys},
+    )

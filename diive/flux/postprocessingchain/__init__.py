@@ -148,7 +148,9 @@ from diive.flux.postprocessingchain.levels import (
     run_level42_ustar_reference,
     ustar_scenario_labels,
 )
-from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS, prepare_chain, run_chain
+from diive.flux.postprocessingchain.run_chain import (
+    CHAIN_LEVELS, prepare_chain, run_chain, run_chain_level,
+)
 from diive.flux.postprocessingchain.reports import (
     gapfilled_variables,
     plot_feature_ranks_per_year,
@@ -213,6 +215,7 @@ __all__ = [
     'PartitioningReference',
     # Single-call convenience driver
     'run_chain',
+    'run_chain_level',
     'prepare_chain',
     'CHAIN_LEVELS',
     # Presets for reference processings

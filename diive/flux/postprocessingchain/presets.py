@@ -14,6 +14,21 @@ MDS for ``'oneflux-1.3.7'`` and ``'reddyproc-1.3.4'``, XGBoost for
 Use it with ``run_chain(data, config, preset='oneflux-1.3.7')``, or expand it
 first with :func:`apply_preset` to see or change the resulting ``FluxConfig``.
 
+A field that differs from its ``FluxConfig`` default is a user setting, and
+the preset does not change it. Given u* thresholds (``ustar_thresholds``)
+also count as a user setting: the preset then does not switch on the u*
+detection (``ustar_detection_mode`` stays ``'constant'``). The preset still
+sets the other u* fields. Thus, the given thresholds must fit the preset:
+
+* ``'diive'`` applies one threshold per percentile (CUT), so a list of
+  thresholds with ``ustar_labels`` is correct.
+* ``'reddyproc-1.3.4'`` applies one threshold per year (VUT), so it needs
+  thresholds per year, ``{year: {percentile: threshold}}``.
+* ``'oneflux-1.3.7'`` applies VUT and selects the REF, so it needs thresholds
+  per year that include the 40 ONEFlux REF percentiles.
+
+For a list of thresholds with a VUT preset, ``run_chain`` raises an error.
+
 Each preset names the parity harnesses (folders in
 ``diive-data/references/``, outside the repository) that check its methods
 against the reference code. Run them again after a change to a port.
@@ -153,6 +168,12 @@ def preset_overrides(config: FluxConfig, preset: str) -> dict:
     preset does not set it. A field that has its default value gets the
     preset value.
 
+    One exception: when ``config.ustar_thresholds`` is given (not ``None``
+    and not empty), the preset does not set ``ustar_detection_mode``. The
+    mode stays ``'constant'``, so the chain uses the given thresholds and
+    does not detect them. The preset still sets all other fields, also the
+    other u* fields.
+
     Args:
         config: Configuration to apply the preset to.
         preset: Preset name, see :data:`PRESETS`.
@@ -162,22 +183,29 @@ def preset_overrides(config: FluxConfig, preset: str) -> dict:
     """
     from diive.flux.postprocessingchain.codegen import _config_defaults
     defaults = _config_defaults()
+    # Given thresholds are a decision of the user: do not replace them with
+    # detected thresholds.
+    user_fields = {'ustar_detection_mode'} if config.ustar_thresholds else set()
     return {name: value for name, value in get_preset(preset).fields.items()
-            if getattr(config, name) == defaults[name]}
+            if name not in user_fields and getattr(config, name) == defaults[name]}
 
 
 def apply_preset(config: FluxConfig, preset: str) -> FluxConfig:
     """Return a copy of ``config`` with the modes of ``preset``.
 
     Fields that differ from their ``FluxConfig`` default are user settings and
-    keep their values (see :func:`preset_overrides`). Thus, a preset cannot
-    set a field back to its default value. To do that, expand the preset with
-    this function and change the field with ``dataclasses.replace``, then call
-    ``run_chain`` without ``preset``::
+    keep their values. Given u* thresholds (``ustar_thresholds``) keep
+    ``ustar_detection_mode='constant'`` (see :func:`preset_overrides`).
+
+    A preset cannot set a field back to its default value. To do that,
+    expand the preset with this function and change the field with
+    ``dataclasses.replace``, then call ``run_chain`` without ``preset``. For
+    example, one given threshold per percentile (CUT) with the other ONEFlux
+    modes::
 
         cfg = apply_preset(cfg, 'oneflux-1.3.7')
-        cfg = dataclasses.replace(cfg, ustar_detection_mode='constant',
-                                  ustar_thresholds=thresholds)
+        cfg = dataclasses.replace(cfg, ustar_threshold_type='cut',
+                                  ustar_reference=False, partition_reference=False)
         data = run_chain(data, cfg)
 
     Args:

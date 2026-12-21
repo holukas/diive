@@ -53,6 +53,8 @@ SKIP = {
         "needs a FluxLevelData built by init_flux_data",
     'diive.flux.postprocessingchain.run_chain.run_chain':
         "runs the whole six-level chain on EddyPro-FLUXNET input",
+    'diive.flux.postprocessingchain.run_chain.run_chain_level':
+        "runs the chain level by level on EddyPro-FLUXNET input",
     'diive.core.plotting.timeseries.TimeSeries.plot_interactive':
         "bokeh show() opens a browser tab",
     'diive.core.plotting.timeseries.TimeSeries.plot_rangetool':
