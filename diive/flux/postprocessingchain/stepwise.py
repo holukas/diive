@@ -6,7 +6,7 @@ Settings per level, saved level results and the checks before a run continues.
 
 Part of the diive library: https://github.com/holukas/diive
 
-``diive run`` (:func:`~diive.flux.postprocessingchain.site.run_site`) saves
+``diive fluxchain run`` (:func:`~diive.flux.postprocessingchain.site.run_site`) saves
 the chain of each flux in ``<result folder>/chain/<flux>/``. The level store
 (:mod:`~diive.flux.postprocessingchain.levelstore`) writes the start data and
 one folder per level. This module writes ``steps.json`` next to them::
@@ -21,7 +21,7 @@ one folder per level. This module writes ``steps.json`` next to them::
 (:func:`level_settings`) and a hash of the settings of this level and all
 earlier levels (:func:`settings_hashes`).
 
-A run that starts at a later level (``diive run SITE --level L3.2``) loads
+A run that starts at a later level (``diive fluxchain run SITE --level L3.2``) loads
 the saved levels before it. First :func:`check_saved` makes sure that the
 saved results still fit. It stops with :class:`StaleResultError` if:
 
@@ -246,18 +246,18 @@ def check_saved(folder, level: str, *, plan: list, settings: dict, input_hash_no
         first = next(lv for lv in plan if lv not in LEVELS)
         raise StaleResultError(
             f"{flux}: diive cannot save {before} yet, so {level} cannot start from saved "
-            f"results. Run from {first}: diive run {site_file} --level {first} --until {level}.")
+            f"results. Run from {first}: diive fluxchain run {site_file} --level {first} --until {level}.")
     steps = read_steps(folder) if folder.is_dir() else None
     if (steps is None or before not in steps['levels']
             or before not in saved_levels(folder)):
         raise StaleResultError(
-            f"{flux}: no saved result of {before}. Run {before} first (diive run {site_file} "
-            f"--level {before}, or diive run {site_file} --until {before}).")
+            f"{flux}: no saved result of {before}. Run {before} first (diive fluxchain run {site_file} "
+            f"--level {before}, or diive fluxchain run {site_file} --until {before}).")
     version = _diive_version()
     if steps.get('diive_version') != version:
         raise StaleResultError(
             f"{flux}: the saved results were made with diive {steps.get('diive_version')}, "
-            f"this is diive {version}. Run again from L2 (diive run {site_file}).")
+            f"this is diive {version}. Run again from L2 (diive fluxchain run {site_file}).")
     if steps.get('input_hash') != input_hash_now:
         raise StaleResultError(f"{flux}: The input changed since the saved run. "
                                f"Run again from L2.")
@@ -270,7 +270,7 @@ def check_saved(folder, level: str, *, plan: list, settings: dict, input_hash_no
 
 @dataclasses.dataclass
 class FluxRun:
-    """The chain of one flux during a ``diive run``: its data, the levels to
+    """The chain of one flux during a ``diive fluxchain run``: its data, the levels to
     run and the folder where each level is saved. Made by :func:`open_flux`."""
     name: str
     spec: object

@@ -1,4 +1,4 @@
-"""Figures in the run report of ``run_site`` and ``diive run``."""
+"""Figures in the run report of ``run_site`` and ``diive fluxchain run``."""
 import base64
 import tempfile
 import unittest
@@ -80,7 +80,7 @@ class TestReportFigures(unittest.TestCase):
     def test_cli_no_figures(self):
         from diive.cli import main
         out = self.tmp / 'nofig.diive'
-        self.assertEqual(main(['run', str(self.site), '--out', str(out), '--no-figures']), 0)
+        self.assertEqual(main(['fluxchain', 'run', str(self.site), '--out', str(out), '--no-figures']), 0)
         self.assertFalse((out / 'figures').exists())
         self.assertNotIn('![', (out / 'report.md').read_text(encoding='utf-8'))
         self.assertNotIn('<img', (out / 'report.html').read_text(encoding='utf-8'))

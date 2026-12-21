@@ -1,5 +1,5 @@
-"""Tests of reading a result folder of diive run (postprocessingchain/resultview.py)
-and of the ``diive view`` command."""
+"""Tests of reading a result folder of diive fluxchain run (postprocessingchain/resultview.py)
+and of the ``diive fluxchain view`` command."""
 import tempfile
 import unittest
 from pathlib import Path
@@ -156,7 +156,7 @@ class TestResultView(unittest.TestCase):
     def test_rerun_args(self):
         from diive.flux.postprocessingchain.resultview import rerun_args
         self.assertEqual(rerun_args(self.result, 'L3.2'),
-                         ['run', self.result.site_file, '--out', str(self.out),
+                         ['fluxchain', 'run', self.result.site_file, '--out', str(self.out),
                           '--level', 'L3.2', '--until', 'L4.1'])
         self.assertEqual(rerun_args(self.result, 'L4.2')[-1], 'L4.2')
         with self.assertRaises(ValueError):
@@ -164,11 +164,11 @@ class TestResultView(unittest.TestCase):
 
     def test_view_command_errors(self):
         from diive.cli import main
-        self.assertEqual(main(['view', str(self.tmp / 'nope')]), 1)
+        self.assertEqual(main(['fluxchain', 'view', str(self.tmp / 'nope')]), 1)
         empty = self.tmp / 'empty2'
         empty.mkdir(exist_ok=True)
-        self.assertEqual(main(['view', str(empty)]), 1)
-        self.assertEqual(main(['view', str(self.out), '--compare', str(empty)]), 1)
+        self.assertEqual(main(['fluxchain', 'view', str(empty)]), 1)
+        self.assertEqual(main(['fluxchain', 'view', str(self.out), '--compare', str(empty)]), 1)
 
     def test_compare_views(self):
         from diive.flux.postprocessingchain.resultview import (compare_views, load_flux,

@@ -6,8 +6,8 @@ A local Model Context Protocol (MCP) server for AI assistants, with the stdio tr
 
 An assistant uses the server as a person uses the command line. It inspects a
 data file, gets the settings of the flux chain, checks a site file
-(``diive plan``) and runs it (``diive run``). It also reads the results and
-compares two runs (``diive diff``). The assistant writes a site file, not
+(``diive fluxchain plan``) and runs it (``diive fluxchain run``). It also reads the results and
+compares two runs (``diive fluxchain diff``). The assistant writes a site file, not
 free-form code, and diive checks the site file.
 
 Start the server with ``diive-mcp`` or ``python -m diive.mcpserver``. Install
@@ -124,7 +124,7 @@ def config_fields() -> dict:
 
 def plan_site_file(site_file: str, until: str | None = None) -> dict:
     """Check a site file and its input without running the chain, as
-    ``diive plan``.
+    ``diive fluxchain plan``.
 
     Returns:
         Dict with ``ok`` (no problem would stop the run) and ``plan`` (the
@@ -137,7 +137,7 @@ def plan_site_file(site_file: str, until: str | None = None) -> dict:
 
 def run_site_file(site_file: str, fluxes: list[str] | None = None,
                   until: str | None = None) -> dict:
-    """Run the chain from a site file, as ``diive run``, and summarize the
+    """Run the chain from a site file, as ``diive fluxchain run``, and summarize the
     result. Can take minutes to hours, depending on the data and settings.
 
     Returns:
@@ -150,7 +150,7 @@ def run_site_file(site_file: str, fluxes: list[str] | None = None,
 
 
 def read_results(folder: str) -> dict:
-    """Summary of a result folder of ``diive run``: per flux the levels that
+    """Summary of a result folder of ``diive fluxchain run``: per flux the levels that
     ran, the u* thresholds, the record counts, the annual budget and the
     methods text with references.
 
@@ -174,7 +174,7 @@ def read_results(folder: str) -> dict:
 
 def diff_runs(old: str, new: str) -> str:
     """What changed between two runs (settings, versions, inputs, thresholds,
-    record counts, annual sums), as ``diive diff``.
+    record counts, annual sums), as ``diive fluxchain diff``.
 
     Args:
         old: Result folder or ``record.json`` of the first run.

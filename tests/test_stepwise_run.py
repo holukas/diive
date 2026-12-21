@@ -1,4 +1,4 @@
-"""Tests for diive run level by level: saved levels, staleness checks, --level and --step."""
+"""Tests for diive fluxchain run level by level: saved levels, staleness checks, --level and --step."""
 import dataclasses
 import json
 import shutil
@@ -83,7 +83,7 @@ class TestConfigFieldsByLevel(unittest.TestCase):
 
 
 class TestStepwiseRun(unittest.TestCase):
-    """diive run with saved levels, --level and --step (CH-AWS example data)."""
+    """diive fluxchain run with saved levels, --level and --step (CH-AWS example data)."""
 
     def setUp(self):
         from diive.configs.exampledata import DIR_PATH
@@ -179,7 +179,7 @@ class TestStepwiseRun(unittest.TestCase):
                r"Run --level L3\.2 first\.")
         with self.assertRaisesRegex(StaleResultError, msg):
             self._run(out, changed, level='L3.3')
-        self.assertEqual(main(['run', str(self._site(changed)), '--out', str(out), '--level',
+        self.assertEqual(main(['fluxchain', 'run', str(self._site(changed)), '--out', str(out), '--level',
                                'L3.3', '--no-figures']), 1)
         self.assertTrue((out / 'chain' / 'FC' / 'L3.3').is_dir())  # nothing changed
         self._run(out, changed, level='L3.2')
@@ -197,8 +197,8 @@ class TestStepwiseRun(unittest.TestCase):
                       level='L3.3')
         # No saved level before
         with self.assertRaisesRegex(StaleResultError, re_escape(
-                "FC: no saved result of L3.1. Run L3.1 first (diive run CH-AWS.toml --level "
-                "L3.1, or diive run CH-AWS.toml --until L3.1).")):
+                "FC: no saved result of L3.1. Run L3.1 first (diive fluxchain run CH-AWS.toml --level "
+                "L3.1, or diive fluxchain run CH-AWS.toml --until L3.1).")):
             self._run('new.diive', level='L3.2')
 
     def test_changed_input_and_version(self):
@@ -288,7 +288,7 @@ class TestStepwiseRun(unittest.TestCase):
         from diive.cli import main
         out = self.tmp / 'cli.diive'
         with mock.patch('builtins.input', side_effect=['c', 'c']) as answers:
-            code = main(['run', str(self._site()), '--out', str(out), '--step', '--until', 'L3.1',
+            code = main(['fluxchain', 'run', str(self._site()), '--out', str(out), '--step', '--until', 'L3.1',
                          '--no-figures'])
         self.assertEqual(code, 0)
         self.assertEqual(answers.call_count, 2)
@@ -296,7 +296,7 @@ class TestStepwiseRun(unittest.TestCase):
                       answers.call_args_list[0].args[0])
         self.assertEqual(_record(out)['levels'], ['L2', 'L3.1'])
         with mock.patch('builtins.input', side_effect=EOFError):  # no terminal: quit
-            self.assertEqual(main(['run', str(self._site()), '--out', str(out), '--step',
+            self.assertEqual(main(['fluxchain', 'run', str(self._site()), '--out', str(out), '--step',
                                    '--level', 'L3.2', '--no-figures']), 0)
         self.assertEqual(_record(out)['levels'], ['L2', 'L3.1', 'L3.2'])
 
@@ -335,7 +335,7 @@ class TestStepwiseRun(unittest.TestCase):
         self.assertEqual(_record(out)['gapfilling']['mds']['mode'], 'oneflux')
 
     def test_flux_keeps_the_other_fluxes(self):
-        """diive run --flux H runs only H and keeps FC in the result folder."""
+        """diive fluxchain run --flux H runs only H and keeps FC in the result folder."""
         import importlib
         from unittest import mock
         site_module = importlib.import_module('diive.flux.postprocessingchain.site')

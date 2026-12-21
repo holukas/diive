@@ -1,26 +1,30 @@
 # Site file and command line
 
-The `diive` command runs the flux post-processing chain from a site file. You do not write Python
-code. The site file is a TOML text file. It gives the site, the input files and the settings of
-each flux. diive keeps a record of each run, so you can compare two runs later.
+The `diive fluxchain` commands run the flux post-processing chain from a site file. You do not
+write Python code. The site file is a TOML text file. It gives the site, the input files and the
+settings of each flux. diive keeps a record of each run, so you can compare two runs later.
+{doc}`flux_postprocessing` explains the methods of the levels.
 
 The command comes with the library (`python -m pip install diive`, see {doc}`installation`).
-`python -m diive` is the same as `diive`. {doc}`flux_postprocessing` explains the methods of the
-levels.
+`python -m diive` is the same as `diive`.
+
+The commands are grouped by workflow, so each command says what runs. `diive fluxchain` is the
+group of the flux post-processing chain. `diive --help` lists the groups, and
+`diive fluxchain run --help` lists the options of one command.
 
 ## Workflow
 
-1. Make the templates for a new site with `diive setup`.
+1. Make the templates for a new site with `diive fluxchain setup`.
 2. Fill in the site file.
-3. Check the site file and the input with `diive check`.
-4. Run the chain with `diive run`.
-5. Look at the results with `diive summary` and in the report.
-6. After a change, run again, and compare the two runs with `diive diff`.
+3. Check the site file and the input with `diive fluxchain check`.
+4. Run the chain with `diive fluxchain run`.
+5. Look at the results with `diive fluxchain summary` and in the report.
+6. After a change, run again, and compare the two runs with `diive fluxchain diff`.
 
 ### 1. Make the templates
 
 ```bash
-diive setup CH-LAE --site-id CH-LAE
+diive fluxchain setup CH-LAE --site-id CH-LAE
 ```
 
 This command writes three files into the folder `CH-LAE`. diive makes the folder if necessary.
@@ -30,7 +34,7 @@ This command writes three files into the folder `CH-LAE`. diive makes the folder
   variable. It contains only comments.
 - `README.md`: the next steps.
 
-Without a folder, `diive setup` writes into the current folder. If one of the three files is
+Without a folder, `diive fluxchain setup` writes into the current folder. If one of the three files is
 already there, the command writes nothing. `--force` replaces the files.
 
 ### 2. Fill in the site file
@@ -40,6 +44,8 @@ latitude, the longitude, the UTC offset of the timestamps and the input files. T
 site file:
 
 ```toml
+workflow = "fluxchain"
+
 [site]
 id = "CH-LAE"
 lat = 47.478333        # decimal degrees, -90 to 90, north is positive
@@ -65,8 +71,9 @@ preset = "diive"
 
 The tables of the site file:
 
-- `[site]`: the site ID, the coordinates and the UTC offset. All four values are necessary. The
-  result folder gets the name `<id>.diive`.
+- `workflow`: the workflow of the file. The `diive fluxchain` commands refuse a file with another
+  workflow. Without this line, the file is a fluxchain file.
+- `[site]`: the site ID, the coordinates and the UTC offset. All four values are necessary.
 - `[input]`: the input files and their file type. `files` and `filetype` are necessary.
   `decisions` gives the decision file.
 - `[input.derived]` (optional): new columns from other columns, with
@@ -98,10 +105,10 @@ ustar_labels = ["CUT_NONE"]
 ### 3. Check the site file
 
 ```bash
-diive check CH-LAE/CH-LAE.toml
+diive fluxchain check CH-LAE/CH-LAE.toml
 ```
 
-`diive check` reads the site file and the input files, but it does not run the chain. It lists
+`diive fluxchain check` reads the site file and the input files, but it does not run the chain. It lists
 each problem that would stop the run, for example an empty value in `[site]`, a column that is
 not in the input, or a setting that is missing. If there is no problem, it shows the input, the
 roles and one line per level for each flux, and ends with `Ready to run.`:
@@ -122,7 +129,7 @@ are not the same as in the preset, or that a year has few nighttime records for 
 detection. With too few records the detection can fail. Then give the thresholds with
 `ustar_thresholds` and `ustar_labels`.
 
-The exit code is 0 when the site file is ready, and 1 when there are problems. `diive plan` is
+The exit code is 0 when the site file is ready, and 1 when there are problems. `diive fluxchain plan` is
 the same command.
 
 Options:
@@ -135,10 +142,10 @@ Options:
 ### 4. Run the chain
 
 ```bash
-diive run CH-LAE/CH-LAE.toml
+diive fluxchain run CH-LAE/CH-LAE.toml
 ```
 
-`diive run` reads the input files, runs the chain for each `[flux.*]` table in the sequence of
+`diive fluxchain run` reads the input files, runs the chain for each `[flux.*]` table in the sequence of
 the file, and writes the result folder. At the end, it shows the summary per level.
 
 Options:
@@ -146,7 +153,8 @@ Options:
 - `--flux NAME`: run only the table `[flux.NAME]`. To run more fluxes, use the option more than
   one time. The other fluxes in the result folder stay as they are: their saved levels, their
   columns in `data.parquet` and their record.
-- `--out FOLDER`: the result folder. The default is `<id>.diive` next to the site file.
+- `--out FOLDER`: the result folder. The default is `<site file name>_fluxchain.diive` next to
+  the site file, for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`.
 - `--until LEVEL`: stop after this level. Use it for a first check of the data, for example
   `--until L3.3`. In a result folder with later levels, the run removes these levels and warns
   about them.
@@ -170,10 +178,10 @@ A full run takes minutes to hours. The time depends on the data and the settings
 ### 5. Look at the results
 
 ```bash
-diive summary CH-LAE/CH-LAE.diive
+diive fluxchain summary CH-LAE/CH-LAE_fluxchain.diive
 ```
 
-`diive summary` shows the short summary per level again, from the run record. Example of a run
+`diive fluxchain summary` shows the short summary per level again, from the run record. Example of a run
 with `--until L2`:
 
 ```text
@@ -189,7 +197,7 @@ the result folder as a project.
 To look at the levels in plots, open the result folder in the run viewer:
 
 ```bash
-diive view CH-LAE/CH-LAE.diive
+diive fluxchain view CH-LAE/CH-LAE_fluxchain.diive
 ```
 
 The run viewer shows one card per level, with the state of the level (saved or not saved). Click
@@ -221,7 +229,7 @@ To change a setting of the `[flux.*]` table and run again:
 2. Click **Save to site file**. The viewer writes only the changed lines, so the comments in the
    site file stay. A value that the site file cannot take is not saved.
 3. Click **Re-run from** to run the selected level and the later levels again. This is the same as
-   `diive run SITE_FILE --level LEVEL --until LAST --out RESULT`, for all fluxes of the result. The
+   `diive fluxchain run SITE_FILE --level LEVEL --until LAST --out RESULT`, for all fluxes of the result. The
    output of the run shows below the plot. After the run, the viewer reads the result folder
    again.
 
@@ -233,16 +241,16 @@ the GUI** (the button names the selected level). The main window of diive opens 
 with the columns of the levels up to the selected level. For example, L3.2 gives the flags of
 Level 2 and the outlier tests, but not the u* scenarios of Level 3.3. The site details of the
 run replace the site details in the main window. The data open as new data, not as a project:
-**Save** asks for a new project folder, so the result folder does not change. With `diive view`,
+**Save** asks for a new project folder, so the result folder does not change. With `diive fluxchain view`,
 the button opens a main window when you first use it.
 
 ### 6. Compare two runs
 
 ```bash
-diive diff CH-LAE_old.diive CH-LAE/CH-LAE.diive
+diive fluxchain diff CH-LAE_old.diive CH-LAE/CH-LAE_fluxchain.diive
 ```
 
-`diive diff` compares the run records of two runs. The arguments are two result folders or two
+`diive fluxchain diff` compares the run records of two runs. The arguments are two result folders or two
 `record.json` files. It lists each value that changed: the software versions, the input files,
 the site settings, the preset, the `FluxConfig` fields, the record counts, the quality tests, the
 u* thresholds, the random seeds, and the gap-filling and partitioning results. With no change, it
@@ -255,7 +263,7 @@ To compare the data of two runs in plots, open one run in the run viewer and com
 the other:
 
 ```bash
-diive view CH-LAE/CH-LAE.diive --compare CH-LAE_old.diive
+diive fluxchain view CH-LAE/CH-LAE_fluxchain.diive --compare CH-LAE_old.diive
 ```
 
 You can also click **Compare with** in the run viewer and select the other result folder. After
@@ -263,7 +271,7 @@ You can also click **Compare with** in the run viewer and select the other resul
 shows:
 
 - a bar with the other run and the number of changes in the run record. **Show changes** lists
-  them, as `diive diff` does.
+  them, as `diive fluxchain diff` does.
 - the summary of the level in both runs
 - a third column **Other run** in the settings table. A violet background marks a value that is
   not the same as in this run.
@@ -292,7 +300,7 @@ wins:
 
 Example: `preset = "oneflux-1.3.7"` sets `ustar_threshold_type = "vut"`. With
 `ustar_threshold_type = "cut"` in the same table, the run uses CUT and the other ONEFlux modes.
-`diive check` lists the keys that are not the same as in the preset. In Python, give the fields
+`diive fluxchain check` lists the keys that are not the same as in the preset. In Python, give the fields
 to keep to `apply_preset(config, preset, keep=[...])`.
 
 Given u* thresholds (`ustar_thresholds`) also count as your setting. The preset then does not
@@ -319,13 +327,14 @@ A preset does not set column names or the extra gap-filling methods (`gapfill_md
 defaults apply. Then you must give the u* thresholds, because the default
 `ustar_detection_mode = "constant"` does not detect them.
 
-`diive check` shows the fields that the roles filled. The report and `record.json` give the
+`diive fluxchain check` shows the fields that the roles filled. The report and `record.json` give the
 settings of the run after the preset and the roles.
 
 (cli-result-folder)=
 ## Result folder
 
-`diive run` writes the result folder `<id>.diive` next to the site file, or into the folder of
+`diive fluxchain run` writes the result folder `<site file name>_fluxchain.diive` next to the site file,
+for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`, or into the folder of
 `--out`:
 
 | File | Content |
@@ -371,12 +380,12 @@ The commands use functions of `diive.flux.postprocessingchain` that you can also
 
 | Command | Function |
 |---|---|
-| `diive setup` | `sitetemplate.write_site_template` |
-| `diive check` | `site.plan_site` |
-| `diive run` | `site.run_site` |
-| `diive summary` | `summary.format_summary` with `record.read_records` |
-| `diive diff` | `record.compare_records` with `record.format_changes` |
-| `diive view` | `resultview.read_result`, `resultview.level_views`, `resultview.check_site`, `site.set_flux_settings`, `resultview.compare_views`, `resultview.pair_stats` and `resultview.level_frame` |
+| `diive fluxchain setup` | `sitetemplate.write_site_template` |
+| `diive fluxchain check` | `site.plan_site` |
+| `diive fluxchain run` | `site.run_site` |
+| `diive fluxchain summary` | `summary.format_summary` with `record.read_records` |
+| `diive fluxchain diff` | `record.compare_records` with `record.format_changes` |
+| `diive fluxchain view` | `resultview.read_result`, `resultview.level_views`, `resultview.check_site`, `site.set_flux_settings`, `resultview.compare_views`, `resultview.pair_stats` and `resultview.level_frame` |
 
 `site.read_site_file` reads and checks a site file. `presets.apply_preset` gives the `FluxConfig`
 after a preset.

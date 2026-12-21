@@ -18,10 +18,10 @@ The server gives the assistant these tools:
 | `inspect_file` | Reads a data file. Gives the number of records, the period, the time resolution, the column names, the flux columns and the driver columns with FLUXNET names | |
 | `list_filetypes` | Lists the file types that diive can read, for `filetype` in the site file | |
 | `config_fields` | Lists each valid setting of a `[flux.<column>]` table with its default and description. Also lists the presets and the format of the site file | |
-| `plan_site_file` | Checks a site file and its input without a run. Gives the levels that will run and each problem that would stop the run | `diive check` |
-| `run_site_file` | Runs the chain from a site file, optionally up to a given level. Gives a summary of the results | `diive run` |
+| `plan_site_file` | Checks a site file and its input without a run. Gives the levels that will run and each problem that would stop the run | `diive fluxchain check` |
+| `run_site_file` | Runs the chain from a site file, optionally up to a given level. Gives a summary of the results | `diive fluxchain run` |
 | `read_results` | Gives the results per flux: the levels that ran, the USTAR thresholds, the record counts, the annual sums with their range, and the methods text with references | |
-| `diff_runs` | Lists the changes between two runs: settings, versions, input files, thresholds, record counts and annual sums | `diive diff` |
+| `diff_runs` | Lists the changes between two runs: settings, versions, input files, thresholds, record counts and annual sums | `diive fluxchain diff` |
 
 Examples of requests:
 
@@ -36,7 +36,7 @@ Examples of requests:
 
 The assistant gets the valid settings from `config_fields`, so it does not guess setting names.
 The site file of the assistant is a normal TOML file. You can read it, change it and run it
-yourself with `diive run`.
+yourself with `diive fluxchain run`.
 
 ## Installation
 

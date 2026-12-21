@@ -75,15 +75,17 @@ site, with source-area contour lines.*
   their values ([#466](https://github.com/holukas/diive/issues/466)).
 - **Settings file:** `FluxConfig.to_toml()` writes the configuration to a TOML file and
   `FluxConfig.from_toml()` reads it back ([#463](https://github.com/holukas/diive/issues/463)).
-- **Site file and command line:** `diive run CH-LAE.toml` runs the flux chain for the fluxes in
-  a site file and writes a result folder that the GUI can open, with the data and a run report
-  in Markdown and HTML ([#463](https://github.com/holukas/diive/issues/463)).
+- **Site file and command line:** `diive fluxchain run CH-LAE.toml` runs the flux chain for the
+  fluxes in a site file and writes the result folder `CH-LAE_fluxchain.diive` that the GUI can
+  open, with the data of all fluxes and a run report in Markdown and HTML. The commands are
+  grouped by workflow (`diive fluxchain ...`), and the site file names its workflow
+  (`workflow = "fluxchain"`) ([#463](https://github.com/holukas/diive/issues/463)).
 - **Run record and methods text:** `run_record(data)` records how a chain result was made
   (software versions, input file hashes, settings of each level, u\* thresholds, seeds and record
   counts), and `methods_text()` writes a methods paragraph with references from it, from Level 2
-  to Level 4.2. `diive run` saves the record as `record.json` and adds the paragraph to the
+  to Level 4.2. `diive fluxchain run` saves the record as `record.json` and adds the paragraph to the
   report ([#468](https://github.com/holukas/diive/issues/468)).
-- **Comparison of two runs:** `compare_records()` and `diive diff OLD NEW` list what changed
+- **Comparison of two runs:** `compare_records()` and `diive fluxchain diff OLD NEW` list what changed
   between two runs: settings, preset, versions, input files, thresholds, seeds and record counts
   per level ([#468](https://github.com/holukas/diive/issues/468)).
 - **Driver roles:** declare once which column holds u*, TA, SW_IN and VPD (measured and gap-filled)
@@ -94,56 +96,56 @@ site, with source-area contour lines.*
 - **Annual budget with its range:** `annual_budget()` gives the annual sums of NEE, GPP or RECO
   over all u* scenarios and gap-filling methods or partitioning variants of a run, with the
   median, the range and the share of the spread from each source, plus a tornado plot. The run
-  record and the report of `diive run` include it ([#464](https://github.com/holukas/diive/issues/464)).
+  record and the report of `diive fluxchain run` include it ([#464](https://github.com/holukas/diive/issues/464)).
 - **Decision log:** `DecisionLog` keeps manual QC decisions (remove a period or set it to a
   value, with variable, reason, author and date) in a TOML file per site. `init_flux_data(decisions=...)`
   and the site file apply them on every run, removals of the flux as the first Level 3.2 test. A
   decision that matches no data gives a warning, and the record, methods text and report list
   the decisions ([#465](https://github.com/holukas/diive/issues/465)).
-- **Check before a run:** `diive check SITE_FILE` (also `diive plan`, `plan_site()`) reads the
+- **Check before a run:** `diive fluxchain check SITE_FILE` (also `diive fluxchain plan`, `plan_site()`) reads the
   input and shows, per flux, the time resolution, the levels that will run and every missing
   setting or column, without running the chain. It also reports site values out of range, values
   of the chain settings out of range, missing input columns of the Level 2 tests, and the units in
   which drivers outside `[roles]` are read. `run_chain(until=...)`, `run_site(until=...)` and
-  `diive run --until L3.3` stop after a given level, and need no settings of the later levels
+  `diive fluxchain run --until L3.3` stop after a given level, and need no settings of the later levels
   ([#463](https://github.com/holukas/diive/issues/463)).
-- **Templates for a new site:** `diive setup [FOLDER]` (`write_site_template()`) writes a site
-  file to fill in, an empty decision file and a README with the next steps. `diive check` on the
+- **Templates for a new site:** `diive fluxchain setup [FOLDER]` (`write_site_template()`) writes a site
+  file to fill in, an empty decision file and a README with the next steps. `diive fluxchain check` on the
   untouched site file lists the values to fill in.
-- **Summary per level:** `diive run` prints a short summary of each level (records kept, u*
+- **Summary per level:** `diive fluxchain run` prints a short summary of each level (records kept, u*
   thresholds, gaps to fill, annual sums), the report shows it as a table, and
-  `diive summary RESULT` shows it again for an earlier run (`level_summary()`, `format_summary()`).
+  `diive fluxchain summary RESULT` shows it again for an earlier run (`level_summary()`, `format_summary()`).
 - **One level at a time:** `run_chain_level(data, config, level)` runs one level of the chain with
   the settings `run_chain` would use. A level that ran before runs again, and its results and those
   of the later levels are removed first. The results are the same as with `run_chain`.
-- **Level by level from the command line:** every `diive run` saves the result of each level in
-  the result folder (`chain/<flux>/`). `diive run SITE_FILE --level L3.3` runs one level from the
+- **Level by level from the command line:** every `diive fluxchain run` saves the result of each level in
+  the result folder (`chain/<flux>/`). `diive fluxchain run SITE_FILE --level L3.3` runs one level from the
   saved results of the levels before it, and `--step` runs level by level and asks after each
   summary to continue, to run the level again after a change of the site file, or to stop. diive
   stops with a message when the input, the settings of an earlier level or the diive version
   changed since the saved run. A continued run gives the same results as a full run.
-- **Run viewer:** `diive view RESULT` (also **File > Open run result** in the GUI) opens the
+- **Run viewer:** `diive fluxchain view RESULT` (also **File > Open run result** in the GUI) opens the
   result folder of a run in a small window. It shows the levels of each flux, the summary and the
   settings of each level, and its series as a time series and a heatmap, with the records that the
   level removed or filled (`read_result()`, `level_views()`).
 - **Change settings and run again in the run viewer:** the viewer shows the settings of the site
   file as they are now, marks the settings and levels that changed since the run
   (`check_site()`), saves changed values into the `[flux.*]` table of the site file and keeps its
-  comments (`set_flux_settings()`). **Re-run from** runs `diive run --level` for the selected
+  comments (`set_flux_settings()`). **Re-run from** runs `diive fluxchain run --level` for the selected
   level and shows the output.
-- **Compare two runs in the run viewer:** **Compare with** (or `diive view RESULT --compare
+- **Compare two runs in the run viewer:** **Compare with** (or `diive fluxchain view RESULT --compare
   OTHER`) shows a run next to another run. After **Re-run from**, the viewer compares with the
   levels from before the run. The viewer shows the settings and the summary of both runs, the
   changes in the run record, and each series of both runs with their difference
   (`compare_views()`, `pair_stats()`).
 - **Open a level in the GUI from the run viewer:** **Open L3.2 in the GUI** gives the input data
   with the results up to the selected level to the main window of diive, with the site details
-  of the run (`level_frame()`). With `diive view`, the button opens a main window.
+  of the run (`level_frame()`). With `diive fluxchain view`, the button opens a main window.
 - **Review queue:** `review_queue()` lists the periods and results of a chain run that need a
   decision (high QCF rejection, long gaps, a wide spread of the annual sums, years without a u*
   threshold), ranked by the number of records they affect. Each item gives the arguments for a
   decision log entry ([#465](https://github.com/holukas/diive/issues/465)).
-- **Figures in the run report:** `diive run` and `run_site` add the annual budget and the
+- **Figures in the run report:** `diive fluxchain run` and `run_site` add the annual budget and the
   cumulative sums of each flux to the report, as PNG files linked in `report.md` and embedded in
   `report.html`. `--no-figures` (`figures=False`) leaves them out.
 - **Random error in the annual budget:** `annual_budget(random_error=True)` adds the PAS20
@@ -155,7 +157,7 @@ site, with source-area contour lines.*
   budget over all runs. Each setting is a source of the spread, with its share of the variance.
   The plot of a budget shows no bar for a source with one value only
   ([#464](https://github.com/holukas/diive/issues/464)).
-- **Change report on a new run:** `diive run` into the result folder of an earlier run lists what
+- **Change report on a new run:** `diive fluxchain run` into the result folder of an earlier run lists what
   changed against the earlier record (settings, inputs, thresholds, record counts, annual sums) in
   `changes.txt` and at the top of the report, and keeps the earlier `record.json` in `history/`
   ([#469](https://github.com/holukas/diive/issues/469)).
@@ -205,7 +207,7 @@ site, with source-area contour lines.*
   in the GUI tab.
 - **Site file keys win over the preset (changes results):** a key in a `[flux.*]` table keeps its
   value also when the value is the `FluxConfig` default. Before, the preset replaced it, so for
-  example `ustar_threshold_type = "cut"` with `preset = "oneflux-1.3.7"` ran VUT. `diive check`
+  example `ustar_threshold_type = "cut"` with `preset = "oneflux-1.3.7"` ran VUT. `diive fluxchain check`
   lists the keys that are not the same as in the preset (`apply_preset(keep=...)`).
 - **Given u* thresholds and presets (changes results):** `ustar_thresholds` in the config now
   replace the u* detection of a preset. Before, the preset detected the thresholds and ignored the
@@ -292,17 +294,17 @@ site, with source-area contour lines.*
 
 ### Fixed
 
-- **u* detection without a threshold:** `diive run` shows a short message with the reason per year
-  instead of a traceback (`UstarDetectionError`). `diive check` notes the years with few
+- **u* detection without a threshold:** `diive fluxchain run` shows a short message with the reason per year
+  instead of a traceback (`UstarDetectionError`). `diive fluxchain check` notes the years with few
   nighttime records.
-- **`diive run --flux`:** the other fluxes of the result folder stay in `record.json`,
+- **`diive fluxchain run --flux`:** the other fluxes of the result folder stay in `record.json`,
   `data.parquet` and the report. Before, the run removed them.
-- **Values of the wrong type in the site file:** `diive check`, `diive run` and **Save to site
+- **Values of the wrong type in the site file:** `diive fluxchain check`, `diive fluxchain run` and **Save to site
   file** in the run viewer refuse a value of the wrong type (for example text for a number) and
   u* labels that do not match the number of thresholds. Before, the viewer saved such a value and
   the run failed later.
 - **Run into an existing result folder:** the report of the earlier run goes into `history/` with
-  its record, and `diive run` warns about saved levels that it removes and does not run again.
+  its record, and `diive fluxchain run` warns about saved levels that it removes and does not run again.
 - **Time lag and self-heating plots in Jupyter:** after `TimeLagAnalysis.plot_gas()` or a
   self-heating plot, the notebook shows all later figures again. Before, the plot style turned off
   the interactive mode of the inline backend when the plot was the first figure of the session.

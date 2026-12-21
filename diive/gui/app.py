@@ -1947,7 +1947,7 @@ class MainWindow(QMainWindow):
                      on_failed=self._on_project_open_failed)
 
     def _open_run_result(self) -> None:
-        """Pick a result folder of ``diive run`` and show it in the run viewer."""
+        """Pick a result folder of ``diive fluxchain run`` and show it in the run viewer."""
         from diive.gui.runviewer import RunViewer
         start = self._last_project_dir or str(Path.home())
         folder = QFileDialog.getExistingDirectory(self, "Open run result", start)
@@ -1963,7 +1963,7 @@ class MainWindow(QMainWindow):
             self._run_viewer.activateWindow()
 
     def open_run_level(self, frame, source: str, site_details: dict) -> None:
-        """Show the data of one level of a ``diive run`` result (from the run
+        """Show the data of one level of a ``diive fluxchain run`` result (from the run
         viewer's Open in the GUI). The site details of the run replace the
         current ones, as when a project opens."""
         if not self._confirm_discard("opening the run result data"):
@@ -2218,7 +2218,7 @@ def _restore_preferences(cfg: dict) -> None:
 
 def new_main_window() -> MainWindow:
     """Build and show a main window without data, as ``run`` does but without
-    the startup load. The run viewer started alone (``diive view``) uses it.
+    the startup load. The run viewer started alone (``diive fluxchain view``) uses it.
     The QApplication must exist and have the theme applied."""
     cfg = config.load_config()
     _restore_preferences(cfg)

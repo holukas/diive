@@ -1,5 +1,5 @@
 """Tests of the short summary per level (postprocessingchain/summary.py) and
-of the ``diive summary`` command."""
+of the ``diive fluxchain summary`` command."""
 import copy
 import json
 import tempfile
@@ -135,15 +135,15 @@ class TestLevelSummary(unittest.TestCase):
 
     def test_cli_summary(self):
         from diive.cli import main
-        self.assertEqual(main(['summary', str(self.out41)]), 0)
-        self.assertEqual(main(['summary', str(self.out41 / 'record.json'), '--flux', 'FC']), 0)
-        self.assertEqual(main(['summary', str(self.out41), '--flux', 'LE']), 1)
-        self.assertEqual(main(['summary', str(self.tmp / 'nope')]), 1)
+        self.assertEqual(main(['fluxchain', 'summary', str(self.out41)]), 0)
+        self.assertEqual(main(['fluxchain', 'summary', str(self.out41 / 'record.json'), '--flux', 'FC']), 0)
+        self.assertEqual(main(['fluxchain', 'summary', str(self.out41), '--flux', 'LE']), 1)
+        self.assertEqual(main(['fluxchain', 'summary', str(self.tmp / 'nope')]), 1)
         bad = self.tmp / 'bad.json'
         bad.write_text('{not json', encoding='utf-8')
-        self.assertEqual(main(['summary', str(bad)]), 1)
+        self.assertEqual(main(['fluxchain', 'summary', str(bad)]), 1)
         bad.write_text('{"FC": 1}', encoding='utf-8')
-        self.assertEqual(main(['summary', str(bad)]), 1)
+        self.assertEqual(main(['fluxchain', 'summary', str(bad)]), 1)
 
 
 if __name__ == '__main__':

@@ -9912,7 +9912,7 @@ def test_rename_refused_by_the_store_leaves_the_data_unchanged(window, monkeypat
     assert len(warnings) == 1 and "refused" in warnings[0]
 
 
-# --- Run viewer (diive view) --------------------------------------------------
+# --- Run viewer (diive fluxchain view) --------------------------------------------------
 
 _RUN_SITE = """
 [site]
@@ -9936,7 +9936,7 @@ ustar_labels = ["CUT_50"]
 
 @pytest.fixture(scope="module")
 def run_result(tmp_path_factory):
-    """Result folder of diive run, CH-AWS example data, up to L3.3."""
+    """Result folder of diive fluxchain run, CH-AWS example data, up to L3.3."""
     from pathlib import Path
     from diive.configs.exampledata import DIR_PATH
     from diive.flux.postprocessingchain.site import run_site
@@ -10000,7 +10000,7 @@ def _wait_for_rerun(viewer, timeout: float = 300.0) -> None:
 
 def test_run_viewer_edit_and_rerun(app, tmp_path):
     """Change a u* threshold in the viewer, save it to the site file and run
-    L3.3 again in a diive run process."""
+    L3.3 again in a diive fluxchain run process."""
     from pathlib import Path
     from diive.configs.exampledata import DIR_PATH
     from diive.flux.postprocessingchain.site import read_site_file, run_site
@@ -10160,7 +10160,7 @@ def test_run_viewer_open_in_gui(app, run_result, window, monkeypatch, keep_site)
 
 
 def test_run_viewer_alone_opens_main_window(app, run_result, keep_site):
-    """``diive view``: Open in the GUI makes a main window, and a new one
+    """``diive fluxchain view``: Open in the GUI makes a main window, and a new one
     after the first was closed."""
     from diive.flux.postprocessingchain.resultview import read_result
     from diive.gui.runviewer import _frame_payload, _MainWindowHost

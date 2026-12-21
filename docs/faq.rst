@@ -594,7 +594,7 @@ A: Yes. Put the settings of each flux into a ``FluxConfig`` and give it to
    value different from its default keeps your value.
 
    To run the chain without Python code, write a site file and use
-   ``diive run``. See :doc:`command_line`.
+   ``diive fluxchain run``. See :doc:`command_line`.
 
 **Q: Which timestamp convention does the flux post-processing chain need?**
 
@@ -845,7 +845,7 @@ A: ``data.fpc_df`` is the working DataFrame. All results of the chain are
    ``data.filteredseries`` is ``None``. With more than one USTAR scenario,
    there is no single filtered series. Use the series of each scenario.
 
-   ``diive run`` writes the results of a site file to a result folder. See
+   ``diive fluxchain run`` writes the results of a site file to a result folder. See
    :doc:`command_line`.
 
 **Q: How do I partition NEE into GPP and RECO?**

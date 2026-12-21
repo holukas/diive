@@ -2,7 +2,7 @@
 GUI.RUNVIEWER: VIEWER FOR A RESULT FOLDER OF DIIVE RUN
 ======================================================
 
-A small window that shows one result folder of ``diive run``: the levels of
+A small window that shows one result folder of ``diive fluxchain run``: the levels of
 each flux with their state, the summary and the settings of a level, and its
 series as a time series and a date/time heatmap.
 
@@ -10,7 +10,7 @@ The settings table shows the settings of the site file as it is now. A
 setting that changed since the run has an amber background, and the levels
 that the change makes out of date are marked in the rail. The settings of the
 ``[flux.*]`` table can be changed in the table and saved to the site file.
-**Re-run from** runs ``diive run --level`` in a separate process, shows its
+**Re-run from** runs ``diive fluxchain run --level`` in a separate process, shows its
 console output and then reads the result folder again.
 
 **Compare with** shows the run next to another run: another result folder, or
@@ -19,10 +19,10 @@ loaded). The settings table gets a column with the settings of the other run,
 and the plot shows both series and their difference.
 
 **Open in the GUI** gives the input data with the results up to the selected
-level to the main window of diive, for all its tabs. With ``diive view`` the
+level to the main window of diive, for all its tabs. With ``diive fluxchain view`` the
 viewer opens a main window on first use.
 
-Open it with ``diive view RESULT_FOLDER [--compare OTHER_FOLDER]`` or with
+Open it with ``diive fluxchain view RESULT_FOLDER [--compare OTHER_FOLDER]`` or with
 **File > Open run result** in the main window. The library reads the folder,
 checks the site file, writes it and compares the runs
 (:mod:`diive.flux.postprocessingchain.resultview`,
@@ -269,7 +269,7 @@ def draw_compare(fig, pair) -> None:
 
 
 class RunViewer(QMainWindow):
-    """Window that shows one result folder of ``diive run``, changes the
+    """Window that shows one result folder of ``diive fluxchain run``, changes the
     settings of its site file, runs levels again and compares with another
     run.
 
@@ -852,7 +852,7 @@ class RunViewer(QMainWindow):
     def _rerun_block(self) -> str | None:
         """Why the selected level cannot run again now, None if it can."""
         if getattr(sys, 'frozen', False):
-            return "In the packaged app, run diive run from the command line."
+            return "In the packaged app, run diive fluxchain run from the command line."
         if self._result is None or not self._can_edit():
             return ("A run is running." if self._process is not None
                     else "The site file of the run is not found.")
@@ -878,7 +878,7 @@ class RunViewer(QMainWindow):
         self.rerun_btn.setEnabled(block is None)
         self.rerun_btn.setToolTip(block or (
             f"Save the changes, then run {self._level} and the later levels again "
-            f"(diive run --level {self._level})."))
+            f"(diive fluxchain run --level {self._level})."))
         self.gui_btn.setText(f"Open {self._level} in the GUI")
         gui_block = self._gui_block()
         self.gui_btn.setEnabled(gui_block is None)
@@ -923,7 +923,7 @@ class RunViewer(QMainWindow):
 
     def rerun(self) -> bool:
         """Save the typed values and run the selected level and the later
-        levels again in a separate ``diive run`` process. Returns False if the
+        levels again in a separate ``diive fluxchain run`` process. Returns False if the
         run did not start."""
         from diive.flux.postprocessingchain.resultview import rerun_args
         if self._rerun_block() is not None or not self.save_edits():

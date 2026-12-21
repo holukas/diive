@@ -2,7 +2,7 @@
 POSTPROCESSINGCHAIN.RESULTVIEW: READ A RESULT FOLDER OF DIIVE RUN
 =================================================================
 
-Read the result folder of ``diive run`` for a viewer: the saved levels, the
+Read the result folder of ``diive fluxchain run`` for a viewer: the saved levels, the
 settings and the summary per level, and the series to show for each level.
 
 Part of the diive library: https://github.com/holukas/diive
@@ -12,7 +12,7 @@ Part of the diive library: https://github.com/holukas/diive
 fast. :func:`load_flux` loads the saved levels of one flux with the level
 store. :func:`level_views` gives the series to show for one level of the
 loaded data. :func:`check_site` finds the saved levels that the site file
-changed since the run, and :func:`rerun_args` gives the ``diive run``
+changed since the run, and :func:`rerun_args` gives the ``diive fluxchain run``
 arguments that run them again. :func:`compare_views` matches the series of a
 level in two runs, and :func:`pair_stats` counts the records that are not the
 same. :func:`level_frame` gives the input data with the results up to one
@@ -26,7 +26,7 @@ record (see :mod:`~diive.flux.postprocessingchain.summary`).
 
 Example::
 
-    result = read_result('CH-LAE.diive')
+    result = read_result('CH-LAE_fluxchain.diive')
     flux = result.fluxes['FC']
     data = load_flux(flux)
     for view in level_views(data, 'L3.2'):
@@ -75,7 +75,7 @@ class FluxResult:
 
 @dataclass(frozen=True)
 class ResultFolder:
-    """Content of a result folder of ``diive run``.
+    """Content of a result folder of ``diive fluxchain run``.
 
     Attributes:
         folder: The result folder.
@@ -123,10 +123,10 @@ def _read_json(path: Path):
 
 
 def read_result(folder) -> ResultFolder:
-    """Read the small files of a result folder of ``diive run``.
+    """Read the small files of a result folder of ``diive fluxchain run``.
 
     Args:
-        folder: The result folder (``<id>.diive``).
+        folder: The result folder, for example ``CH-LAE_fluxchain.diive``.
 
     Returns:
         A :class:`ResultFolder`.
@@ -144,7 +144,7 @@ def read_result(folder) -> ResultFolder:
     chain = folder / CHAIN_DIR
     names = sorted(p.name for p in chain.iterdir() if p.is_dir()) if chain.is_dir() else []
     if not names:
-        raise ValueError(f"{folder} is not a result folder of diive run "
+        raise ValueError(f"{folder} is not a result folder of diive fluxchain run "
                          f"(no saved chain in {CHAIN_DIR}/).")
     manifest = _read_json(folder / 'project.json') or {}
     extras = manifest.get('extras') or {}
@@ -212,7 +212,7 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
     ``[init]`` and ``[roles]`` tables with the copy of the site file in the
     result folder (``site.toml``), and the decision file with its copy
     (``decisions.toml``). A change of the input data itself is not found
-    here: ``diive run`` checks it.
+    here: ``diive fluxchain run`` checks it.
 
     Args:
         result: The result folder, from :func:`read_result`.
@@ -264,18 +264,18 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
 
 
 def rerun_args(result: ResultFolder, level: str) -> list[str]:
-    """Arguments of ``diive run`` that run ``level`` and the later levels again.
+    """Arguments of ``diive fluxchain run`` that run ``level`` and the later levels again.
 
     The run goes into the same result folder and stops at the last level that
     a flux of the result has saved (at least ``level``). All fluxes run, as
-    ``diive run`` writes the record and the report of all fluxes.
+    ``diive fluxchain run`` writes the record and the report of all fluxes.
 
     Args:
         result: The result folder, from :func:`read_result`.
         level: First level to run.
 
     Returns:
-        For example ``['run', 'CH-LAE.toml', '--out', 'CH-LAE.diive',
+        For example ``['fluxchain', 'run', 'CH-LAE.toml', '--out', 'CH-LAE_fluxchain.diive',
         '--level', 'L3.2', '--until', 'L4.1']``.
 
     Raises:
@@ -289,7 +289,7 @@ def rerun_args(result: ResultFolder, level: str) -> list[str]:
     last = max((LEVELS.index(f.saved[-1]) for f in result.fluxes.values() if f.saved),
                default=0)
     until = LEVELS[max(last, LEVELS.index(level))]
-    return ['run', str(result.site_file), '--out', str(result.folder),
+    return ['fluxchain', 'run', str(result.site_file), '--out', str(result.folder),
             '--level', level, '--until', until]
 
 

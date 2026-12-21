@@ -2,7 +2,7 @@ import unittest
 
 
 class TestSiteTemplate(unittest.TestCase):
-    """Site file templates for a new site (diive setup)."""
+    """Site file templates for a new site (diive fluxchain setup)."""
 
     def setUp(self):
         import tempfile
@@ -24,8 +24,8 @@ class TestSiteTemplate(unittest.TestCase):
         self.assertEqual([p.name for p in paths], ['CH-AWS.toml', 'decisions.toml', 'README.md'])
         self.assertIn('id = "CH-AWS"', paths[0].read_text(encoding='utf-8'))
         readme = paths[2].read_text(encoding='utf-8')
-        self.assertIn('diive check CH-AWS.toml', readme)
-        self.assertIn('CH-AWS.diive', readme)
+        self.assertIn('diive fluxchain check CH-AWS.toml', readme)
+        self.assertIn('CH-AWS_fluxchain.diive', readme)
         with self.assertRaises(ValueError):
             write_site_template(self.tmp / 'bad', site_id='CH/AWS')
 
@@ -49,6 +49,7 @@ class TestSiteTemplate(unittest.TestCase):
         from diive.flux.postprocessingchain.sitetemplate import write_site_template
         site, decisions, _ = write_site_template(self.tmp)
         raw = tomllib.loads(site.read_text(encoding='utf-8'))
+        self.assertEqual(raw['workflow'], 'fluxchain')
         self.assertEqual(raw['site']['id'], '')
         self.assertTrue(all(math.isnan(raw['site'][k]) for k in ('lat', 'lon', 'utc_offset')))
         self.assertEqual(raw['input']['files'], [])
@@ -108,6 +109,45 @@ class TestSiteTemplate(unittest.TestCase):
             read_site_file(site)
         for key in ('id', 'lat', 'lon', 'utc_offset', 'files'):
             self.assertIn(key, str(cm.exception))
+
+
+
+class TestWorkflow(unittest.TestCase):
+    """The commands are grouped by workflow, and a site file names its workflow."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _site(self, workflow_line):
+        path = self.tmp / 'CH-X.toml'
+        path.write_text(workflow_line + '\n[site]\nid = "CH-X"\nlat = 47.0\nlon = 8.0\n'
+                        'utc_offset = 1\n[input]\nfiles = ["*.parquet"]\nfiletype = "PARQUET"\n'
+                        '[flux.FC]\nustar_thresholds = [0.1]\nustar_labels = ["CUT_50"]\n',
+                        encoding='utf-8')
+        return path
+
+    def test_site_file_names_its_workflow(self):
+        from diive.flux.postprocessingchain.site import read_site_file, result_folder
+        self.assertEqual(read_site_file(self._site('workflow = "fluxchain"')).site_id, 'CH-X')
+        self.assertEqual(read_site_file(self._site('')).site_id, 'CH-X')  # without the key
+        with self.assertRaisesRegex(ValueError, "workflow = 'meteoscreening'.*fluxchain"):
+            read_site_file(self._site('workflow = "meteoscreening"'))
+        self.assertEqual(result_folder(self.tmp / 'CH-X.toml').name, 'CH-X_fluxchain.diive')
+
+    def test_command_without_its_group_gives_the_new_command(self):
+        from unittest import mock
+        from diive import cli
+        with mock.patch('diive.core.utils.console.error') as shown:
+            self.assertEqual(cli.main(['run', 'CH-X.toml', '--until', 'L2']), 2)
+        self.assertIn('Use: diive fluxchain run CH-X.toml --until L2', shown.call_args.args[0])
+        with self.assertRaises(SystemExit):
+            cli.main(['nogroup'])
 
 
 if __name__ == '__main__':

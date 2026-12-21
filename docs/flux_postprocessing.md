@@ -18,7 +18,7 @@ The chain follows the levels of the Swiss FluxNet flux processing chain:
 | L4.2 | Partitions NEE into GPP and RECO, and selects the REF of GPP and RECO | `run_level42_partitioning`, `run_level42_ustar_reference` |
 | | Random, USTAR and joint uncertainty | `RandomUncertaintyPAS20`, `JointUncertaintyPAS20` |
 
-`run_chain` runs all levels with the settings of a `FluxConfig`. The command `diive run` runs
+`run_chain` runs all levels with the settings of a `FluxConfig`. The command `diive fluxchain run` runs
 `run_chain` from a site file ({doc}`command_line`). Each step takes the chain container and gives
 a new one. Thus you can run a step again without the earlier steps.
 

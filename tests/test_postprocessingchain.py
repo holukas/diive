@@ -2620,7 +2620,7 @@ mds_vpd = "VPD_kPa"
         with self.assertRaisesRegex(ValueError, 'no \\[flux'):
             run_site(self._site(), fluxes=['LE'])
         folder = run_site(self._site())
-        self.assertEqual(folder, self.tmp / 'CH-AWS.diive')
+        self.assertEqual(folder, self.tmp / 'CH-AWS_fluxchain.diive')
         for f in ('data.parquet', 'project.json', 'site.toml', 'report.md', 'report.html'):
             self.assertTrue((folder / f).is_file(), f)
         project = load_project(folder)
@@ -2692,10 +2692,10 @@ mds_vpd = "VPD_kPa"
     def test_cli(self):
         from diive.cli import main
         out = self.tmp / 'out.diive'
-        self.assertEqual(main(['run', str(self._site()), '--flux', 'FC', '--out', str(out)]), 0)
+        self.assertEqual(main(['fluxchain', 'run', str(self._site()), '--flux', 'FC', '--out', str(out)]), 0)
         self.assertTrue((out / 'report.html').is_file())
         bad = self._site(self.site_text.replace('id = ', 'name = '), name='bad.toml')
-        self.assertEqual(main(['run', str(bad)]), 1)
+        self.assertEqual(main(['fluxchain', 'run', str(bad)]), 1)
 
     def test_plan(self):
         from diive.cli import main
@@ -2723,9 +2723,9 @@ mds_vpd = "VPD_kPa"
         self.assertFalse(plan.ok)
         self.assertIn('NO FILE FOUND', plan.text())
         self.assertEqual(plan.fluxes['FC'].steps, ())
-        self.assertEqual(main(['plan', str(self._site())]), 0)
-        self.assertEqual(main(['plan', str(no_drivers)]), 1)
-        self.assertEqual(main(['plan', str(no_drivers), '--until', 'L3.3']), 0)
+        self.assertEqual(main(['fluxchain', 'plan', str(self._site())]), 0)
+        self.assertEqual(main(['fluxchain', 'plan', str(no_drivers)]), 1)
+        self.assertEqual(main(['fluxchain', 'plan', str(no_drivers), '--until', 'L3.3']), 0)
 
     def test_check_site_values(self):
         from diive.cli import main
@@ -2741,7 +2741,7 @@ mds_vpd = "VPD_kPa"
                      '[site] utc_offset = 1.5'):
             self.assertIn(part, str(cm.exception))
         # A message, not a traceback
-        self.assertEqual(main(['check', str(bad)]), 1)
+        self.assertEqual(main(['fluxchain', 'check', str(bad)]), 1)
 
     def test_check(self):
         from diive.cli import main
@@ -2774,25 +2774,25 @@ mds_vpd = "VPD_kPa"
         self.assertIn("Level-2 test ssitc: column 'NOPE'", problem)
         self.assertIn('(the input has', problem)
         self.assertNotIn("'FC_SSITC_TEST'", problem)
-        self.assertEqual(main(['check', str(self._site())]), 0)
+        self.assertEqual(main(['fluxchain', 'check', str(self._site())]), 0)
 
     def test_cli_setup(self):
         from diive.cli import main
         folder = self.tmp / 'new'
-        self.assertEqual(main(['setup', str(folder), '--site-id', 'CH-XYZ']), 0)
+        self.assertEqual(main(['fluxchain', 'setup', str(folder), '--site-id', 'CH-XYZ']), 0)
         site = folder / 'CH-XYZ.toml'
         self.assertTrue(site.is_file())
-        self.assertEqual(main(['setup', str(folder), '--site-id', 'CH-XYZ']), 1)  # exists
-        self.assertEqual(main(['setup', str(folder), '--site-id', 'CH-XYZ', '--force']), 0)
+        self.assertEqual(main(['fluxchain', 'setup', str(folder), '--site-id', 'CH-XYZ']), 1)  # exists
+        self.assertEqual(main(['fluxchain', 'setup', str(folder), '--site-id', 'CH-XYZ', '--force']), 0)
         # The untouched template is not ready
-        self.assertEqual(main(['check', str(site)]), 1)
+        self.assertEqual(main(['fluxchain', 'check', str(site)]), 1)
 
     def test_run_until(self):
         import json
         from diive.cli import main
         from diive.flux.postprocessingchain import FluxConfig, init_flux_data, run_chain
         out = self.tmp / 'until.diive'
-        self.assertEqual(main(['run', str(self._site()), '--until', 'L3.2', '--out', str(out)]), 0)
+        self.assertEqual(main(['fluxchain', 'run', str(self._site()), '--until', 'L3.2', '--out', str(out)]), 0)
         record = json.loads((out / 'record.json').read_text(encoding='utf-8'))['FC']
         self.assertEqual(record['levels'], ['L2', 'L3.1', 'L3.2'])
         self.assertEqual(record['budget'], {})
@@ -3510,8 +3510,8 @@ class TestCompareRecords(unittest.TestCase):
             self.assertEqual(compare_records(old, new),
                              [RecordChange('H', 'record', 'present', None)])
             from diive.cli import main
-            self.assertEqual(main(['diff', str(old), str(new)]), 0)
-            self.assertEqual(main(['diff', str(old), str(Path(tmp) / 'nope.diive')]), 1)
+            self.assertEqual(main(['fluxchain', 'diff', str(old), str(new)]), 0)
+            self.assertEqual(main(['fluxchain', 'diff', str(old), str(Path(tmp) / 'nope.diive')]), 1)
 
 
 if __name__ == '__main__':

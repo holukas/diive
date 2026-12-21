@@ -15,7 +15,7 @@ folder.
 Level 4.2), and :func:`references` lists the publications it cites. Every
 sentence comes from a record value, so the text describes the run, not the
 defaults. :func:`compare_records` lists what changed between two runs, for
-example two ``record.json`` files (``diive diff``).
+example two ``record.json`` files (``diive fluxchain diff``).
 
 Example::
 
@@ -758,7 +758,7 @@ def read_records(source) -> dict:
     """Run records by flux name.
 
     Args:
-        source: A result folder of ``diive run`` (``record.json`` in it), a
+        source: A result folder of ``diive fluxchain run`` (``record.json`` in it), a
             ``record.json`` path, a record dict or a ``{flux: record}`` dict.
 
     Returns:

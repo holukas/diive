@@ -6,9 +6,11 @@ One TOML file per site declares the site, the input files and one
 ``FluxConfig`` per flux. :func:`run_site` reads the files, runs
 ``run_chain`` for each flux and writes the results to a diive project folder
 that the GUI can open. The command line runs it with
-``diive run CH-LAE.toml``.
+``diive fluxchain run CH-LAE.toml``.
 
 Site file::
+
+    workflow = "fluxchain"                     # optional: a file of another workflow is refused
 
     [site]
     id = "CH-LAE"
@@ -47,7 +49,8 @@ Units are converted only where ``[roles]`` or ``[input.derived]`` declare it.
 ``decisions`` names a decision file (see ``diive.preprocessing.decisions``),
 passed to ``init_flux_data(decisions=...)`` for every flux.
 
-Result folder ``<id>.diive`` (next to the site file by default): the diive
+Result folder ``<site file name>_fluxchain.diive`` (next to the site file by
+default, see :func:`result_folder`): the diive
 project files (``data.parquet`` with the input columns and the results of all
 fluxes, ``project.json``), a copy of the site file (``site.toml``) and of the
 decision file (``decisions.toml``), the run
@@ -62,10 +65,10 @@ so the HTML file alone shows the run.
 The chain of each flux is saved level by level in ``chain/<flux>/`` (start
 data, one folder per level and ``steps.json`` with the diive version, the
 input hash and the settings per level, see ``stepwise.py``). A run with
-``level='L3.2'`` (``diive run CH-LAE.toml --level L3.2``) loads the saved
+``level='L3.2'`` (``diive fluxchain run CH-LAE.toml --level L3.2``) loads the saved
 levels before L3.2 and runs from there. It stops if the saved results do not
 fit the site file, the input or the diive version. A run with ``ask``
-(``diive run CH-LAE.toml --step``) asks after each level whether to continue,
+(``diive fluxchain run CH-LAE.toml --step``) asks after each level whether to continue,
 to run the level again after a change of the site file, or to quit.
 
 A run into a result folder of an earlier run compares the new records with
@@ -107,7 +110,10 @@ PARQUET = 'PARQUET'
 _SITE_KEYS = ('id', 'lat', 'lon', 'utc_offset')
 _INPUT_KEYS = ('files', 'filetype', 'derived', 'decisions')
 _DERIVED_KEYS = ('from', 'factor', 'offset')
-_TOP_KEYS = ('site', 'input', 'init', 'roles', 'flux')
+_TOP_KEYS = ('workflow', 'site', 'input', 'init', 'roles', 'flux')
+
+#: Workflow of a site file for the flux post-processing chain (``diive fluxchain``).
+WORKFLOW = 'fluxchain'
 
 
 @dataclass(frozen=True)
@@ -210,6 +216,11 @@ def read_site_file(path) -> SiteFile:
         raw = tomllib.load(f)
     where = str(path)
     _check_keys(raw, _TOP_KEYS, where)
+    # A file without the key is read as a fluxchain file
+    workflow = raw.get('workflow', WORKFLOW)
+    if workflow != WORKFLOW:
+        raise ValueError(f"{where}: workflow = {workflow!r}. The flux post-processing chain "
+                         f"(diive {WORKFLOW}) reads only files with workflow = \"{WORKFLOW}\".")
 
     site = _table(raw, 'site', where)
     _check_keys(site, _SITE_KEYS, f"{where} [site]")
@@ -335,7 +346,7 @@ def set_flux_settings(path, flux: str, values: Mapping) -> None:
     the settings of the table are checked as ``run_chain`` checks them before
     a run: the keys, the type of each value, and values out of their range
     (after the preset). If a check fails, the old file is written back. The
-    columns of the input are not checked: :func:`plan_site` (``diive check``)
+    columns of the input are not checked: :func:`plan_site` (``diive fluxchain check``)
     checks them.
 
     Args:
@@ -426,6 +437,20 @@ def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
     return df.drop(columns=removed), removed
 
 
+#: Part of the default result folder name after the site file name.
+RESULT_SUFFIX = f'_{WORKFLOW}'
+
+
+def result_folder(site_file) -> Path:
+    """Default result folder of a site file: ``<site file name>_fluxchain.diive``
+    next to the site file, for example ``CH-LAE_fluxchain.diive`` for
+    ``CH-LAE.toml``. Each site file thus has its own result folder. It holds
+    the chain results of all fluxes of the site file."""
+    from diive.core.io.project import project_name_to_dirname
+    site_file = Path(site_file)
+    return site_file.parent / project_name_to_dirname(f"{site_file.stem}{RESULT_SUFFIX}")
+
+
 def run_site(site, fluxes=None, outdir=None, until: str | None = None,
              figures: bool = True, level: str | None = None, ask=None) -> Path:
     """Run the chain for the fluxes of a site file and write the result folder.
@@ -442,8 +467,8 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
             runs all of them, in file order. The other fluxes of an earlier
             run in ``outdir`` stay in the result folder with their saved
             levels and their record.
-        outdir: Result folder. ``None`` (default): ``<site id>.diive`` next to
-            the site file. An existing diive project there is updated, and
+        outdir: Result folder. ``None`` (default): :func:`result_folder`,
+            ``<site file name>_fluxchain.diive`` next to the site file. An existing diive project there is updated, and
             the changes against its record are reported (``changes.txt``).
             The record and the report of the earlier run are kept in
             ``history/``. A warning names the saved levels that the run
@@ -470,7 +495,6 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
     Returns:
         The result folder.
     """
-    from diive.core.io.project import project_name_to_dirname
     from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS
     from diive.flux.postprocessingchain.stepwise import open_flux
 
@@ -488,12 +512,11 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
     if until is not None and CHAIN_LEVELS.index(until) < CHAIN_LEVELS.index(first):
         raise ValueError(f"The last level ({until}) is before the first level ({first}).")
     stop = until if (until or ask or level is None) else level
-    outdir = (Path(outdir) if outdir is not None
-              else site.path.parent / project_name_to_dirname(site.site_id))
+    outdir = Path(outdir) if outdir is not None else result_folder(site.path)
 
     started = datetime.now()
     tic = time.time()
-    rule(f"diive run: {site.site_id}")
+    rule(f"diive fluxchain run: {site.site_id}")
     df, removed = load_site_input(site)
     info(f"Input: {len(site.input_paths())} file(s), {len(df)} records, "
          f"{len(df.columns)} columns")
@@ -552,7 +575,7 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
                 break
         if answer == 'q':
             if following:
-                info(f"Stopped after {lv}. Continue with: diive run {site.path.name} "
+                info(f"Stopped after {lv}. Continue with: diive fluxchain run {site.path.name} "
                      f"--level {following[0]}" + (f" --until {until}" if until else '')
                      + " --step")
             break
@@ -1008,7 +1031,7 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
     Reads the input files, matches the roles and the decisions, and for each
     flux runs the checks of ``run_chain`` (:func:`prepare_chain`): which
     levels will run, and every missing setting or column that would stop the
-    run. ``diive plan SITE_FILE`` prints the result.
+    run. ``diive fluxchain plan SITE_FILE`` prints the result.
 
     Args:
         site: Path of the site file, or a :class:`SiteFile`.
@@ -1158,7 +1181,7 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
     from diive import __version__
     idx = df.index
     blocks = [
-        ('h1', f"diive run: {site.site_id}"),
+        ('h1', f"diive fluxchain run: {site.site_id}"),
         ('table', [
             ('Site', f"{site.site_id}, lat {site.lat}, lon {site.lon}, "
                      f"UTC offset {site.utc_offset:+d} h"),
@@ -1373,5 +1396,5 @@ def _to_html(blocks: list, title: str, root: Path | None = None) -> str:
              "pre{background:#ECEFF1;padding:0.8rem;overflow-x:auto}"
              "figure{margin:1rem 0}img{max-width:100%}figcaption{font-size:0.9rem}")
     return ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
-            f"<title>diive run: {e(title)}</title><style>{style}</style></head>"
+            f"<title>diive fluxchain run: {e(title)}</title><style>{style}</style></head>"
             f"<body>\n{chr(10).join(body)}\n</body></html>\n")

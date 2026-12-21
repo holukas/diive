@@ -2,34 +2,37 @@
 CLI: DIIVE COMMAND LINE
 =======================
 
-Backs the ``diive`` console script and ``python -m diive``.
+Backs the ``diive`` console script and ``python -m diive``. The commands
+are grouped by workflow, so the command says what runs: ``diive fluxchain
+...`` for the flux post-processing chain. A site file names its workflow
+(``workflow = "fluxchain"``), and a command of another workflow refuses it.
 
-- ``diive setup [FOLDER] [--site-id ID] [--force]`` writes the templates for
+- ``diive fluxchain setup [FOLDER] [--site-id ID] [--force]`` writes the templates for
   a new site: a site file to fill in, an empty decision file and a README
   (see :func:`diive.flux.postprocessingchain.sitetemplate.write_site_template`).
-- ``diive check SITE_FILE [--flux FC] [--until L3.3]`` checks the site file and
-  its input and shows what ``diive run`` would do, without running it.
-  ``diive plan`` is the same command.
-- ``diive run SITE_FILE [--flux FC] [--out FOLDER] [--until L3.3] [--no-figures]``
+- ``diive fluxchain check SITE_FILE [--flux FC] [--until L3.3]`` checks the site file and
+  its input and shows what ``diive fluxchain run`` would do, without running it.
+  ``diive fluxchain plan`` is the same command.
+- ``diive fluxchain run SITE_FILE [--flux FC] [--out FOLDER] [--until L3.3] [--no-figures]``
   runs the flux post-processing chain from a site file and writes the result
   folder with the report and its figures (see
   :mod:`diive.flux.postprocessingchain.site`). Each level is saved in
   ``chain/<flux>/`` of the result folder.
-- ``diive run SITE_FILE --level L3.2`` runs one level from the saved levels
+- ``diive fluxchain run SITE_FILE --level L3.2`` runs one level from the saved levels
   before it, with ``--until`` from that level to the ``--until`` level. It
   stops if the saved results do not fit the site file, the input or the
   diive version (see :mod:`diive.flux.postprocessingchain.stepwise`).
-- ``diive run SITE_FILE --step`` runs level by level. After each level it
+- ``diive fluxchain run SITE_FILE --step`` runs level by level. After each level it
   shows the summary of the level and asks: continue, run the level again
   (after a change of the site file) or quit. With ``--level`` it starts at
   that level.
-- ``diive diff OLD NEW`` lists what changed between two runs: two result
+- ``diive fluxchain diff OLD NEW`` lists what changed between two runs: two result
   folders or two ``record.json`` files (see
   :func:`diive.flux.postprocessingchain.record.compare_records`).
-- ``diive summary RESULT [--flux FC]`` shows the short summary per level of a
+- ``diive fluxchain summary RESULT [--flux FC]`` shows the short summary per level of a
   run: a result folder or a ``record.json`` (see
   :func:`diive.flux.postprocessingchain.summary.level_summary`).
-- ``diive view RESULT [--compare OTHER]`` opens a result folder in the run
+- ``diive fluxchain view RESULT [--compare OTHER]`` opens a result folder in the run
   viewer: the levels of each flux, their summary and settings, and their
   series as plots. With ``--compare`` it shows the run next to the run in
   ``OTHER`` (see :mod:`diive.gui.runviewer`). It needs the ``gui`` extra.
@@ -46,10 +49,19 @@ import sys
 # import the chain.
 _LEVELS = ('L2', 'L3.1', 'L3.2', 'L3.3', 'L4.1', 'L4.2')
 
+# Commands of the fluxchain group, for the hint when one is typed without the group
+_CHAIN_COMMANDS = ('setup', 'run', 'check', 'plan', 'diff', 'summary', 'view')
+
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog='diive', description='diive command line.')
-    sub = p.add_subparsers(dest='command', required=True)
+    p = argparse.ArgumentParser(prog='diive', description='diive command line. The commands '
+                                                          'are grouped by workflow.')
+    groups = p.add_subparsers(dest='workflow', required=True, metavar='WORKFLOW')
+    chain = groups.add_parser(
+        'fluxchain', help='Flux post-processing chain: from EddyPro fluxes to gap-filled and '
+                          'partitioned fluxes (L2 to L4.2).',
+        description='Flux post-processing chain, set up and run from a site file.')
+    sub = chain.add_subparsers(dest='command', required=True)
     setup = sub.add_parser('setup', help='Write the templates for a new site into a folder.')
     setup.add_argument('folder', nargs='?', default='.',
                        help='Folder for the templates. Default: the current folder.')
@@ -63,7 +75,8 @@ def _parser() -> argparse.ArgumentParser:
                      help='Run only this [flux.NAME] table. Repeat for more fluxes. '
                           'Default: all.')
     run.add_argument('--out', metavar='FOLDER',
-                     help='Result folder. Default: <site id>.diive next to the site file.')
+                     help='Result folder. Default: <site file name>_fluxchain.diive next to '
+                          'the site file.')
     run.add_argument('--no-figures', dest='figures', action='store_false',
                      help='Write the report without figures.')
     until_help = f"Stop after this level: {', '.join(_LEVELS)}. Default: all."
@@ -76,7 +89,7 @@ def _parser() -> argparse.ArgumentParser:
                           'continue, re-run the level after a change of the site file, or '
                           'quit. With --level: start at that level.')
     plan = sub.add_parser('check', aliases=['plan'],
-                          help='Check a site file and its input, and show what diive run '
+                          help='Check a site file and its input, and show what diive fluxchain run '
                                'would do, without running it.')
     plan.add_argument('site_file', help='TOML site file.')
     plan.add_argument('--flux', action='append', metavar='NAME',
@@ -91,7 +104,7 @@ def _parser() -> argparse.ArgumentParser:
                          help='Only this flux. Repeat for more fluxes. Default: all.')
     view = sub.add_parser('view', help='Open a result folder in the run viewer (needs the '
                                        'gui extra).')
-    view.add_argument('result', help='Result folder of diive run.')
+    view.add_argument('result', help='Result folder of diive fluxchain run.')
     view.add_argument('--compare', metavar='OTHER',
                       help='Result folder of another run to compare with.')
     return p
@@ -101,9 +114,14 @@ def main(argv=None) -> int:
     """Run the command line with ``argv`` (default: ``sys.argv[1:]``). Returns
     the exit code: 0 on success, 1 for an error in the site file, the input or
     a run record, or a plan with problems."""
-    args = _parser().parse_args(argv)
     from rich.markup import escape
     from diive.core.utils.console import error, success
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] in _CHAIN_COMMANDS:
+        error(escape(f"The commands are grouped by workflow. Use: diive fluxchain "
+                     f"{' '.join(argv)}"))
+        return 2
+    args = _parser().parse_args(argv)
     if args.command == 'setup':
         from diive.core.utils import console as _console
         from diive.flux.postprocessingchain.sitetemplate import write_site_template
@@ -114,7 +132,7 @@ def main(argv=None) -> int:
             return 1
         _console.console.print('\n'.join(f"Written: {p}" for p in paths), markup=False,
                                highlight=False, soft_wrap=True)
-        success(f"Fill in {paths[0].name}, then run: diive check {paths[0]}")
+        success(f"Fill in {paths[0].name}, then run: diive fluxchain check {paths[0]}")
     elif args.command == 'run':
         import matplotlib
         matplotlib.use('Agg')  # figures go to files, never to a window
@@ -156,7 +174,7 @@ def main(argv=None) -> int:
             records = read_records(args.result)
             if not records or not all(isinstance(r, dict) and 'levels' in r
                                       for r in records.values()):
-                raise ValueError("not a run record of diive run")
+                raise ValueError("not a run record of diive fluxchain run")
         except (ValueError, KeyError, TypeError, OSError) as err:
             # json.JSONDecodeError is a ValueError, a missing file an OSError
             error(escape(f"Cannot read the run record of {args.result}: {err}"))
@@ -187,7 +205,7 @@ def main(argv=None) -> int:
 
 
 def _ask(level: str) -> str:
-    """The answer of the user after a level of ``diive run --step``."""
+    """The answer of the user after a level of ``diive fluxchain run --step``."""
     try:
         return input(f"After {level}: [c]ontinue, [r]e-run this level, [q]uit: ")
     except (EOFError, KeyboardInterrupt):

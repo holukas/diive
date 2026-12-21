@@ -3,12 +3,12 @@ POSTPROCESSINGCHAIN.SITETEMPLATE: SITE FILE TEMPLATES
 =====================================================
 
 Empty templates for a new site: the site file, the decision file and a short
-README with the next steps. ``diive setup`` writes them with
+README with the next steps. ``diive fluxchain setup`` writes them with
 :func:`write_site_template`.
 
 The values that you must fill in are placeholders in the site file
 (``id = ""``, ``lat = nan``, ``lon = nan``, ``utc_offset = nan`` and
-``files = []``). The template is valid TOML, so ``diive check`` reads it and
+``files = []``). The template is valid TOML, so ``diive fluxchain check`` reads it and
 names each placeholder that is still empty.
 
 Part of the diive library: https://github.com/holukas/diive
@@ -29,10 +29,13 @@ README_FILE = 'README.md'
 #: Site file template. ``{site_id}`` is replaced by the quoted site ID.
 SITE_TEMPLATE = '''\
 # diive site file. Fill in the values marked "required".
-# Then run "diive check" with this file, and "diive run" when the check is OK.
+# Then run "diive fluxchain check" with this file, and "diive fluxchain run" when the check is OK.
+
+# The workflow of this file: the flux post-processing chain (diive fluxchain).
+workflow = "fluxchain"
 
 [site]
-# Required: site ID, for example "CH-LAE". The result folder is <id>.diive.
+# Required: site ID, for example "CH-LAE".
 id = {site_id}
 # Required: latitude in decimal degrees, -90 to 90 (north is positive).
 lat = nan
@@ -132,14 +135,14 @@ Steps to process the fluxes of this site with diive:
    ID, the latitude, the longitude, the UTC offset of the timestamps and the
    input files. Check the roles and the `[flux.*]` tables. Write manual
    decisions in `decisions.toml`.
-2. Check the site file: `diive check {site_file}`. The check reads the input
+2. Check the site file: `diive fluxchain check {site_file}`. The check reads the input
    files and lists the problems that would stop the run.
-3. Run the chain: `diive run {site_file}`. To stop after a level, add
-   `--until`, for example `diive run {site_file} --until L3.3`.
+3. Run the chain: `diive fluxchain run {site_file}`. To stop after a level, add
+   `--until`, for example `diive fluxchain run {site_file} --until L3.3`.
 4. Open the result folder `{result}`, next to the site file. `report.html`
    shows the run. The diive GUI (`diive-gui`) opens the folder as a project.
 
-To compare two runs, use `diive diff OLD NEW` with the two result folders.
+To compare two runs, use `diive fluxchain diff OLD NEW` with the two result folders.
 '''
 
 _BAD_NAME_CHARS = set('/\\:*?"<>|')
@@ -155,7 +158,7 @@ def write_site_template(folder, site_id: str | None = None, force: bool = False)
     Writes three files: the site file, ``decisions.toml`` and ``README.md``.
     The site file is ``site.toml``, or ``<site_id>.toml`` when ``site_id`` is
     given (then the site file has ``id = "<site_id>"``). Fill in the site
-    file, then run ``diive check`` and ``diive run`` with it.
+    file, then run ``diive fluxchain check`` and ``diive fluxchain run`` with it.
 
     Args:
         folder: Folder for the files. It is created if needed.
@@ -177,7 +180,8 @@ def write_site_template(folder, site_id: str | None = None, force: bool = False)
             raise ValueError(f"site_id {site_id!r} cannot be part of a file name.")
     folder = Path(folder)
     site_file = f"{site_id}.toml" if site_id else SITE_FILE
-    result = f"{site_id}.diive" if site_id else '<id>.diive'
+    from diive.flux.postprocessingchain.site import result_folder
+    result = result_folder(site_file).name
     texts = {
         site_file: SITE_TEMPLATE.format(site_id=_toml_string(site_id or '')),
         DECISIONS_FILE: DECISIONS_TEMPLATE,
@@ -188,7 +192,7 @@ def write_site_template(folder, site_id: str | None = None, force: bool = False)
     if existing and not force:
         raise FileExistsError(
             f"{folder}: file(s) exist: {[p.name for p in existing]}. "
-            f"Use force=True (diive setup --force) to overwrite them.")
+            f"Use force=True (diive fluxchain setup --force) to overwrite them.")
     folder.mkdir(parents=True, exist_ok=True)
     for path, text in zip(paths, texts.values()):
         path.write_text(text, encoding='utf-8')

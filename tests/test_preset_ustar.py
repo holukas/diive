@@ -173,7 +173,7 @@ class TestUstarDetectionError(unittest.TestCase):
         error = UstarDetectionError("no threshold for percentile 16")
         with mock.patch('diive.flux.postprocessingchain.site.run_site', side_effect=error), \
                 mock.patch('diive.core.utils.console.error') as shown:
-            self.assertEqual(cli.main(['run', 'site.toml']), 1)
+            self.assertEqual(cli.main(['fluxchain', 'run', 'site.toml']), 1)
         self.assertIn('no threshold for percentile 16', shown.call_args.args[0])
 
 
