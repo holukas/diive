@@ -413,7 +413,8 @@ because they are in-sample.
 (partitioning)=
 ## Level 4.2: partitioning
 
-`run_level42_partitioning` divides NEE into GPP and RECO for each USTAR scenario. `method` selects
+`run_level42_partitioning` divides NEE into GPP and RECO for each USTAR scenario. It accepts only a
+CO2 flux. `method` selects
 the method:
 
 - `method='nighttime'` (Reichstein et al. 2005) fits the temperature response of the nighttime

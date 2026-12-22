@@ -207,9 +207,9 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
         KeyError: A column the levels need is not in ``data.full_df``.
     """
     if preset is not None:
-        from diive.flux.postprocessingchain.presets import get_preset, preset_overrides
+        from diive.flux.postprocessingchain.presets import preset_fields, preset_overrides
         overrides = preset_overrides(config, preset)
-        kept = [name for name, value in get_preset(preset).fields.items()
+        kept = [name for name, value in preset_fields(preset, config.fluxcol).items()
                 if name not in overrides and getattr(config, name) != value]
         config = dataclasses.replace(config, **overrides)
         info(f"run_chain: preset {preset!r}"
@@ -220,6 +220,14 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
                          f"got {config.gapfill_main!r}.")
     if config.gapfill_main is not None:
         config = dataclasses.replace(config, **{_GAPFILL_FLAGS[config.gapfill_main]: True})
+    if _partition_flags(config) and _level_index(until) >= _level_index('L4.2'):
+        from diive.flux.lowres.common import is_co2_flux
+        if not is_co2_flux(config.fluxcol):
+            raise ValueError(
+                f"{config.fluxcol}: partitioning into GPP and RECO is only for a CO2 flux. "
+                f"Remove the setting(s) that turn it on: partition_method or the "
+                f"partition_* flags.")
+
         if config.partition_gapfill_method is None:
             config = dataclasses.replace(config, partition_gapfill_method=config.gapfill_main)
 
@@ -701,7 +709,8 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
     (``n_estimators``, ``max_depth``, ...) and custom ``FeatureEngineer``
     configurations remain reachable only via the composable API.
 
-    *Level-4.2 (NEE partitioning)* — off by default. Runs each variant with
+    *Level-4.2 (NEE partitioning)* — off by default, and only for a CO2 flux:
+    a preset does not turn it on for another flux. Runs each variant with
     its ``config.partition_*`` flag set to ``True``, plus the one selected by
     ``config.partition_method`` / ``config.partition_mode`` (``'diive'`` by
     default). A variant selected both ways runs once.

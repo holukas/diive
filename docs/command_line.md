@@ -141,6 +141,8 @@ diive changes units only where `[roles]` or `[input.derived]` tell it to.
 
 For an energy flux, switch off the u* filter. The chain adds the storage term to LE and H, as it
 does for FC. If the input has no storage term for the flux, add `set_storage_to_zero = true`.
+Level 4.2 (partitioning into GPP and RECO) runs only for a CO2 flux. A preset does not switch it
+on for another flux.
 
 ```toml
 [flux.LE]
@@ -206,7 +208,8 @@ Options:
   about them.
 - `--no-figures`: write the report without figures.
 - `--level LEVEL`: run only this level. The run uses the saved results of the levels before it.
-  With `--until`, the run goes from this level to the `--until` level.
+  With `--until`, the run goes from this level to the `--until` level. A flux without this level,
+  for example LE with `--level L4.2`, stays as it is.
 - `--step`: run level by level. After each level, diive shows the summary of the level and asks
   what to do next: continue, run the level again after a change of the site file, or quit. With
   `--level`, the run starts at that level.

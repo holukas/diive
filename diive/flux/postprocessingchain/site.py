@@ -569,7 +569,9 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
             result of ``level`` and of all later levels. The run stops with
             ``StaleResultError`` (a ``ValueError``) if the saved results do
             not fit: the level before is not saved, or the diive version, the
-            input data or the settings of an earlier level changed.
+            input data or the settings of an earlier level changed. A flux
+            whose settings do not run ``level`` stays as it is, if another
+            flux runs.
         ask: Run step by step. A function that gets the level that ran and
             returns the answer: ``'c'`` (continue with the next level),
             ``'r'`` (read the site file again and run the level again) or
@@ -581,7 +583,7 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
         The result folder.
     """
     from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS
-    from diive.flux.postprocessingchain.stepwise import open_flux
+    from diive.flux.postprocessingchain.stepwise import LevelNotInSettingsError, open_flux
 
     if not isinstance(site, SiteFile):
         site = read_site_file(site)
@@ -606,20 +608,30 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
     info(f"Input: {len(site.input_paths())} file(s), {len(df)} records, "
          f"{len(df.columns)} columns")
     # Check every flux before anything runs or is written.
-    runs = {}
+    runs, skipped = {}, {}
     for name in names:
         try:
             runs[name] = open_flux(site, name, df, outdir, first=first, stop=stop)
+        except LevelNotInSettingsError as err:
+            skipped[name] = err  # for example L4.2 of an energy flux
         except ValueError as err:
             hinted = _preset_hint(str(err), site.fluxes[name])
             if hinted == str(err):
                 raise
             raise ValueError(hinted) from None
+    if not runs:
+        raise next(iter(skipped.values()))
+    if skipped:
+        info(f"{', '.join(skipped)}: the settings do not run {first}. The saved levels stay "
+             f"as they are.")
+        names = list(runs)
     if level not in (None, 'L2'):
         info(f"Loaded the saved levels before {level} from {outdir / 'chain'}")
     _warn_removed_levels(runs, outdir, first)
     # With --flux the other fluxes of the folder stay. A full run follows the site file.
-    kept = _kept_fluxes(outdir, names) if fluxes is not None else {}
+    kept = _kept_fluxes(outdir, names) if fluxes is not None or skipped else {}
+    if fluxes is None:
+        kept = {name: v for name, v in kept.items() if name in skipped}
     if kept:
         info(f"Kept from the earlier run (not run now): {', '.join(kept)}")
 
@@ -1064,10 +1076,10 @@ def _preset_notes(spec: FluxSpec) -> tuple:
     set otherwise: they keep the value of the site file."""
     if spec.preset is None:
         return ()
-    from diive.flux.postprocessingchain.presets import get_preset
+    from diive.flux.postprocessingchain.presets import preset_fields
     own = [f"{name} = {format_setting(getattr(spec.config, name)) or 'none'} "
            f"(preset: {format_setting(value) or 'none'})"
-           for name, value in get_preset(spec.preset).fields.items()
+           for name, value in preset_fields(spec.preset, spec.config.fluxcol).items()
            if getattr(spec.config, name) != value]
     if not own:
         return ()

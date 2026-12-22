@@ -32,6 +32,13 @@ fluxbasevars_fulloutputfile = {
 }
 
 
+def is_co2_flux(fluxcol: str) -> bool:
+    """True if ``fluxcol`` is a CO2 flux (EddyPro names ``FC``, ``co2_flux``) or not a known
+    name. False for the other EddyPro fluxes, for example ``LE``, ``H`` and ``FCH4``."""
+    base = fluxbasevars_fluxnetfile.get(fluxcol) or fluxbasevars_fulloutputfile.get(fluxcol)
+    return base is None or base.lower() == 'co2'
+
+
 def detect_fluxbasevar(fluxcol: str) -> str:
     """
     Detect name of base variable that was used to calculate the respective flux.

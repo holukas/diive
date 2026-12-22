@@ -160,6 +160,24 @@ def get_preset(name: str) -> ChainPreset:
                          f"{list(PRESETS)}.") from None
 
 
+def preset_fields(preset: str, fluxcol: str) -> dict:
+    """``FluxConfig`` values that the preset has for the flux ``fluxcol``.
+
+    For a CO2 flux these are all ``fields`` of the preset. For another flux,
+    for example LE, the ``partition_*`` fields are left out: partitioning into
+    GPP and RECO is only for CO2.
+
+    Args:
+        preset: Preset name, see :data:`PRESETS`.
+        fluxcol: Name of the flux column, for example ``'FC'``.
+    """
+    from diive.flux.lowres.common import is_co2_flux
+    fields = dict(get_preset(preset).fields)
+    if is_co2_flux(fluxcol):
+        return fields
+    return {name: value for name, value in fields.items() if not name.startswith('partition_')}
+
+
 def preset_overrides(config: FluxConfig, preset: str, keep=()) -> dict:
     """``FluxConfig`` values that the preset sets on ``config``.
 
@@ -167,6 +185,9 @@ def preset_overrides(config: FluxConfig, preset: str, keep=()) -> dict:
     from the ``FluxConfig`` default, or when it is in ``keep``. Such a field
     keeps its value, and the preset does not set it. A field that has its
     default value gets the preset value.
+
+    The partitioning fields are left out for a flux that is not a CO2 flux
+    (see :func:`preset_fields`).
 
     One exception: when ``config.ustar_thresholds`` is given (not ``None``
     and not empty), the preset does not set ``ustar_detection_mode``. The
@@ -188,7 +209,7 @@ def preset_overrides(config: FluxConfig, preset: str, keep=()) -> dict:
     # Given thresholds are a decision of the user: do not replace them with
     # detected thresholds.
     user_fields = set(keep) | ({'ustar_detection_mode'} if config.ustar_thresholds else set())
-    return {name: value for name, value in get_preset(preset).fields.items()
+    return {name: value for name, value in preset_fields(preset, config.fluxcol).items()
             if name not in user_fields and getattr(config, name) == defaults[name]}
 
 

@@ -196,6 +196,10 @@ def _run_level42(
     NaN in the long gaps that the L4.1 MDS removed from the NEE of the same
     scenario. The instances keep their full results.
     """
+    from diive.flux.lowres.common import is_co2_flux
+    if not is_co2_flux(data.meta.fluxcol):
+        raise ValueError(f"{fn_label}: partitioning into GPP and RECO is only for a CO2 flux, "
+                         f"not for {data.meta.fluxcol}.")
     # Require L3.3 *before* mutating state — same ordering guard as L4.1: if we
     # dropped columns first and then raised, a caller recovering from the
     # exception would be left with a half-cleaned container.

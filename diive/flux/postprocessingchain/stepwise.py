@@ -75,6 +75,10 @@ class StaleResultError(ValueError):
     """The saved results do not fit the site file, the input or the diive version."""
 
 
+class LevelNotInSettingsError(ValueError):
+    """The settings of a flux do not run the level that the run starts with."""
+
+
 def chain_folder(outdir, flux: str) -> Path:
     """Folder of the saved chain of one flux in the result folder ``outdir``."""
     return Path(outdir) / CHAIN_DIR / flux
@@ -378,8 +382,9 @@ def open_flux(site, name: str, df, outdir, *, first: str = 'L2',
                            decisions=site.decisions, **site.init)
     plan = _quiet_prepare(start, spec.config, None, stop)['levels']
     if first not in plan:
-        raise ValueError(f"{name}: the settings do not run {first}. Levels with these "
-                         f"settings: {', '.join(plan)}.")
+        raise LevelNotInSettingsError(
+            f"{name}: the settings do not run {first}. Levels with these settings: "
+            f"{', '.join(plan)}.")
     settings = level_settings(start, spec.config, until=stop)
     h = input_hash(df)
     levels = plan[plan.index(first):]

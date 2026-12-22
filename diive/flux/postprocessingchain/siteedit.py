@@ -538,12 +538,12 @@ def flux_rows(name: str, table: Mapping | None) -> list[FieldRow]:
     """
     from diive.flux.postprocessingchain.codegen import _config_defaults, _config_from_dict
     from diive.flux.postprocessingchain.container import FluxConfig
-    from diive.flux.postprocessingchain.presets import PRESETS, apply_preset
+    from diive.flux.postprocessingchain.presets import PRESETS, apply_preset, preset_fields
     from diive.flux.postprocessingchain.run_chain import config_fields_by_level
     table = dict(table or {})
     preset = table.pop('preset', None)
     defaults = _config_defaults()
-    preset_fields = PRESETS[preset].fields if preset in PRESETS else {}
+    from_preset = preset_fields(preset, name) if preset in PRESETS else {}
     try:
         config = _config_from_dict({'fluxcol': name, **table}, FluxConfig, source=name)
         if preset in PRESETS:
@@ -551,7 +551,7 @@ def flux_rows(name: str, table: Mapping | None) -> list[FieldRow]:
         effective = {f.name: getattr(config, f.name) for f in dataclasses.fields(config)}
     except (ValueError, TypeError, KeyError):
         # The table has a value that is not valid: the simple rule
-        effective = {k: table.get(k, preset_fields.get(k, d)) for k, d in defaults.items()}
+        effective = {k: table.get(k, from_preset.get(k, d)) for k, d in defaults.items()}
     help_ = config_field_help()
     rows = []
     for level, fields in config_fields_by_level().items():
@@ -559,7 +559,7 @@ def flux_rows(name: str, table: Mapping | None) -> list[FieldRow]:
             if field == 'fluxcol':
                 continue
             rows.append(FieldRow(level=level, name=field, value=table.get(field),
-                                 preset=preset_fields.get(field), default=defaults.get(field),
+                                 preset=from_preset.get(field), default=defaults.get(field),
                                  effective=effective.get(field), help=help_.get(field, '')))
     return rows
 
