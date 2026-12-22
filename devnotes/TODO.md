@@ -26,7 +26,7 @@ Overview:
    lower-only filtering
 10. Analysis tools: 10.1 aggregator, 10.2 volatility, 10.3 points of interest, 10.4 xAI,
     10.5 optimum range, 10.6 causal discovery
-11. Flux chain CLI, next steps: 11.2 FluxIT steps in the GUI tab, 11.4 SLE/SH limits from data,
+11. Flux chain CLI, next steps: 11.2 FluxIT steps in the GUI tab,
     11.5 findings of the full-year trial, 11.6 parity runs, 11.7 small CLI and GUI follow-ups, 11.9 docs build,
     11.10 keep despite flag (parked)
 
@@ -249,13 +249,6 @@ the level store, the run viewer, the review queue tab and the FluxIT limits.
 The flux chain tab does not show the flux limits or the storage outlier screen. The GUI tests were
 not run after this change.
 
-### 11.4 SLE and SH limits from data
-The SLE and SH limits (-100 to 100 W m-2) are an estimate: FluxIT has no limits for these terms.
-Check them against the SLE and SH distributions of CH-DAV and CH-LAE.
-At CH-LAE 2024 the interquartile range test (one range per time of day for the whole year) removes
-692 SLE values, 319 of them in July and August (11 % of these months). The limits remove 53. For FC
-the screen changes the storage sum of the kept records by -4.6 gC m-2.
-
 ### 11.5 Findings of the full-year trial
 The trial ran on 2026-12-22 with CH-LAE 2024 (17568 records, 349 input columns, FC and LE). Setup,
 check, run (one go, `--level`, `--step`), summary, diff, export and the run viewer work. One go and
@@ -268,10 +261,15 @@ The random forest models add about 65 MB per flux and year (3 scenarios).
 - Done: partitioning only for CO2 (L493), random forest limits (L494).
 
 ### 11.6 Parity runs
-- Run the ONEFlux and REddyProc parity harnesses with the presets `oneflux-1.3.7` and
-  `reddyproc-1.3.4`, after #472 (XGBoost as the main gap-filling method).
-- Compare the ONEFlux `sparse_nights` case after the window counters in the partitioning ports.
-  It has no cached ONEFlux output yet.
+Done on 2026-12-22 for the presets `oneflux-1.3.7` and `reddyproc-1.3.4` (diive 0.93.0, commit
+`13f39a9f`). All harnesses in `diive-data/references/` give the same agreement as before: ONEFlux MDS,
+nighttime and daytime partitioning (36 runs), u* moving point (21 cases) and change point (1900 of
+1900 values), REF of NEE and of GPP and RECO. REddyProc MDS, u* and partitioning. The runs used the
+saved ONEFlux and REddyProc outputs of partitioning and MDS, and new reference runs for the rest
+(change point: saved). At CH-LAE 2024, `run_chain` with each preset gives the same MDS and
+partitioning values as the direct calls that the harnesses check.
+- Open: compare the ONEFlux `sparse_nights` case of CH-DAV 2016 after the window counters in the
+  partitioning ports. It has no saved ONEFlux output and needs `uv`.
 
 ### 11.7 Small CLI and GUI follow-ups
 - MCP tool for `diive fluxchain export`.

@@ -280,15 +280,16 @@ Other:
 - **FluxIT limits in the flux chain (changes results):** Level 3.2 has a new test before the
   Hampel filter. It removes the records with a flux (without storage term) outside the absolute
   limits of FluxIT and RFlux: FC -100 to 70 umol m-2 s-1, LE and H -300 to 1000 W m-2, TAU -7 to 0.1. Level 3.1
-  screens the storage term of FC, LE and H as FluxIT screens SC:
+  screens the storage term of FC as FluxIT does:
 
-  - a storage value outside its range (SC -100 to 70, SLE and SH -100 to 100 W m-2) is removed
+  - a storage value outside -100 to 70 umol m-2 s-1 is removed
   - a storage value more than 3 interquartile ranges from the hinges of its time of day is
     removed
   - diive interpolates a removed value if its neighbours are at most 2 h apart, and else fills it
 
   `FluxConfig(outlier_absolute_limits=False, screen_storage_outliers=False)` turns the two steps
-  off.
+  off. `screen_storage_outliers=True` also screens the storage term of LE and H (range -100 to 100
+  W m-2). For LE, nearly all of the values it removes are real.
 - **Random forest in the flux chain (changes results):** `run_chain` limits the trees to 15 levels
   and calculates the SHAP values from at most 500 records. Before, one year of data
   could take hours. At CH-LAE 2024, the test scores stay the same.
