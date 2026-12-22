@@ -67,6 +67,19 @@ class TestLevelSummary(unittest.TestCase):
         self.assertEqual(self.rec33['levels'], ['L2', 'L3.1', 'L3.2', 'L3.3'])
         self.assertEqual(self.rec41['levels'][-1], 'L4.1')
 
+    def test_spike_test_line(self):
+        from diive.flux.postprocessingchain.summary import level_summary
+        st = self.rec33['outliers']['spike_test']
+        self.assertEqual(st['n_spikes'], max(10, round(0.01 * self.rec33['records']['L3.1'])))
+        self.assertTrue(0 <= st['n_found'] <= st['n_spikes'])
+        line = dict(level_summary(self.rec33))['L3.2']
+        self.assertIn(f"Spike test: {st['n_found']} of {st['n_spikes']} synthetic spikes found",
+                      line)
+        # No test, no line
+        rec = copy.deepcopy(self.rec33)
+        rec['outliers']['spike_test'] = None
+        self.assertNotIn('Spike test', dict(level_summary(rec))['L3.2'])
+
     def test_numbers_match_record(self):
         from diive.flux.postprocessingchain.summary import level_summary
         rec = self.rec41
@@ -86,6 +99,38 @@ class TestLevelSummary(unittest.TestCase):
         self.assertIn(f"CUT_50 {gaps} of {n['total']}", text['L4.1'])
         year, y = next(iter(rec['budget']['NEE']['years'].items()))
         self.assertIn(f"{year}: {y['median']:,.2f}", text['L4.1'])
+
+    def test_rejections_and_no_mds_scores(self):
+        """Level 2 rejections from the record. MDS has no test scores."""
+        from diive.flux.postprocessingchain.summary import level_summary
+        rec = self.rec41
+        q = rec['quality_rejections']
+        self.assertEqual(q['rejected_day'] + q['rejected_night'], q['rejected'])
+        self.assertIn('SSITC', q['tests'])
+        text = dict(level_summary(rec))
+        self.assertIn(f"QCF rejected {q['rejected']} (day {q['rejected_day']}, "
+                      f"night {q['rejected_night']}) of {q['measured']} measured records",
+                      text['L2'])
+        self.assertEqual(rec['gapfilling_scores'], {})
+        self.assertNotIn('test scores', text['L4.1'])
+
+    def test_scores_and_windows_from_record(self):
+        """ML scores and fit windows, on a record changed by hand."""
+        from diive.flux.postprocessingchain.summary import level_summary
+        rec = copy.deepcopy(self.rec41)
+        rec['levels'].append('L4.2')
+        rec['gapfilling_scores'] = {'rf': {'test_split': 'random', 'scenarios': {'CUT_50': {
+            'years': {'2021': {'r2': 0.8123, 'rmse': 2.345, 'mae': 1.5, 'n_test': 120}}}}}}
+        rec['partitioning'] = {'dt_of': {'scenarios': ['CUT_50'], 'gapfill_method': None}}
+        rec['partitioning_windows'] = {'dt_of': {'CUT_50': {
+            '2021': {'windows': 182, 'skipped': 10, 'rejected': 2, 'accepted': 170,
+                     'removed_days': [[190, 202]]},
+            '2022': {'removed_days': []}}}}
+        text = dict(level_summary(rec))
+        self.assertIn('random forest test scores (random records): CUT_50 2021 R2 0.812, '
+                      'RMSE 2.35, n 120.', text['L4.1'])
+        self.assertIn('Light-response windows CUT_50: 2021 170 of 182 accepted, 2 rejected, '
+                      '10 skipped (days removed after a broken fit: 190-202).', text['L4.2'])
 
     def test_missing_values_left_out(self):
         from diive.flux.postprocessingchain.summary import level_summary

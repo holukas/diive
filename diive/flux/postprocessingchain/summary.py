@@ -55,7 +55,31 @@ def _level2(r: dict) -> str:
                    else f"Kept QCF below {day}.")
     if kept is not None:
         out.append(f"Kept {kept} of {_records(total)}{_share(kept, total)}.")
+    out += _rejections(r.get('quality_rejections'))
     return ' '.join(out)
+
+
+def _day_night(c: dict, name: str) -> str:
+    """``n`` or ``n (day a, night b)`` for the counts ``name``, ``name_day``, ``name_night``."""
+    text = str(c.get(name))
+    if f'{name}_day' in c and f'{name}_night' in c:
+        text += f" (day {c[f'{name}_day']}, night {c[f'{name}_night']})"
+    return text
+
+
+def _rejections(q: dict | None) -> list[str]:
+    """Records failed per Level 2 test and rejected by the QCF."""
+    if not q:
+        return []
+    out = []
+    tests = q.get('tests') or {}
+    if tests:
+        out.append("Failed per test: " + ', '.join(
+            f"{name} {_day_night(c, 'fail')}" for name, c in tests.items()) + '.')
+    if q.get('rejected') is not None:
+        out.append(f"QCF rejected {_day_night(q, 'rejected')} of {q.get('measured')} "
+                   f"measured records{_share(q.get('rejected'), q.get('measured'))}.")
+    return out
 
 
 def _level31(r: dict) -> str:
@@ -93,6 +117,12 @@ def _level32(r: dict) -> str:
         day, night = h.get('n_sigma_daytime'), h.get('n_sigma_nighttime')
         sigma = _num(day) if day == night else f"{_num(day)} (day), {_num(night)} (night)"
         out.append(f"Hampel window {_window(h.get('window_length'), r)}, n_sigma {sigma}.")
+    st = o.get('spike_test')
+    if st:
+        sizes = ', '.join(f"{k} SD {v:.0%}" for k, v in (st.get('by_size') or {}).items())
+        out.append(f"Spike test: {st['n_found']} of {st['n_spikes']} synthetic spikes found "
+                   f"({st['n_found'] / st['n_spikes']:.0%}" + (f"; {sizes}" if sizes else '')
+                   + f"), {_records(st['removed_real'])} of the real data removed.")
     fluxcol = (r.get('site') or {}).get('fluxcol')
     manual = [d for d in r.get('decisions') or [] if d.get('variable') == fluxcol]
     if manual:
@@ -166,6 +196,36 @@ def _year_sums(b: dict) -> str:
     return ', '.join(parts)
 
 
+_SPLIT_NAMES = {'gaps': 'artificial gaps', 'random': 'random records'}
+
+
+def _score(value) -> str:
+    return f"{value:.3g}" if isinstance(value, (int, float)) else '-'
+
+
+def _scores(r: dict, labels: list) -> list[str]:
+    """Held-out test scores of the ML methods for the scenarios in ``labels``."""
+    out = []
+    for method, m in (r.get('gapfilling_scores') or {}).items():
+        scenarios = m.get('scenarios') or {}
+        parts = []
+        for label in [k for k in labels if k in scenarios] or list(scenarios)[:1]:
+            s = scenarios[label]
+            years = [f"{y} R2 {_score(v.get('r2'))}, RMSE {_score(v.get('rmse'))}, "
+                     f"n {v.get('n_test', '-')}" for y, v in (s.get('years') or {}).items()]
+            text = f"{label} {'; '.join(years)}"
+            a = s.get('all')
+            if a:
+                text += (f"; all years RMSE {_score(a.get('rmse'))}, bias {_score(a.get('bias'))}, "
+                         f"n {a.get('n_test')}")
+            parts.append(text)
+        split = _SPLIT_NAMES.get(m.get('test_split'), m.get('test_split'))
+        if parts:
+            out.append(f"{_GAPFILL_NAMES.get(method, method)} test scores ({split}): "
+                       f"{'. '.join(parts)}.")
+    return out
+
+
 def _level41(r: dict) -> str:
     g = r.get('gapfilling') or {}
     main = r.get('gapfill_main')
@@ -191,6 +251,7 @@ def _level41(r: dict) -> str:
     if ref:
         out.append(f"{ref.get('label')} is {ref.get('scenario')} "
                    f"(percentile {_num(ref.get('percentile'))}).")
+    out += _scores(r, labels)
     outname = (r.get('site') or {}).get('outname')
     b = (r.get('budget') or {}).get(outname)
     if b:
@@ -206,6 +267,30 @@ def _level41(r: dict) -> str:
     return ' '.join(out)
 
 
+def _windows(w: dict | None, labels: list, kind: str) -> list[str]:
+    """Fit windows per year: accepted, rejected and skipped, and the days
+    removed after a broken fit."""
+    if not w:
+        return []
+    out = []
+    for label in [k for k in labels if k in w] or list(w)[:1]:
+        parts = []
+        for year, y in w[label].items():
+            text = str(year)
+            if 'windows' in y:
+                text += (f" {y['accepted']} of {y['windows']} accepted, {y['rejected']} rejected, "
+                         f"{y['skipped']} skipped")
+            removed = y.get('removed_days')
+            if removed:
+                days = ', '.join(f'{b}-{e}' for b, e in removed)
+                text += f" (days removed after a broken fit: {days})"
+            if text != str(year):
+                parts.append(text)
+        if parts:
+            out.append(f"{kind} {label}: {'; '.join(parts)}.")
+    return out
+
+
 def _level42(r: dict) -> str:
     p = r.get('partitioning') or {}
     out = []
@@ -218,6 +303,9 @@ def _level42(r: dict) -> str:
         if v.get('reference'):
             text += f", REF {v['reference']}"
         out.append(f"Variant {text}.")
+        kind = 'E0 windows' if variant.startswith('nt_') else 'Light-response windows'
+        out += _windows((r.get('partitioning_windows') or {}).get(variant), _main_labels(r),
+                        kind)
     budget = r.get('budget') or {}
     for var in ('GPP', 'RECO'):
         b = budget.get(var)

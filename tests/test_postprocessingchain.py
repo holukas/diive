@@ -1732,7 +1732,8 @@ class TestStorageScreening(unittest.TestCase):
         df.loc[spike, 'SC_SINGLE'] = 500.0
         data = init_flux_data(df=df, fluxcol='FC', site_lat=46.583056, site_lon=9.790639, utc_offset=1)
         data = run_level2(data, ssitc={'apply': True, 'setflag_timeperiod': None})
-        data31 = run_level31(data, screen_storage_term=True)
+        # Without the outlier screen, which would remove the 500 first (out of range).
+        data31 = run_level31(data, screen_storage_term=True, screen_storage_outliers=False)
         self.assertIn(spike, data31.levels.level31.storage_outliers_)
 
 
@@ -2572,6 +2573,42 @@ mds_vpd = "VPD_kPa"
     def tearDown(self):
         self._tmp.cleanup()
 
+    def test_set_decision_file(self):
+        from diive.flux.postprocessingchain.site import read_site_file, set_decision_file
+        site = self.tmp / 'site.toml'
+        text = self.site_text.replace('[input]\n', '[input]\n# input files\n')
+        site.write_bytes(text.replace('\n', '\r\n').encode('utf-8'))
+        (self.tmp / 'decisions.toml').write_text('', encoding='utf-8')
+        (self.tmp / 'sub').mkdir()
+        (self.tmp / 'sub' / 'other.toml').write_text('', encoding='utf-8')
+
+        # New key: added to [input], before [input.derived]. Comments and line ends stay.
+        self.assertEqual(set_decision_file(site, self.tmp / 'decisions.toml'), 'decisions.toml')
+        raw = site.read_bytes().decode('utf-8')
+        self.assertNotIn('\n', raw.replace('\r\n', ''))
+        lines = raw.split('\r\n')
+        self.assertIn('# input files', lines)
+        self.assertLess(lines.index('decisions = "decisions.toml"'), lines.index('[input.derived]'))
+        self.assertEqual(read_site_file(site).decisions, (self.tmp / 'decisions.toml').resolve())
+
+        # Existing key: its line changes, the path is relative to the site file.
+        self.assertEqual(set_decision_file(site, self.tmp / 'sub' / 'other.toml'),
+                         'sub/other.toml')
+        raw = site.read_bytes().decode('utf-8')
+        self.assertEqual(raw.count('decisions ='), 1)
+        self.assertIn('decisions = "sub/other.toml"', raw)
+
+        # A decision file that does not exist: error, file unchanged.
+        before = site.read_bytes()
+        with self.assertRaises(ValueError):
+            set_decision_file(site, self.tmp / 'missing.toml')
+        self.assertEqual(site.read_bytes(), before)
+
+        # None removes the key.
+        self.assertIsNone(set_decision_file(site, None))
+        self.assertNotIn('decisions', site.read_bytes().decode('utf-8'))
+        self.assertIsNone(read_site_file(site).decisions)
+
     def _site(self, text=None, name='CH-AWS.toml'):
         path = self.tmp / name
         path.write_text(text if text is not None else self.site_text, encoding='utf-8')
@@ -2655,7 +2692,7 @@ mds_vpd = "VPD_kPa"
         self.assertIn('Reichstein, M. et al. (2005)', report)
         self.assertIn('MISSING', record['quality_tests'])
         self.assertEqual(record['storage']['storage_col'], 'SC_SINGLE')
-        self.assertEqual(record['outliers']['tests'], ['OUTLIER_HAMPEL'])
+        self.assertEqual(record['outliers']['tests'], ['OUTLIER_ABSLIM', 'OUTLIER_HAMPEL'])
         self.assertEqual(record['outliers']['hampel']['n_sigma_daytime'], 5.5)
         self.assertEqual(record['site']['time_resolution_minutes'], 30)
         self.assertIn('Hampel filter on the double differences of the flux', report)
@@ -2681,7 +2718,8 @@ mds_vpd = "VPD_kPa"
         self.assertEqual((d['variable'], d['reason'], d['decided']),
                          ('FC', 'window dirty', '2021-07-08'))
         self.assertGreater(d['n_records'], 0)
-        self.assertEqual(record['outliers']['tests'], ['OUTLIER_MANUAL', 'OUTLIER_HAMPEL'])
+        self.assertEqual(record['outliers']['tests'],
+                         ['OUTLIER_MANUAL', 'OUTLIER_ABSLIM', 'OUTLIER_HAMPEL'])
         self.assertIn('hampel', record['outliers'])
         report = (folder / 'report.md').read_text(encoding='utf-8')
         self.assertIn('| FC | 2021-07-05 to 2021-07-06 | remove |', report)
@@ -3451,6 +3489,145 @@ class TestMethodsText(unittest.TestCase):
 
 
 
+class TestRecordDiagnostics(unittest.TestCase):
+    """Level 2 rejections, ML test scores and partitioning fit windows in the
+    run record, checked against the level objects. The example month is moved
+    to January, so the ONEFlux daytime method reports the parameters of every
+    accepted window (it places them by position in the year)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import matplotlib
+        matplotlib.use('Agg')
+        import warnings
+        import pandas as pd
+        from diive.configs.exampledata import load_exampledata_EDDYPRO_FLUXNET_CSV_30MIN
+        from diive.core.ml.feature_engineer import FeatureEngineer
+        from diive.flux.postprocessingchain import (
+            init_flux_data, run_level2, run_level31, make_level32_detector, run_level32,
+            run_level33_constant_ustar, run_level41_xgb, run_level42_daytime_oneflux,
+            run_level42_daytime_reddyproc, run_level42_nighttime_oneflux,
+            run_level42_nighttime_reddyproc, run_record)
+
+        df, _ = load_exampledata_EDDYPRO_FLUXNET_CSV_30MIN()
+        df = df.drop(columns=[c for c in ('SW_IN_POT', 'DAYTIME', 'NIGHTTIME') if c in df.columns])
+        df['TA_F'] = df['TA_1_1_1'].bfill()
+        df['SW_IN_F'] = df['SW_IN_1_1_1'].bfill()
+        df['VPD_F'] = df['VPD_EP'].bfill().multiply(0.1)  # hPa -> kPa
+        df.index = df.index - (df.index[0] - pd.Timestamp('2021-01-01 00:15'))
+        df.index.freq = '30min'
+        data = init_flux_data(df=df, fluxcol='FC', site_lat=46.583056, site_lon=9.790639,
+                              utc_offset=1)
+        data = run_level2(data, ssitc={'apply': True, 'setflag_timeperiod': None},
+                          gas_completeness={'apply': True},
+                          spectral_correction_factor={'apply': True})
+        data = run_level31(data, gapfill_storage_term=True)
+        data, sod = make_level32_detector(data)
+        sod.flag_outliers_abslim_test(minval=-50, maxval=50, showplot=False, verbose=False)
+        sod.addflag()
+        data = run_level32(data, outlier_detector=sod)
+        data = run_level33_constant_ustar(data, thresholds=[0.1], threshold_labels=['CUT_50'],
+                                          showplot=False, verbose=False)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            data = run_level41_xgb(data, features=['TA_F', 'SW_IN_F', 'VPD_F'],
+                                   engineer=FeatureEngineer(target_col='x',
+                                                            vectorize_timestamps=True),
+                                   n_estimators=20)
+            drivers = dict(ta_f='TA_F', sw_in_f='SW_IN_F', vpd_f='VPD_F', verbose=0)
+            data = run_level42_daytime_oneflux(data, ta='TA_1_1_1', sw_in='SW_IN_1_1_1',
+                                               **drivers)
+            data = run_level42_daytime_reddyproc(data, **drivers)
+            for func in (run_level42_nighttime_oneflux, run_level42_nighttime_reddyproc):
+                data = func(data, ta='TA_1_1_1', sw_in='SW_IN_1_1_1', ta_f='TA_F',
+                            gapfill_method='xgb', verbose=0)
+        cls.data = data
+        cls.record = run_record(data)
+
+    def test_quality_rejections(self):
+        qcf = self.data.levels.level2_qcf
+        flags = qcf.flags
+        measured = flags[qcf.series_name].notna()
+        night = qcf.nighttime == 1
+        q = self.record['quality_rejections']
+        self.assertEqual(q['measured'], int(measured.sum()))
+        self.assertEqual(q['rejected'], int((measured & (qcf.flagqcf == 2)).sum()))
+        self.assertEqual(q['rejected_night'],
+                         int((measured & (qcf.flagqcf == 2) & night).sum()))
+        self.assertEqual(q['rejected_day'] + q['rejected_night'], q['rejected'])
+        self.assertEqual(list(q['tests']), ['SSITC', 'COMPLETENESS', 'SCF'])
+        ssitc = flags['FLAG_L2_FC_SSITC_TEST']
+        t = q['tests']['SSITC']
+        self.assertEqual(t['fail'], int((measured & (ssitc == 2)).sum()))
+        self.assertEqual(t['warn'], int((measured & (ssitc == 1)).sum()))
+        self.assertEqual(t['fail_night'], int((measured & (ssitc == 2) & night).sum()))
+        self.assertGreater(t['fail'], 0)
+
+    def test_gapfilling_scores(self):
+        model = self.data.levels.level41_xgb['CUT_50']
+        s = self.record['gapfilling_scores']
+        self.assertEqual(list(s), ['xgb'])
+        self.assertEqual(s['xgb']['test_split'], model.test_split)
+        self.assertEqual(s['xgb']['test_split'], 'gaps')
+        year = s['xgb']['scenarios']['CUT_50']['years']['2021']
+        key = next(k for k in model.scores_traintest_ if str(k) == '2021')
+        source = model.scores_traintest_[key]
+        for k in ('r2', 'rmse', 'mae'):
+            self.assertEqual(year[k], source[k])
+        test_df = model.results_yearly_[key].test_df
+        self.assertEqual(year['n_test'], int(test_df[model.target_col].notna().sum()))
+        row = model.scores_traintest_by_class_.loc[('all', 'all')]
+        a = s['xgb']['scenarios']['CUT_50']['all']
+        self.assertEqual(a['n_test'], int(row['n']))
+        self.assertEqual(a['bias'], float(row['bias']))
+        self.assertEqual(a['rmse'], float(row['RMSE']))
+
+    def test_partitioning_windows(self):
+        w = self.record['partitioning_windows']
+        self.assertEqual(set(w), {'dt_of', 'dt_rp', 'nt_of', 'nt_rp'})
+        for variant in w:
+            inst = getattr(self.data.levels, f'level42_{variant}')['CUT_50']
+            y = dict(w[variant]['CUT_50']['2021'])
+            removed = y.pop('removed_days', None)
+            self.assertEqual(y, inst.window_counts[2021])
+            self.assertEqual(y['windows'], y['skipped'] + y['rejected'] + y['accepted'])
+            self.assertGreater(y['accepted'], 0)
+            if variant == 'dt_of':
+                self.assertEqual(removed, [list(r) for r in inst.removed_days[2021]])
+        # The daytime methods report the parameters of an accepted window at
+        # its central record. ONEFlux accepts windows whose central record is
+        # after the last record, and reports nothing for them.
+        inst = self.data.levels.level42_dt_rp['CUT_50']
+        self.assertEqual(inst.window_counts[2021]['accepted'],
+                         int(inst.results['BETA_DT_RP'].notna().sum()))
+        inst = self.data.levels.level42_dt_of['CUT_50']
+        self.assertGreaterEqual(inst.window_counts[2021]['accepted'],
+                                int(inst.results['BETA_DT_OF'].notna().sum()))
+        # ONEFlux daytime: 182 windows per year, also for one month of data.
+        self.assertEqual(w['dt_of']['CUT_50']['2021']['windows'], 182)
+        # REddyProc daytime: one month gives 15 windows of 4 days, 2 days apart.
+        self.assertEqual(w['dt_rp']['CUT_50']['2021']['windows'], 15)
+
+    def test_summary(self):
+        from diive.flux.postprocessingchain.summary import level_summary
+        text = dict(level_summary(self.record))
+        q = self.record['quality_rejections']
+        ssitc = q['tests']['SSITC']
+        self.assertIn(f"SSITC {ssitc['fail']} (day {ssitc['fail_day']}, "
+                      f"night {ssitc['fail_night']})", text['L2'])
+        self.assertIn(f"QCF rejected {q['rejected']}", text['L2'])
+        year = self.record['gapfilling_scores']['xgb']['scenarios']['CUT_50']['years']['2021']
+        self.assertIn(f"XGBoost test scores (artificial gaps): CUT_50 2021 R2 "
+                      f"{year['r2']:.3g}, RMSE {year['rmse']:.3g}, n {year['n_test']}",
+                      text['L4.1'])
+        y = self.record['partitioning_windows']['dt_of']['CUT_50']['2021']
+        self.assertIn(f"Light-response windows CUT_50: 2021 {y['accepted']} of 182 accepted, "
+                      f"{y['rejected']} rejected, {y['skipped']} skipped", text['L4.2'])
+        y = self.record['partitioning_windows']['nt_rp']['CUT_50']['2021']
+        self.assertIn(f"E0 windows CUT_50: 2021 {y['accepted']} of {y['windows']} accepted",
+                      text['L4.2'])
+
+
 class TestCompareRecords(unittest.TestCase):
     """compare_records lists what changed between two run records."""
 
@@ -3491,6 +3668,25 @@ class TestCompareRecords(unittest.TestCase):
         self.assertIn('FC  config.mds_mode: default -> "oneflux"', text)
         self.assertIn('FC  preset: missing -> "diive"', text)
         self.assertIn('FC  records.L3.3.CUT_50: 600 -> 590', text)
+
+    def test_changes_of_rejections_scores_and_windows(self):
+        from diive.flux.postprocessingchain import RecordChange, compare_records
+
+        def rec(fail, rmse, accepted):
+            return self._rec(
+                quality_rejections={'rejected': 30, 'tests': {'SSITC': {'fail': fail}}},
+                gapfilling_scores={'xgb': {'test_split': 'gaps', 'scenarios': {
+                    'CUT_50': {'years': {'2021': {'rmse': rmse, 'n_test': 177}}}}}},
+                partitioning_windows={'dt_of': {'CUT_50': {'2021': {
+                    'accepted': accepted, 'windows': 182, 'removed_days': []}}}})
+
+        self.assertEqual(compare_records(rec(30, 4.7, 150), rec(30, 4.7, 150)), [])
+        self.assertEqual(compare_records(rec(30, 4.7, 150), rec(31, 4.8, 149)), [
+            RecordChange('FC', 'gapfilling_scores.xgb.scenarios.CUT_50.years.2021.rmse',
+                         4.7, 4.8),
+            RecordChange('FC', 'partitioning_windows.dt_of.CUT_50.2021.accepted', 150, 149),
+            RecordChange('FC', 'quality_rejections.tests.SSITC.fail', 30, 31),
+        ])
 
     def test_files_and_fluxes(self):
         import json

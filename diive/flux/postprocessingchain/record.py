@@ -4,9 +4,10 @@ POSTPROCESSINGCHAIN.RECORD: RUN RECORD AND METHODS TEXT
 
 A run record says how a chain result was made: software versions, input file
 hashes, site settings, the ``FluxConfig`` and preset, record counts per
-level, the quality tests, the storage and outlier settings, the u* thresholds,
-the gap-filling settings with their random seeds, the main gap-filling
-method and the partitioning variants. :func:`run_record` reads it from a finished :class:`FluxLevelData`, so
+level, the quality tests and the records they rejected, the storage and
+outlier settings, the u* thresholds, the gap-filling settings with their
+random seeds and test scores, the main gap-filling method and the
+partitioning variants with their fit windows. :func:`run_record` reads it from a finished :class:`FluxLevelData`, so
 it works for ``run_chain`` and for composable pipelines. The record is a
 JSON-safe dict. :func:`run_site` writes it to ``record.json`` in the result
 folder.
@@ -166,20 +167,59 @@ def _time_resolution(index) -> int | None:
     return int(round(pd.Series(index).diff().median().total_seconds() / 60))
 
 
+def _test_name(col) -> str:
+    """Short name of a Level 2 test flag (``FLAG_L2_FC_SSITC_TEST`` -> ``'SSITC'``)."""
+    name = str(col)
+    m = re.search(r'_(VM97_[A-Z_]+?_[HS]F|SIGNAL_STRENGTH|SSITC|COMPLETENESS|SCF|MISSING)'
+                  r'_TEST$', name)
+    return m.group(1) if m else name
+
+
 def _quality_tests(levels) -> list[str]:
     """Level 2 tests, from the flag names (``FLAG_L2_FC_SSITC_TEST`` -> ``'SSITC'``)."""
     lv = levels.level2
     if lv is None:
         return []
-    out = []
-    for col in lv.results.columns:
-        name = str(col)
-        if not name.endswith('_TEST'):
-            continue
-        m = re.search(r'_(VM97_[A-Z_]+?_[HS]F|SIGNAL_STRENGTH|SSITC|COMPLETENESS|SCF|MISSING)'
-                      r'_TEST$', name)
-        out.append(m.group(1) if m else name)
+    return [_test_name(col) for col in lv.results.columns if str(col).endswith('_TEST')]
+
+
+def _period_counts(mask: pd.Series, day, night, name: str) -> dict:
+    """``{name: n, name_day: n, name_night: n}``, day and night only if the flags are known."""
+    out = {name: int(mask.sum())}
+    if isinstance(day, pd.Series):
+        out[f'{name}_day'] = int((mask & (day.reindex(mask.index) == 1)).sum())
+    if isinstance(night, pd.Series):
+        out[f'{name}_night'] = int((mask & (night.reindex(mask.index) == 1)).sum())
     return out
+
+
+def _quality_rejections(levels) -> dict | None:
+    """Records flagged per Level 2 test and rejected by the Level 2 QCF.
+
+    Counts are measured records (a flux value exists), from the flags of the
+    Level 2 QCF. ``fail`` is flag 2, ``warn`` flag 1. The missing-values test
+    flags only missing records, so it is left out.
+    """
+    qcf = levels.level2_qcf
+    if qcf is None:
+        return None
+    flags = qcf.flags
+    measured = flags[qcf.series_name].notna()
+    day, night = qcf.daytime, qcf.nighttime
+    tests = {}
+    for col in flags.columns:
+        name = str(col)
+        if not (name.startswith('FLAG_') and name.endswith('_TEST')):
+            continue
+        short = _test_name(col)
+        if short == 'MISSING':
+            continue
+        flag = flags[col]
+        tests[short] = {**_period_counts(measured & (flag == 2), day, night, 'fail'),
+                        **_period_counts(measured & (flag == 1), day, night, 'warn')}
+    return {**_period_counts(measured, day, night, 'measured'),
+            **_period_counts(measured & (qcf.flagqcf == 2), day, night, 'rejected'),
+            'tests': tests}
 
 
 def _storage(levels) -> dict | None:
@@ -207,7 +247,25 @@ _HAMPEL_KEYS = ('window_length', 'n_sigma', 'n_sigma_daytime', 'n_sigma_nighttim
                 'use_differencing', 'separate_day_night', 'repeat')
 
 
-def _outliers(levels, config) -> dict | None:
+def _spike_test(data, config) -> dict | None:
+    """Share of synthetic spikes the Level 3.2 Hampel settings find (#462), or None.
+
+    ``spike_test`` with its defaults: spikes of 3 to 10 robust SDs of the double
+    differences, 1 % of the records, fixed seed. The record keeps the rates per
+    size class and the real records the settings remove.
+    """
+    from diive.flux.postprocessingchain.spiketest import spike_test
+    result = spike_test(data, config=config)
+    if not len(result.spikes):
+        return None
+    return {'n_spikes': len(result.spikes), 'n_found': int(result.spikes['found'].sum()),
+            'by_size': {f"{iv.left:g}-{iv.right:g}": row['rate']
+                        for iv, row in result.by_size.iterrows() if row['n'] > 0},
+            'removed_real': result.removed_real, 'records': result.records}
+
+
+def _outliers(data, config) -> dict | None:
+    levels = data.levels
     sod = levels.level32
     if sod is None:
         return None
@@ -218,8 +276,10 @@ def _outliers(levels, config) -> dict | None:
     out = {'tests': tests}
     # The detector keeps no settings per test: they are known only for the
     # Hampel step of run_chain, from the FluxConfig. The manual removal test of
-    # the decision log can come before it.
-    if config is not None and tests in (['OUTLIER_HAMPEL'], ['OUTLIER_MANUAL', 'OUTLIER_HAMPEL']):
+    # the decision log and the absolute limits of FluxIT can come before it.
+    if config is not None and tests in (['OUTLIER_HAMPEL'], ['OUTLIER_MANUAL', 'OUTLIER_HAMPEL'],
+                                        ['OUTLIER_ABSLIM', 'OUTLIER_HAMPEL'],
+                                        ['OUTLIER_MANUAL', 'OUTLIER_ABSLIM', 'OUTLIER_HAMPEL']):
         from diive.preprocessing.outlier_detection.stepwiseoutlierdetection import (
             StepwiseOutlierDetection)
         params = inspect.signature(StepwiseOutlierDetection.flag_outliers_hampel_test).parameters
@@ -229,6 +289,7 @@ def _outliers(levels, config) -> dict | None:
         hampel['n_sigma_daytime'] = config.outlier_sigma_daytime or hampel['n_sigma']
         hampel['n_sigma_nighttime'] = config.outlier_sigma_nighttime or hampel['n_sigma']
         out['hampel'] = hampel
+        out['spike_test'] = _spike_test(data, config)
     return _jsonable(out)
 
 
@@ -253,6 +314,32 @@ def _partitioning(data, config) -> dict:
         ref = levels.partitioning_reference.get(variant)
         if ref is not None:
             out[variant]['reference'] = ref.label
+    return _jsonable(out)
+
+
+def _partitioning_windows(levels) -> dict:
+    """Fit windows per Level 4.2 variant, u* scenario and year, with their outcome.
+
+    From the ``window_counts`` of each partitioning backend: ``windows``,
+    ``skipped`` (not fitted, for example too few records), ``rejected`` (no
+    fit, or the parameters were rejected) and ``accepted``. Nighttime
+    variants count the short-term E0 windows, daytime variants the
+    light-response windows. For the ONEFlux daytime variants,
+    ``removed_days`` lists the day ranges ``(begin, end]`` whose measured NEE
+    was removed after a broken fit. An instance without counts (saved by an
+    older diive version) gives an empty dict.
+    """
+    out = {}
+    for variant, instances in levels.level42_variants().items():
+        scenarios = {}
+        for scen, inst in instances.items():
+            counts = getattr(inst, '_window_counts', None) or {}
+            years = {y: dict(c) for y, c in counts.items()}
+            if variant in ('dt_of', 'dt_dv'):
+                for y, ranges in inst.removed_days.items():
+                    years.setdefault(int(y), {})['removed_days'] = [list(r) for r in ranges]
+            scenarios[scen] = years
+        out[variant] = scenarios
     return _jsonable(out)
 
 
@@ -304,6 +391,42 @@ def _gapfilling(levels) -> dict:
     return _jsonable(out)
 
 
+_SCORE_KEYS = ('r2', 'rmse', 'mae')
+
+
+def _ml_scores(model) -> dict:
+    """Held-out test scores of one long-term ML model, per year and for all years."""
+    out = {'years': {}}
+    yearly = model.results_yearly_
+    for year, scores in model.scores_traintest_.items():
+        entry = {k: scores[k] for k in _SCORE_KEYS if k in scores}
+        test_df = getattr(yearly.get(year), 'test_df', None)
+        if test_df is not None:
+            entry['n_test'] = int(test_df[model.target_col].notna().sum())
+        out['years'][year] = entry
+    if model.test_split == 'gaps':
+        # Each test record once, scored by the model of its own year.
+        row = model.scores_traintest_by_class_.loc[('all', 'all')]
+        out['all'] = {'n_test': int(row['n']), 'rmse': float(row['RMSE']),
+                      'mae': float(row['MAE']), 'bias': float(row['bias'])}
+    return out
+
+
+def _gapfilling_scores(levels) -> dict:
+    """Held-out test scores per Level 4.1 ML method and u* scenario.
+
+    MDS has no held-out test scores, so it is not in the result.
+    """
+    out = {}
+    for method, instances in levels.level41_methods().items():
+        if method == 'mds':
+            continue
+        first = next(iter(instances.values()))
+        out[method] = {'test_split': first.test_split,
+                       'scenarios': {s: _ml_scores(m) for s, m in instances.items()}}
+    return _jsonable(out)
+
+
 def run_record(data, config=None, preset: str | None = None, inputs=None) -> dict:
     """Record of how a chain result was made, as a JSON-safe dict.
 
@@ -323,11 +446,22 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         Dict with the keys ``record_version``, ``created``, ``software``,
         ``inputs``, ``site``, ``roles`` (driver roles of ``init_flux_data``),
         ``preset``, ``config``, ``levels``,
-        ``records``, ``quality_tests`` (Level 2), ``storage`` (Level 3.1),
+        ``records``, ``quality_tests`` (Level 2), ``quality_rejections``
+        (Level 2: measured records, records failed and warned per test and
+        records rejected by the QCF, by day and night where the flags allow
+        it), ``storage`` (Level 3.1),
         ``outliers`` (Level 3.2), ``ustar`` (Level 3.3), ``gapfilling`` (per
-        Level 4.1 method), ``gapfill_main`` (the main gap-filling method, see
+        Level 4.1 method), ``gapfilling_scores`` (held-out test scores of the
+        ML methods per u* scenario: per year R², RMSE, MAE and the test
+        records of the year's model, which are the test records of the year
+        and its neighbouring years, and with ``test_split='gaps'`` the RMSE,
+        MAE and bias of all years, each test record once. MDS has no
+        held-out scores and is not in it), ``gapfill_main`` (the main
+        gap-filling method, see
         :meth:`~diive.flux.postprocessingchain.container.FluxLevelData.main_gapfill_method`),
-        ``partitioning`` (per Level 4.2 variant) and
+        ``partitioning`` (per Level 4.2 variant), ``partitioning_windows``
+        (fit windows per variant, u* scenario and year: skipped, rejected and
+        accepted, and the days removed after a broken ONEFlux fit) and
         ``decisions`` (manual decisions of the decision log, with the records
         they changed), ``budget`` (annual sums with their range and the shares per source,
         see :func:`~diive.flux.postprocessingchain.budget.chain_budgets`). A
@@ -365,12 +499,15 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         'levels': list(data.level_ids),
         'records': records,
         'quality_tests': _quality_tests(levels),
+        'quality_rejections': _quality_rejections(levels),
         'storage': _storage(levels),
-        'outliers': _outliers(levels, config),
+        'outliers': _outliers(data, config),
         'ustar': _ustar(levels),
         'gapfilling': _gapfilling(levels),
+        'gapfilling_scores': _gapfilling_scores(levels),
         'gapfill_main': data.main_gapfill_method(),
         'partitioning': _partitioning(data, config),
+        'partitioning_windows': _partitioning_windows(levels),
         'decisions': _decisions(meta),
         'budget': {var: b.to_dict() for var, b in chain_budgets(data).items()},
     }
@@ -795,8 +932,9 @@ def compare_records(old, new) -> list[RecordChange]:
 
     Compares every value of the records: versions, input file hashes, site
     settings, preset, ``FluxConfig`` fields, levels, record counts, quality
-    tests, storage, outlier and u* settings, thresholds, seeds, gap-filling
-    and partitioning. Fluxes are matched by name. The time a record was
+    tests and the records they rejected, storage, outlier and u* settings,
+    thresholds, seeds, gap-filling with its test scores, and partitioning
+    with its fit windows. Fluxes are matched by name. The time a record was
     created is not compared.
 
     Args:
