@@ -272,7 +272,7 @@ def read_site_file(path) -> SiteFile:
                              f"(relative to {path.parent}).")
 
     init = _table(raw, 'init', where)
-    _check_keys(init, [k for k in _init_defaults() if k not in ('roles', 'decisions')],
+    _check_keys(init, [k for k in _init_defaults() if k not in ('roles', 'decisions', 'derived')],
                 f"{where} [init]")
     roles = None
     if 'roles' in raw:
@@ -1188,7 +1188,8 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
             try:
                 data = init_flux_data(df=df, fluxcol=name, site_lat=site.lat,
                                       site_lon=site.lon, utc_offset=site.utc_offset,
-                                      roles=site.roles, decisions=site.decisions, **site.init)
+                                      roles=site.roles, decisions=site.decisions,
+                                      derived=site.derived, **site.init)
                 roles, decisions = data.meta.roles, data.meta.decisions
                 prep = prepare_chain(data, spec.config, until=until)
                 levels, steps = tuple(prep['levels']), tuple(_steps(prep, data))

@@ -31,6 +31,7 @@ def init_flux_data(
         ustarcol: str | None = None,
         roles=None,
         decisions=None,
+        derived=None,
         **legacy,
 ) -> FluxLevelData:
     """
@@ -93,8 +94,15 @@ def init_flux_data(
             Removals of the flux are applied as the first Level 3.2 test
             (manual removal, by ``make_level32_detector``), so they show in
             the flags. A ``set_value`` decision on the flux is not allowed.
+            A decision on a column also changes the columns calculated from it:
+            the converted column of a role (``VPD_F_kPa`` from ``VPD_F``) and
+            the columns in ``derived``.
             The decisions and the records they change are kept in
             ``data.meta.decisions``.
+        derived: Optional columns of ``df`` that were calculated from another
+            column, as in ``[input.derived]`` of a site file: ``{name:
+            {'from': column, 'factor': ..., 'offset': ...}}``. Used only to
+            apply ``decisions`` to them. They are not calculated here.
 
     Returns:
         FluxLevelData ready to be passed to run_level2().
@@ -253,7 +261,12 @@ def init_flux_data(
         if bad:
             raise ValueError(f"Decision on the flux {fluxcol!r}: only action 'remove' is "
                              f"allowed, got {bad[0].action!r} ({bad[0].start} to {bad[0].end}).")
-        full_df, applied_other = log.apply(full_df, skip=(fluxcol,))
+        # The converted and derived columns exist already, and the levels read them.
+        from diive.flux.postprocessingchain.roles import role_links
+        links = role_links(matched)
+        for name, spec in (derived or {}).items():
+            links.setdefault(spec['from'], []).append((name, spec['factor'], spec['offset']))
+        full_df, applied_other = log.apply(full_df, skip=(fluxcol,), linked=links)
         applied_flux = log.count(full_df, fluxcol)
         order = {id(a.decision): a for a in applied_other + applied_flux}
         applied = tuple(order[id(d)] for d in log.decisions)

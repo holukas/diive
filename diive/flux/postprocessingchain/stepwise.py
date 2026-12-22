@@ -414,7 +414,7 @@ def open_flux(site, name: str, df, outdir, *, first: str = 'L2',
     folder = chain_folder(outdir, name)
     start = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
                            utc_offset=site.utc_offset, roles=site.roles,
-                           decisions=site.decisions, **site.init)
+                           decisions=site.decisions, derived=site.derived, **site.init)
     plan = _quiet_prepare(start, spec.config, None, stop)['levels']
     if first not in plan:
         raise LevelNotInSettingsError(
@@ -474,7 +474,7 @@ def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
                                f"Run again from L2.")
     start = init_flux_data(df=df, fluxcol=run.name, site_lat=site.lat, site_lon=site.lon,
                            utc_offset=site.utc_offset, roles=site.roles,
-                           decisions=site.decisions, **site.init)
+                           decisions=site.decisions, derived=site.derived, **site.init)
     plan = _quiet_prepare(start, spec.config, None, stop)['levels']
     if rerun and level not in plan:
         raise ValueError(f"{run.name}: the settings do not run {level}. Levels with these "

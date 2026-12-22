@@ -1,5 +1,5 @@
 """Tests for settings of the flux chain that depend on the flux: partitioning only for
-CO2 (L493), the random forest limits (L494)."""
+CO2 (L493), the random forest limits (L494), decisions on converted drivers (L497)."""
 import json
 import tempfile
 import unittest
@@ -82,6 +82,70 @@ class TestPartitioningOnlyCO2(unittest.TestCase):
             self.assertEqual(records(), before)
             with self.assertRaisesRegex(ValueError, 'LE: the settings do not run L4.2'):
                 run_site(site, outdir=out, figures=False, level='L4.2', fluxes=['LE'])
+
+
+class TestDecisionsOnCalculatedColumns(unittest.TestCase):
+    """A decision on a column also changes the columns calculated from it."""
+
+    DAY = {'start': '2021-07-03', 'end': '2021-07-03', 'reason': 'test'}
+
+    def _full(self, log, **kw):
+        from diive.flux.postprocessingchain import init_flux_data
+        df = _eddypro_input()
+        df['VPD_F'] = df['VPD_EP']
+        df['VPD_X'] = df['VPD_EP'] * 0.1 + 2
+        data = init_flux_data(df=df, fluxcol='FC', site_lat=46.583056, site_lon=9.790639,
+                              utc_offset=1, decisions=log, **kw)
+        self.assertEqual([a.n_records for a in data.meta.decisions if a.n_records is None], [])
+        return data.full_df
+
+    def test_remove_and_set_value(self):
+        from diive.flux.postprocessingchain import DecisionLog, Roles
+        kw = {'roles': Roles.fluxnet(),
+              'derived': {'VPD_X': {'from': 'VPD_F', 'factor': 0.1, 'offset': 2.0}}}
+        before = self._full(DecisionLog(), **kw)
+        day = before.index.normalize() == '2021-07-03'
+        self.assertGreater(before.loc[day, 'VPD_F_kPa'].notna().sum(), 0)
+
+        after = self._full(DecisionLog().add('VPD_F', 'remove', **self.DAY), **kw)
+        for col in ('VPD_F', 'VPD_F_kPa', 'VPD_X'):
+            self.assertTrue(after.loc[day, col].isna().all(), col)
+            self.assertTrue(after.loc[~day, col].equals(before.loc[~day, col]), col)
+        self.assertTrue(after['VPD_EP'].equals(before['VPD_EP']))
+
+        after = self._full(DecisionLog().add('VPD_F', 'set_value', value=5, **self.DAY), **kw)
+        for col, value in (('VPD_F', 5), ('VPD_F_kPa', 0.5), ('VPD_X', 2.5)):
+            self.assertTrue((after.loc[day, col] - value).abs().max() < 1e-12, col)
+
+        # A decision on the calculated column itself does not change its source
+        after = self._full(DecisionLog().add('VPD_F_kPa', 'remove', **self.DAY), **kw)
+        self.assertTrue(after.loc[day, 'VPD_F_kPa'].isna().all())
+        self.assertTrue(after['VPD_F'].equals(before['VPD_F']))
+
+    def test_site_file_with_derived_column(self):
+        """A role on a derived column: the decision goes from the source to both columns."""
+        from diive.configs.exampledata import DIR_PATH
+        from diive.flux.postprocessingchain import load_site_input, read_site_file
+        from diive.flux.postprocessingchain.stepwise import open_flux
+        from test_stepwise_run import SITE
+        (csv,) = Path(DIR_PATH).glob('exampledata_EDDYPRO-FLUXNET-CSV-30MIN_CH-AWS_*.csv')
+        text = SITE.format(pattern=csv.as_posix()).replace(
+            '[input.derived]', 'decisions = "decisions.toml"\n\n[input.derived]')
+        text = text.replace('[flux.FC]', '[roles]\nvpd_f = { column = "VPD_kPa", unit = "hPa" }'
+                                         '\n\n[flux.FC]')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'site.toml'
+            path.write_text(text, encoding='utf-8')
+            (Path(tmp) / 'decisions.toml').write_text(
+                '[[decision]]\nvariable = "VPD_EP"\naction = "remove"\nstart = "2021-07-03"\n'
+                'end = "2021-07-03"\nreason = "test"\n', encoding='utf-8')
+            site = read_site_file(path)
+            df, _ = load_site_input(site)
+            full = open_flux(site, 'FC', df, Path(tmp) / 'out.diive').data.full_df
+        day = full.index.normalize() == '2021-07-03'
+        for col in ('VPD_EP', 'VPD_kPa', 'VPD_kPa_kPa'):
+            self.assertTrue(full.loc[day, col].isna().all(), col)
+            self.assertGreater(full.loc[~day, col].notna().sum(), 0, col)
 
 
 class TestRandomForestLimits(unittest.TestCase):

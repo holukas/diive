@@ -37,6 +37,7 @@ import dataclasses
 import datetime as dt
 import json
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -204,13 +205,19 @@ class DecisionLog:
             raise ValueError(f"The decision log uses UTC offset {self.utc_offset}, the data "
                              f"{utc_offset}. All timestamps of a dataset must use one offset.")
 
-    def apply(self, df: pd.DataFrame, skip: tuple = ()) -> tuple[pd.DataFrame, tuple]:
+    def apply(self, df: pd.DataFrame, skip: tuple = (),
+              linked: Mapping | None = None) -> tuple[pd.DataFrame, tuple]:
         """Apply the decisions to ``df``, in order.
 
         Args:
             df: Data with a timestamp index. Not changed.
             skip: Variables to leave out (e.g. a flux whose removals are applied
                 as a Level 3.2 test instead).
+            linked: Columns calculated from another column, as ``{column:
+                [(calculated column, factor, offset), ...]}`` with ``calculated
+                = column * factor + offset``. A decision on the column also
+                changes its calculated columns, for example ``VPD_F_kPa`` for a
+                decision on ``VPD_F`` in hPa.
 
         Returns:
             The new data and one :class:`AppliedDecision` per decision that was
@@ -220,6 +227,13 @@ class DecisionLog:
         """
         out = df.copy()
         applied = []
+
+        def assign(variable, mask, value) -> None:
+            out.loc[mask, variable] = value
+            for col, factor, offset in (linked or {}).get(variable, ()):
+                if col in out.columns:
+                    assign(col, mask, value * factor + offset)
+
         for d in self.decisions:
             if d.variable in skip:
                 continue
@@ -230,10 +244,7 @@ class DecisionLog:
                 continue
             mask = d.mask(out.index)
             n = int((mask & out[d.variable].notna().to_numpy()).sum())
-            if d.action == 'remove':
-                out.loc[mask, d.variable] = np.nan
-            else:
-                out.loc[mask, d.variable] = d.value
+            assign(d.variable, mask, np.nan if d.action == 'remove' else d.value)
             if not n:
                 warn(f"Decision on {d.variable!r} ({d.start} to {d.end}) changes no record "
                      f"with data. Check whether it still fits the data.")

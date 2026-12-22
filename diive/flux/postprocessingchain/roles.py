@@ -280,6 +280,17 @@ def add_role_columns(df, matched: tuple[RoleColumn, ...]):
     return df
 
 
+def role_links(matched: tuple[RoleColumn, ...]) -> dict:
+    """The converted columns of :func:`add_role_columns` as ``{column:
+    [(converted column, factor, offset), ...]}``."""
+    links: dict = {}
+    for m in matched:
+        if m.chain_column != m.column:
+            factor, offset = UNITS[ROLE_KINDS[m.role]][m.unit]
+            links.setdefault(m.column, []).append((m.chain_column, factor, offset))
+    return links
+
+
 def config_with_roles(config, roles: tuple[RoleColumn, ...]):
     """Fill the empty column fields of a ``FluxConfig`` from matched roles.
 

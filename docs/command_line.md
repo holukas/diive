@@ -491,7 +491,9 @@ load the levels. A run with `--level` still works if the input files are the sam
 
 The decision file holds manual decisions about the data. Each decision removes a period of a
 variable, or sets the variable to a value. diive applies all decisions again in each run. The
-times are in the time zone of the data. A date without a time covers the full day.
+times are in the time zone of the data. A date without a time covers the full day. A decision on a
+column also changes the columns that diive calculates from it: a column with a converted unit
+(`VPD_F_kPa` from `VPD_F`) and the columns in `[input.derived]`.
 
 ```toml
 [[decision]]
