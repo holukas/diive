@@ -287,6 +287,13 @@ class Hampel(FlagBase):
         # for visualisation. Series over the current cleaned series' index.
         self.last_upper_bound = None
         self.last_lower_bound = None
+        # The same iteration in the space of the test (double differences or values):
+        # the tested values, and per period ('daytime'/'nighttime', or 'all') a frame
+        # with 'center', 'lower' and 'upper' on every tested record. A period's band
+        # also covers the records of the other period, as the limit a record of this
+        # period would get there. Read by HampelDecision.
+        self.last_test_values = None
+        self.last_test_bands = None
 
         # Records left undecided because the local MAD was exactly zero, summed
         # over iterations. Reported after calc() so a degenerate window is visible
@@ -669,6 +676,11 @@ class Hampel(FlagBase):
             self._n_degenerate_scale += int(degenerate.sum())
         return median, mad.where(mad != 0)
 
+    def _band(self, median: Series, mad: Series, n_sigma: float) -> pd.DataFrame:
+        """Band of one period in the space of the test, for ``last_test_bands``."""
+        half = self.k * mad * n_sigma
+        return pd.DataFrame({'center': median, 'lower': median - half, 'upper': median + half})
+
     def _flagtests(self, iteration) -> tuple[DatetimeIndex, DatetimeIndex, int]:
         """Perform tests required for this flag using optimized Pandas operations."""
 
@@ -686,6 +698,9 @@ class Hampel(FlagBase):
         if self.by_time_of_day:
             # Median and MAD from the same time of day; per period only the threshold.
             median, mad = self._time_of_day_median_mad(s_to_test)
+            bands = ({'daytime': self.n_sigma_daytime, 'nighttime': self.n_sigma_nighttime}
+                     if self.separate_day_night else {'all': self.n_sigma})
+            self.last_test_bands = {p: self._band(median, mad, n) for p, n in bands.items()}
             n_sigma = self.n_sigma
             if self.separate_day_night:
                 in_day = self.is_daytime.reindex(s_to_test.index, fill_value=False).to_numpy(dtype=bool)
@@ -707,8 +722,11 @@ class Hampel(FlagBase):
             is_outlier = pd.Series(False, index=s_to_test.index)
             upper_bound = pd.Series(np.nan, index=s_to_test.index)
             lower_bound = pd.Series(np.nan, index=s_to_test.index)
-            for in_period, n_sigma in ((in_day, self.n_sigma_daytime), (in_night, self.n_sigma_nighttime)):
+            self.last_test_bands = {}
+            for name, in_period, n_sigma in (('daytime', in_day, self.n_sigma_daytime),
+                                             ('nighttime', in_night, self.n_sigma_nighttime)):
                 median, mad = self._rolling_median_mad(s_to_test.where(in_period))
+                self.last_test_bands[name] = self._band(median, mad, n_sigma)
                 upper = median + self.k * mad * n_sigma
                 lower = median - self.k * mad * n_sigma
                 is_outlier |= (in_period & ((s_to_test > upper) | (s_to_test < lower))).fillna(False)
@@ -716,11 +734,14 @@ class Hampel(FlagBase):
                 lower_bound = lower_bound.mask(in_period, lower)
         else:
             median, mad = self._rolling_median_mad(s_to_test)
+            self.last_test_bands = {'all': self._band(median, mad, self.n_sigma)}
             upper_bound = median + self.k * mad * self.n_sigma
             lower_bound = median - self.k * mad * self.n_sigma
             # NaN limits (degenerate scale) and NaN test values (differences spanning a
             # gap) both compare False here, i.e. no decision is made for those records.
             is_outlier = ((s_to_test > upper_bound) | (s_to_test < lower_bound)).fillna(False)
+
+        self.last_test_values = s_to_test.copy()
 
         # Expose the per-iteration detection band in DATA units (for visualisation).
         # Raw mode: the bounds already are in data units. Double-differencing mode:

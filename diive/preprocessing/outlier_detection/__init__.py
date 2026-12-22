@@ -14,6 +14,7 @@ from diive.preprocessing.outlier_detection.absolutelimits import (
     AbsoluteLimitsDaytimeNighttime,
 )
 from diive.preprocessing.outlier_detection.hampel import Hampel
+from diive.preprocessing.outlier_detection.hampeldecision import HampelDecision
 from diive.preprocessing.outlier_detection.incremental import zScoreIncrements
 from diive.preprocessing.outlier_detection.localsd import LocalSD
 from diive.preprocessing.outlier_detection.lof import (
@@ -48,6 +49,7 @@ __all__ = [
     'absolute_limits_daytime_nighttime',
     'Hampel',
     'HampelDaytimeNighttime',
+    'HampelDecision',
     'hampel',
     'hampel_daytime_nighttime',
     'zScoreIncrements',

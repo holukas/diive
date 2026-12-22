@@ -23,6 +23,7 @@ from diive.preprocessing.outlier_detection import zScoreIncrements
 from diive.preprocessing.outlier_detection import zScoreRolling
 from diive.preprocessing.outlier_detection.hampel import Hampel
 from diive.preprocessing.outlier_detection.hampel import HampelDaytimeNighttime
+from diive.preprocessing.outlier_detection.hampeldecision import HampelDecision
 
 __all__ = [
     'AbsoluteLimits',
@@ -40,4 +41,5 @@ __all__ = [
     'zScoreRolling',
     'Hampel',
     'HampelDaytimeNighttime',
+    'HampelDecision',
 ]
