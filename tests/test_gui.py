@@ -2721,6 +2721,81 @@ def test_flux_chain_tab_level31(app, configured_site):
                 if "Cannot plot" in t.get_text()]
 
 
+def test_flux_chain_tab_storage_outlier_screen(app, configured_site):
+    # The storage outlier screen follows the library default of the flux (on for FC, off
+    # for LE and H) until the user clicks it. The choice is kept per flux.
+    from diive.gui.tabs.fluxchain import FluxChainTab
+    from diive.configs.exampledata import load_exampledata_parquet_lae_level1_30MIN
+    df = load_exampledata_parquet_lae_level1_30MIN().loc["2024-07":"2024-07"].copy()
+    spike = df.index[df["SC_SINGLE"].notna() & df["FC"].notna()][100]
+    df.loc[spike, "SC_SINGLE"] = 300.0  # outside -100 to 70
+    df = df.assign(LE=50.0, H=50.0, TAU=-0.1)  # only the names matter here
+
+    tab = FluxChainTab()
+    tab.widget()
+    tab.on_data_loaded(df)
+    assert tab.fluxcol.currentText() == "FC"
+    assert tab.l31_screen.isChecked() and tab.l31_screen.isEnabled()
+    assert "-100 to 70" in tab.l31_screen_note.text()
+    assert "screen_storage_outliers" not in tab._level31_kwargs()  # the library default
+    assert "screen_storage_outliers" not in tab._code()
+
+    for flux in ("LE", "H"):
+        tab.fluxcol.setCurrentText(flux)
+        assert not tab.l31_screen.isChecked() and tab.l31_screen.isEnabled()
+        assert "screen_storage_outliers" not in tab._level31_kwargs()
+    tab.fluxcol.setCurrentText("TAU")  # no range for this storage term
+    assert not tab.l31_screen.isChecked() and not tab.l31_screen.isEnabled()
+    assert "screen_storage_outliers" not in tab._level31_kwargs()
+
+    # A choice reaches the library call and the script, for its flux only.
+    tab.fluxcol.setCurrentText("LE")
+    tab.l31_screen.click()
+    assert tab._level31_kwargs()["screen_storage_outliers"] is True
+    assert "screen_storage_outliers=True" in tab._code()
+    tab.fluxcol.setCurrentText("H")
+    assert not tab.l31_screen.isChecked()
+    tab.fluxcol.setCurrentText("FC")
+    assert tab.l31_screen.isChecked()
+
+    # The screen changes the flux of the record with the wrong storage value.
+    def nee():
+        return tab._compute(df, tab._init_kwargs(), tab._level2_settings(),
+                            tab._level31_kwargs())
+    on = nee()
+    tab.l31_screen.click()
+    assert tab._level31_kwargs()["screen_storage_outliers"] is False
+    off = nee()
+    assert on.levels.level31.screen_storage_outliers is True
+    assert off.levels.level31.screen_storage_outliers is False
+    col = off.levels.flux_corrected_col
+    at = on.fpc_df.index[df.index.get_loc(spike)]
+    assert off.fpc_df.loc[at, col] == pytest.approx(off.full_df.loc[at, "FC"] + 300.0)
+    assert abs(on.fpc_df.loc[at, col] - on.full_df.loc[at, "FC"]) < 70
+
+    # Without a storage term there is nothing to screen.
+    tab.l31_zero.setChecked(True)
+    assert not tab.l31_screen.isEnabled()
+    assert "screen_storage_outliers" not in tab._level31_kwargs()
+    tab.l31_zero.setChecked(False)
+    assert tab._level31_kwargs()["screen_storage_outliers"] is False
+
+    # New columns in the dataset keep the choices, and so does the project.
+    tab.on_data_loaded(df.assign(NEWCOL=1.0))
+    assert tab._l31_screen_user == {"LE": True, "FC": False}
+    assert not tab.l31_screen.isChecked()
+    tab2 = FluxChainTab(); tab2.widget(); tab2.on_data_loaded(df)
+    tab2.restore_state(tab.save_state())
+    assert not tab2.l31_screen.isChecked()
+    tab2.fluxcol.setCurrentText("LE")
+    assert tab2._level31_kwargs()["screen_storage_outliers"] is True
+    # A project saved before the option follows the library default.
+    old = tab.save_state()
+    del old["controls"]["l31_screen"]
+    tab2.restore_state(old)
+    assert tab2.fluxcol.currentText() == "FC" and tab2.l31_screen.isChecked()
+
+
 def test_flux_chain_tab_level32(app, configured_site):
     # L3.2 chain: add outlier steps via the registry, run through make_level32_detector
     # + run_level32, and surface the overall QCF separately.
@@ -2741,7 +2816,7 @@ def test_flux_chain_tab_level32(app, configured_site):
     code = tab._code()
     compile(code, "<gen>", "exec")
     assert "make_level32_detector" in code and "run_level32(" in code
-    assert code.count("sod.addflag()") == 2
+    assert code.count("sod.addflag()") == 3  # the flux limits (default) and two steps
 
     data = tab._compute(df, tab._init_kwargs(), tab._level2_settings(),
                         tab._level31_kwargs(), tab._steps)
@@ -2759,6 +2834,78 @@ def test_flux_chain_tab_level32(app, configured_site):
     tab2.restore_state(state)
     assert tab2._steps == tab._steps
     assert tab2.l32_steps_list.count() == 2
+
+
+def test_flux_chain_tab_flux_limits(app, configured_site):
+    # The absolute flux limits (FluxIT) are the first test of Level 3.2, on by default.
+    # They read the flux without its storage term.
+    from diive.flux.postprocessingchain import FluxConfig
+    from diive.gui.tabs.fluxchain import FluxChainTab
+    from diive.configs.exampledata import load_exampledata_parquet_lae_level1_30MIN
+    df = load_exampledata_parquet_lae_level1_30MIN().loc["2024-07":"2024-07"].copy()
+    df["FCH4"] = 0.01  # a flux without limits
+    tab = FluxChainTab(); tab.widget(); tab.on_data_loaded(df)
+
+    assert tab.l32_limits.isChecked() is FluxConfig.outlier_absolute_limits is True
+    assert "-100 to 70" in tab.l32_limits_note.text()
+    assert tab._level32_steps() == []  # Level 3.2 needs a step of the user
+    abslim = {"method": "flag_outliers_abslim_test", "kwargs": {"minval": -1e6, "maxval": 1e6}}
+    tab._steps = [abslim]  # rejects nothing, so only the limits can remove a record
+    limits = {"method": "flag_flux_limits", "kwargs": {}}
+    assert tab._level32_steps() == [limits, abslim]
+    assert tab._level_plan(3)["steps"] == [limits, abslim]
+
+    # The script imports the function and calls it before the user's step.
+    code = tab._code()
+    compile(code, "<gen>", "exec")
+    assert "flag_flux_limits, run_level32" in code
+    assert code.index("if flag_flux_limits(data, sod):") < code.index("sod.flag_outliers_abslim")
+
+    # A record that the Level 2 tests accept, moved outside the limits.
+    ik, l2, l31 = tab._init_kwargs(), tab._level2_settings(), tab._level31_kwargs()
+    good = tab._compute(df, ik, l2, l31, tab._level32_steps()).filteredseries.dropna().index[50]
+    pos = tab._compute(df, ik, l2, l31).fpc_df.index.get_loc(good)
+    df.iloc[pos, df.columns.get_loc("FC")] = 200.0
+    on = tab._compute(df, ik, l2, l31, tab._level32_steps())
+    tab.l32_limits.setChecked(False)
+    assert tab._level32_steps() == [abslim]
+    assert "flag_flux_limits" not in tab._code()
+    off = tab._compute(df, ik, l2, l31, tab._level32_steps())
+    assert pd.isna(on.filteredseries.loc[good])
+    assert off.filteredseries.loc[good] > 100
+    # Only records outside the limits are removed.
+    removed = off.filteredseries.notna() & on.filteredseries.isna()
+    assert not on.full_df.loc[removed[removed].index, "FC"].between(-100, 70).any()
+
+    # The single-level run gives the same result as the full run.
+    base = tab._compute(df, ik, l2, l31)
+    tab.l32_limits.setChecked(True)
+    done = []
+    tab._sig.level_done.connect(done.append)
+    tab._level_worker(tab._level_plan(3), base, df)
+    QApplication.processEvents()
+    pd.testing.assert_series_equal(done[0][0].filteredseries, on.filteredseries)
+
+    # A flux without limits is not tested.
+    tab.fluxcol.setCurrentText("FCH4")
+    assert not tab.l32_limits.isEnabled()
+    assert tab._level32_steps() == [abslim]
+    tab.fluxcol.setCurrentText("FC")
+    assert tab.l32_limits.isEnabled() and tab._level32_steps() == [limits, abslim]
+
+    # Projects: the choice is saved. A project saved before the option had no limits test.
+    tab.l32_limits.setChecked(False)
+    state = tab.save_state()
+    tab2 = FluxChainTab(); tab2.widget(); tab2.on_data_loaded(df)
+    tab2.restore_state(state)
+    assert tab2._level32_steps() == [abslim]
+    tab.l32_limits.setChecked(True)
+    tab2.restore_state(tab.save_state())
+    assert tab2._level32_steps() == [limits, abslim]
+    old = tab.save_state()
+    del old["controls"]["l32_limits"]
+    tab2.restore_state(old)
+    assert tab2._level32_steps() == [abslim]
 
 
 def test_stepwise_screening_tab(app):

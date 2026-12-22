@@ -186,12 +186,13 @@ def level32_to_code(init_kwargs: dict, level2_settings: dict, level31_kwargs: di
         level2_settings: ``{test_name: settings_dict}`` for ``run_level2``.
         level31_kwargs: kwargs for ``run_level31`` (storage correction).
         level32_steps: ordered ``[{"method": str, "kwargs": dict}, ...]`` — one
-            committed outlier test per entry, in chain order.
+            committed outlier test per entry, in chain order. The method
+            ``'flag_flux_limits'`` (no kwargs) renders the absolute limits test.
         df_var, load_hint: as in :func:`chain_to_code`.
     """
     lines = _init_level2_lines(
         "from diive.flux.postprocessingchain import (init_flux_data, run_level2, "
-        "run_level31,\n    make_level32_detector, run_level32)",
+        f"run_level31,\n    {', '.join(_level32_names(level32_steps))})",
         init_kwargs, level2_settings, df_var, load_hint)
     lines += _level31_block(level31_kwargs)
     lines += _level32_block(level32_steps)
@@ -199,11 +200,23 @@ def level32_to_code(init_kwargs: dict, level2_settings: dict, level31_kwargs: di
     return "\n".join(lines) + "\n"
 
 
+def _level32_names(level32_steps: list[dict]) -> list[str]:
+    """The functions that the L3.2 block calls, for the import."""
+    limits = any(step["method"] == "flag_flux_limits" for step in level32_steps)
+    return ["make_level32_detector", *(["flag_flux_limits"] if limits else []), "run_level32"]
+
+
 def _level32_block(level32_steps: list[dict]) -> list[str]:
-    """The L3.2 stateful chain block (no trailing ``final_df``)."""
+    """The L3.2 stateful chain block (no trailing ``final_df``).
+
+    A step ``{"method": "flag_flux_limits"}`` is the absolute limits test of FluxIT, a
+    function of the chain and not a method of the detector."""
     lines = ["", "data, sod = make_level32_detector(data)"]
     for step in level32_steps:
         method = step["method"]
+        if method == "flag_flux_limits":
+            lines += ["if flag_flux_limits(data, sod):", "    sod.addflag()"]
+            continue
         kwarg_lines = _kwargs_lines(step.get("kwargs", {}), _step_defaults(method))
         if kwarg_lines:
             lines += [f"sod.{method}(", *kwarg_lines, ")"]
@@ -249,7 +262,7 @@ def level33_to_code(init_kwargs: dict, level2_settings: dict, level31_kwargs: di
     """
     lines = _init_level2_lines(
         "from diive.flux.postprocessingchain import (init_flux_data, run_level2, "
-        "run_level31,\n    make_level32_detector, run_level32, "
+        f"run_level31,\n    {', '.join(_level32_names(level32_steps))}, "
         f"{_level33_import_name(level33_kwargs)})",
         init_kwargs, level2_settings, df_var, load_hint)
     lines += _level31_block(level31_kwargs)
@@ -585,7 +598,7 @@ def level42_to_code(init_kwargs: dict, level2_settings: dict, level31_kwargs: di
     """
     methods = level41_cfg.get("methods", [])
     names = ["init_flux_data", "run_level2", "run_level31",
-             "make_level32_detector", "run_level32",
+             *_level32_names(level32_steps),
              _level33_import_name(level33_kwargs)]
     if any(m in methods for m in _ML_METHODS):
         names.append("make_level41_engineer")
@@ -626,7 +639,7 @@ def level41_to_code(init_kwargs: dict, level2_settings: dict, level31_kwargs: di
     """
     methods = level41_cfg.get("methods", [])
     names = ["init_flux_data", "run_level2", "run_level31",
-             "make_level32_detector", "run_level32",
+             *_level32_names(level32_steps),
              _level33_import_name(level33_kwargs)]
     if any(m in methods for m in _ML_METHODS):
         names.append("make_level41_engineer")

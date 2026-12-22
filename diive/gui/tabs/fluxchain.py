@@ -104,16 +104,18 @@ import pandas as pd
 import diive as dv
 from diive.core.metadata import ATTRS_KEY, DERIVED, provenance_attr
 from diive.flux.postprocessingchain import (
-    VM97_SUBTESTS, init_flux_data, level2_test_inputs, level31_storage_col,
+    VM97_SUBTESTS, FluxConfig, flag_flux_limits, init_flux_data, level2_test_inputs, level31_storage_col,
     level31_to_code, level32_to_code, level33_to_code, level41_to_code, level42_to_code,
     make_level32_detector, make_level41_engineer, run_level2, run_level31,
     run_level32, run_level33_constant_ustar, run_level33_ustar_detection,
     run_level41_mds, run_level41_rf, run_level41_ustar_reference, run_level41_xgb,
     run_level42_partitioning, run_level42_ustar_reference, ustar_scenario_labels,
 )
+from diive.flux.postprocessingchain.levels import FLUXIT_FLUX_LIMITS
 from diive.flux.postprocessingchain.levels.level42 import partition_variant
 from diive.flux.partitioning import partitioning_inputs, partitioning_optional_inputs
 from diive.flux.lowres.common import detect_fluxbasevar
+from diive.flux.lowres.storage_correction import STORAGE_LIMITS, screens_storage_by_default
 from diive.gui import site, theme
 from diive.gui.tabs.base import DiiveTab
 from diive.gui.tabs.ustar_detection import (
@@ -412,6 +414,9 @@ class FluxChainTab(DiiveTab):
         self.fluxcol.currentTextChanged.connect(self._populate_l2_cols)
         # It also drives the L3.1 storage-column auto-detection marker.
         self.fluxcol.currentTextChanged.connect(self._refresh_levels_info)
+        # And the default of the storage outlier screen.
+        self.fluxcol.currentTextChanged.connect(self._sync_l31_screen)
+        self.fluxcol.currentTextChanged.connect(self._sync_l32_limits)
 
     @staticmethod
     def _level_to_stage(level: str) -> int:
@@ -780,6 +785,15 @@ class FluxChainTab(DiiveTab):
         # Setting storage to zero makes the gap-fill choice irrelevant.
         self.l31_zero.toggled.connect(self.l31_gapfill.setDisabled)
         v.addWidget(self.l31_zero)
+        # Outlier screen of the storage term. The default depends on the flux; a
+        # choice of the user is kept per flux column (flux -> on/off).
+        self._l31_screen_user: dict[str, bool] = {}
+        self.l31_screen = QCheckBox("Screen storage term for outliers")
+        self.l31_screen.clicked.connect(self._on_l31_screen_clicked)
+        self.l31_zero.toggled.connect(self._sync_l31_screen)
+        v.addWidget(self.l31_screen)
+        self.l31_screen_note = self._info_marker()
+        v.addWidget(self.l31_screen_note)
         form = QFormLayout()
         self.strgcol = QComboBox()  # "" = auto-detect (FLUXNET/EddyPro naming)
         self.strgcol.currentTextChanged.connect(self._refresh_levels_info)
@@ -788,7 +802,30 @@ class FluxChainTab(DiiveTab):
         self.strg_mark = self._info_marker()
         v.addWidget(self.strg_mark)
         v.addLayout(self._level_button_row(2, "Run Level 3.1"))
+        self._sync_l31_screen()
         return box
+
+    def _on_l31_screen_clicked(self, checked: bool) -> None:
+        self._l31_screen_user[self.fluxcol.currentText()] = bool(checked)
+
+    def _sync_l31_screen(self, *_) -> None:
+        """Show the storage outlier screen of the selected flux: the user's choice
+        for this flux, else the library default."""
+        fluxcol = self.fluxcol.currentText()
+        limits = STORAGE_LIMITS.get(fluxcol)
+        default = screens_storage_by_default(fluxcol)
+        self.l31_screen.setChecked(
+            limits is not None and self._l31_screen_user.get(fluxcol, default))
+        self.l31_screen.setEnabled(limits is not None and not self.l31_zero.isChecked())
+        if limits is None:
+            text = f"No outlier screen for the storage term of {fluxcol or 'this flux'}."
+        else:
+            text = (f"Removes values outside {limits[0]:g} to {limits[1]:g} and values far "
+                    f"from the others at their time of day, then fills them. "
+                    f"{'On' if default else 'Off'} by default for {fluxcol}.")
+            if not default:
+                text += " It can remove many real values, mostly in summer."
+        self.l31_screen_note.setText(text)
 
     def _level32_group(self) -> QGroupBox:
         box = QGroupBox("Level 3.2 — outlier detection (optional)")
@@ -797,6 +834,12 @@ class FluxChainTab(DiiveTab):
                       "flag column; the overall QCF aggregates them. Order matters.")
         note.setWordWrap(True)
         v.addWidget(note)
+        # The limits test of run_chain, always the first test of the level.
+        self.l32_limits = QCheckBox("Absolute flux limits first (FluxIT)")
+        self.l32_limits.setChecked(FluxConfig.outlier_absolute_limits)
+        v.addWidget(self.l32_limits)
+        self.l32_limits_note = self._info_marker()
+        v.addWidget(self.l32_limits_note)
         # Method picker → swaps in that method's parameter widget.
         self.l32_method = QComboBox()
         for key, label in method_labels():
@@ -824,7 +867,27 @@ class FluxChainTab(DiiveTab):
         v.addLayout(row)
         v.addLayout(self._level_button_row(3, "Run Level 3.2"))
         self._on_l32_method_changed()  # seed the first param widget
+        self._sync_l32_limits()
         return box
+
+    def _sync_l32_limits(self, *_) -> None:
+        """Show the absolute limits of the selected flux."""
+        fluxcol = self.fluxcol.currentText()
+        limits = FLUXIT_FLUX_LIMITS.get(fluxcol)
+        self.l32_limits.setEnabled(limits is not None)
+        self.l32_limits_note.setText(
+            f"No absolute limits for {fluxcol or 'this flux'}." if limits is None else
+            f"Removes records with {fluxcol} (without storage term) outside {limits[0]:g} "
+            f"to {limits[1]:g}. Runs before the steps below.")
+
+    def _level32_steps(self) -> list[dict]:
+        """The tests of Level 3.2 in run order: the absolute limits (when on and the
+        flux has limits), then the user's steps. Empty without a step of the user."""
+        if not self._steps:
+            return []
+        limits = self.fluxcol.currentText() in FLUXIT_FLUX_LIMITS and self.l32_limits.isChecked()
+        return ([{"method": "flag_flux_limits", "kwargs": {}}] if limits else []) \
+            + list(self._steps)
 
     # --- L3.2 step chain management ---
     def _on_l32_method_changed(self, *_) -> None:
@@ -1648,7 +1711,6 @@ class FluxChainTab(DiiveTab):
     def _apply_tooltips(self) -> None:
         """Tooltip each control with its library parameter docstring."""
         from diive.core.utils.docstrings import param_docs
-        from diive.flux.postprocessingchain import FluxConfig
         docs: dict = {}
         for src in (init_flux_data, FluxConfig, run_level2, run_level31):
             docs.update(param_docs(src))
@@ -1662,6 +1724,8 @@ class FluxChainTab(DiiveTab):
             ("gapfill_storage_term", self.l31_gapfill),
             ("set_storage_to_zero", self.l31_zero),
             ("strgcol", self.strgcol),
+            ("screen_storage_outliers", self.l31_screen),
+            ("outlier_absolute_limits", self.l32_limits),
         ):
             tip = docs.get(param)
             if tip:
@@ -1693,6 +1757,7 @@ class FluxChainTab(DiiveTab):
                 "ss_method": self.ss_method, "ss_threshold": self.ss_threshold,
                 "l31_gapfill": self.l31_gapfill, "l31_zero": self.l31_zero,
                 "strgcol": self.strgcol,
+                "l32_limits": self.l32_limits,
                 "l33_mode": self.l33_mode, "l33_apply": self.l33_apply,
                 "l33_night": self.l33_night, "l33_ref": self.l33_ref,
                 "l33_ta": self.l33_ta,
@@ -1720,6 +1785,8 @@ class FluxChainTab(DiiveTab):
         controls["mds_mode"] = mode_value(self.mds_mode)  # the value, not the label
         controls["l33_method"] = self.l33_method.currentData()  # likewise
         controls["mds_fill_long_gaps"] = self._mds_fill_user  # None = follow the mode
+        # Only the choices of the user. Other fluxes follow the library default.
+        controls["l31_screen"] = dict(self._l31_screen_user)
         controls["l42_method"] = combo_value(self.l42_method)
         controls["l42_mode"] = combo_value(self.l42_mode)
         return {"controls": controls,
@@ -1747,6 +1814,12 @@ class FluxChainTab(DiiveTab):
         fill = saved.get("mds_fill_long_gaps")
         self._mds_fill_user = None if fill is None else bool(fill)
         self._sync_mds_fill()
+        # The limits test did not exist in projects saved before the option.
+        self.l32_limits.setChecked(bool(
+            saved.get("l32_limits", False if saved else FluxConfig.outlier_absolute_limits)))
+        self._l31_screen_user = {str(k): bool(v) for k, v
+                                 in (saved.get("l31_screen") or {}).items()}
+        self._sync_l31_screen()
         # Before the u* method choice the detection was the moving point bootstrap.
         set_ustar_method(self.l33_method,
                          saved.get("l33_method", "oneflux_mp" if saved else None))
@@ -2003,6 +2076,12 @@ class FluxChainTab(DiiveTab):
         strgcol = self.strgcol.currentText().strip()
         if strgcol:
             kwargs["strgcol"] = strgcol
+        # None (the library default) decides per flux, so pass only another choice.
+        fluxcol = self.fluxcol.currentText()
+        if fluxcol in STORAGE_LIMITS and not self.l31_zero.isChecked():
+            screen = self.l31_screen.isChecked()
+            if screen != screens_storage_by_default(fluxcol):
+                kwargs["screen_storage_outliers"] = screen
         return kwargs
 
     # --- run (library work on a worker thread) ---
@@ -2018,19 +2097,27 @@ class FluxChainTab(DiiveTab):
         data = run_level2(data, **level2_settings)
         data = run_level31(data, **level31_kwargs)
         if level32_steps:
-            # L3.2 is a stateful chain: build the detector wired to the current
-            # data, commit each outlier test, then aggregate into the level QCF.
-            data, sod = make_level32_detector(data)
-            for step in level32_steps:
-                getattr(sod, step["method"])(**step.get("kwargs", {}))
-                sod.addflag()
-            data = run_level32(data, outlier_detector=sod)
+            data = self._run_level32(data, level32_steps)
         if level33_kwargs:
             # showplot off — a worker thread must not pop a matplotlib window.
             data = self._run_level33(data, level33_kwargs)
         if level41_cfg:
             data = self._run_level41(data, level41_cfg)
         return data
+
+    @staticmethod
+    def _run_level32(data, steps: list[dict]):
+        """Run L3.2, a stateful chain: build the detector wired to the current data,
+        commit each outlier test, then aggregate into the level QCF."""
+        data, sod = make_level32_detector(data)
+        for step in steps:
+            if step["method"] == "flag_flux_limits":
+                if flag_flux_limits(data, sod):
+                    sod.addflag()
+                continue
+            getattr(sod, step["method"])(**step.get("kwargs", {}))
+            sod.addflag()
+        return run_level32(data, outlier_detector=sod)
 
     @staticmethod
     def _run_level33(data, kwargs: dict):
@@ -2096,7 +2183,7 @@ class FluxChainTab(DiiveTab):
         if not l2:
             self.summary.setPlainText("Enable at least one Level 2 test.")
             return
-        steps = list(self._steps)
+        steps = self._level32_steps()
         l33 = self._level33_kwargs()
         l41 = self._level41_cfg()
         if l41 and not l33:
@@ -2214,7 +2301,7 @@ class FluxChainTab(DiiveTab):
             if not self._steps:
                 self.summary.setPlainText("Add at least one Level 3.2 outlier step.")
                 return None
-            return {"idx": 3, "kind": "level32", "steps": list(self._steps)}
+            return {"idx": 3, "kind": "level32", "steps": self._level32_steps()}
         if idx == 4:
             l33 = self._level33_kwargs()
             if not l33:
@@ -2284,11 +2371,7 @@ class FluxChainTab(DiiveTab):
             elif kind == "level31":
                 data = run_level31(base, **plan["kwargs"])
             elif kind == "level32":
-                data, sod = make_level32_detector(base)
-                for step in plan["steps"]:
-                    getattr(sod, step["method"])(**step.get("kwargs", {}))
-                    sod.addflag()
-                data = run_level32(data, outlier_detector=sod)
+                data = self._run_level32(base, plan["steps"])
             elif kind == "level33":
                 data = self._run_level33(base, plan["kwargs"])
             elif kind == "level41":
@@ -2740,12 +2823,13 @@ class FluxChainTab(DiiveTab):
         l33 = self._level33_kwargs()
         l41 = self._level41_cfg()
         l42 = self._level42_cfg()
-        if l42 and l41 and l33 and self._steps:
-            return level42_to_code(ik, l2, l31, self._steps, l33, l41, l42, load_hint=hint)
-        if l41 and l33 and self._steps:
-            return level41_to_code(ik, l2, l31, self._steps, l33, l41, load_hint=hint)
-        if l33 and self._steps:
-            return level33_to_code(ik, l2, l31, self._steps, l33, load_hint=hint)
-        if self._steps:
-            return level32_to_code(ik, l2, l31, self._steps, load_hint=hint)
+        steps = self._level32_steps()
+        if l42 and l41 and l33 and steps:
+            return level42_to_code(ik, l2, l31, steps, l33, l41, l42, load_hint=hint)
+        if l41 and l33 and steps:
+            return level41_to_code(ik, l2, l31, steps, l33, l41, load_hint=hint)
+        if l33 and steps:
+            return level33_to_code(ik, l2, l31, steps, l33, load_hint=hint)
+        if steps:
+            return level32_to_code(ik, l2, l31, steps, load_hint=hint)
         return level31_to_code(ik, l2, l31, load_hint=hint)

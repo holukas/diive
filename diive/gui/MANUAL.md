@@ -1154,6 +1154,20 @@ QCF flag, gap-filled series, and the QCF-filtered flux — level-qualified names
 `FC_L3.1_QCF` so they don't collide) to the main variable list, so you can pull
 intermediate results out of the chain without waiting for the whole pipeline.
 
+**Level 3.1: storage correction** adds the storage term to the flux. **Screen storage
+term for outliers** removes storage values outside a fixed range, and values more than
+3 interquartile ranges from the others at their time of day. The removed values are then
+interpolated or gap-filled. The screen is on by default for FC and off for LE and H, as in
+`diive fluxchain run`. For LE and H it can remove many real values, mostly in summer. The
+tab keeps your choice for each flux column. Other fluxes have no screen.
+
+**Level 3.2: outlier detection** runs the tests that you add with **Add step**. **Absolute
+flux limits first (FluxIT)** (on by default) adds one test before them: it removes records
+with a flux, without its storage term, outside the limits of FluxIT (FC -100 to 70
+µmol m⁻² s⁻¹, LE and H -300 to 1000 W m⁻², TAU -7 to 0.1 kg m⁻¹ s⁻²). Other fluxes have no
+limits. The limits test runs only if you add at least one step. Projects saved before this
+option load with it off.
+
 **Level 3.3: USTAR filtering** has two modes (a *Mode* dropdown):
 
 - **Given thresholds.** Enter known u\* thresholds (m s⁻¹), one per percentile:

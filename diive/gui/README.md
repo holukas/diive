@@ -258,8 +258,8 @@ reset (out-of-range rows align to NaN). All plots and processing then run on the
 
 **Flux post-processing chain (`tabs/fluxchain.py`):** opened from **Flux ▸ Flux post-processing chain**. A
 guided tab for the Swiss-FluxNet chain, covering **Input + L2 + L3.1 + L3.2 + L3.3 + L4.1 + L4.2**. It
-collects the flux column + which L2 quality tests to run, the L3.1 storage-correction options, an optional L3.2
-outlier-detection chain, optional L3.3 USTAR filtering, L4.1 gap-filling (MDS drivers with optional QC flag columns, the MDS mode and **Fill long gaps**), and optional L4.2 NEE partitioning, then on a worker thread calls the composable library
+collects the flux column + which L2 quality tests to run, the L3.1 storage-correction options (with the storage outlier screen: `screens_storage_by_default` per flux, a user choice kept per flux in `_l31_screen_user`), an optional L3.2
+outlier-detection chain (`_level32_steps`: the FluxIT limits test `flag_flux_limits` first when on, then the user's steps), optional L3.3 USTAR filtering, L4.1 gap-filling (MDS drivers with optional QC flag columns, the MDS mode and **Fill long gaps**), and optional L4.2 NEE partitioning, then on a worker thread calls the composable library
 callables (`init_flux_data` → `run_level2` → `run_level31` → `make_level32_detector`/`run_level32` →
 `run_level33_constant_ustar` / `run_level33_ustar_detection` → `run_level41_*` → `run_level42_partitioning`), shows the deepest level's QCF-filtered
 flux as a date/time heatmap (plus the L3.2 QCF distribution / L3.3 scenarios), and — the point of the feature — **Copy

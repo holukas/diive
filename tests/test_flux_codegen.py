@@ -93,6 +93,26 @@ class TestFluxCodegen(unittest.TestCase):
         # A method with no non-default kwargs renders as a bare call.
         self.assertIn("sod.flag_missingvals_test()", code)
 
+    def test_flux_limits_step_to_code(self):
+        """The absolute limits test is a function of the chain, not of the detector."""
+        from diive.flux.postprocessingchain import (level32_to_code, level33_to_code,
+                                                    level41_to_code, level42_to_code)
+        base = dict(init_kwargs={"fluxcol": "FC"}, level2_settings={}, level31_kwargs={},
+                    level32_steps=[{"method": "flag_flux_limits", "kwargs": {}},
+                                   {"method": "flag_outliers_hampel_test", "kwargs": {}}])
+        l33 = {"thresholds": [0.1], "threshold_labels": ["CUT_50"]}
+        l41 = {"methods": ["mds"], "mds": {"swin": "SW_IN", "ta": "TA", "vpd": "VPD"}}
+        l42 = {"method": "nighttime", "mode": "oneflux"}
+        for code in (level32_to_code(**base), level33_to_code(**base, level33_kwargs=l33),
+                     level41_to_code(**base, level33_kwargs=l33, level41_cfg=l41),
+                     level42_to_code(**base, level33_kwargs=l33, level41_cfg=l41,
+                                     level42_cfg=l42)):
+            compile(code, "<gen>", "exec")
+            header = code[:code.index("data = init_flux_data(")]
+            self.assertIn("flag_flux_limits", header)
+            self.assertIn("if flag_flux_limits(data, sod):\n    sod.addflag()\n"
+                          "sod.flag_outliers_hampel_test()\nsod.addflag()\n", code)
+
     def test_level33_to_code(self):
         from diive.flux.postprocessingchain import level33_to_code
         code = level33_to_code(
