@@ -162,8 +162,8 @@ roles and one line per level for each flux, and ends with `Ready to run.`:
 ```text
 Flux FC (preset diive):
   L2: quality tests ssitc, gas_completeness, spectral_correction_factor, raw_data_screening_vm97
-  L3.1: storage term detected from the flux name, gaps filled
-  L3.2: Hampel filter
+  L3.1: storage term detected from the flux name, outliers removed (-100 to 70, 3 interquartile ranges), gaps filled
+  L3.2: absolute limits (-100 to 70), Hampel filter
   L3.3: u* detection oneflux, CUT, percentiles 16, 50, 84
   L4.1: gap-filling XGBoost (main)
   L4.2: partitioning nighttime diive

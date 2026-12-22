@@ -190,6 +190,28 @@ class TestFluxLimits(unittest.TestCase):
         self.assertIn('screen_storage_outliers', fields['L3.1'])
         self.assertIn('storage_interpolation_limit', fields['L3.1'])
 
+    def test_check_lists_the_limits(self):
+        """diive fluxchain check names both steps, only where they run."""
+        from types import SimpleNamespace
+        from diive.flux.postprocessingchain import FluxConfig
+        from diive.flux.postprocessingchain.site import _steps
+        data = SimpleNamespace(meta=SimpleNamespace(decisions=()))
+
+        def steps(fluxcol, **kw):
+            prep = {'config': FluxConfig(fluxcol=fluxcol, **kw), 'levels': ['L3.1', 'L3.2']}
+            return dict(_steps(prep, data))
+
+        self.assertIn('outliers removed (-100 to 70, 3 interquartile ranges), gaps filled',
+                      steps('FC')['L3.1'])
+        self.assertEqual(steps('FC')['L3.2'], 'absolute limits (-100 to 70), Hampel filter')
+        self.assertEqual(steps('LE')['L3.2'], 'absolute limits (-300 to 1000), Hampel filter')
+        for got in (steps('FCH4'), steps('FC', screen_storage_outliers=False,
+                                         outlier_absolute_limits=False)):
+            self.assertNotIn('outliers removed', got['L3.1'])
+            self.assertEqual(got['L3.2'], 'Hampel filter')
+        self.assertEqual(steps('LE', set_storage_to_zero=True)['L3.1'],
+                         'storage term set to zero')
+
     def test_invalid_interpolation_limit(self):
         from diive.flux.postprocessingchain import FluxConfig
         from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS, _invalid_values
