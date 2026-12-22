@@ -40,6 +40,10 @@ are grouped by workflow, so the command says what runs: ``diive fluxchain
   folder, it opens the site setup: make a new site, fill in the site file,
   check it, save it and run it (see
   :func:`diive.flux.postprocessingchain.siteedit.setup_target`).
+- ``diive fluxchain export RESULT [--out FOLDER] [--levels] [--flux FC] [--level L4.1]
+  [--na TEXT] [--force]`` writes the data of a result folder to CSV files: ``data.csv``
+  and, with ``--levels``, one file per flux and saved level (see
+  :func:`diive.flux.postprocessingchain.export.export_csv`).
 
 Part of the diive library: https://github.com/holukas/diive
 """
@@ -54,7 +58,7 @@ import sys
 _LEVELS = ('L2', 'L3.1', 'L3.2', 'L3.3', 'L4.1', 'L4.2')
 
 # Commands of the fluxchain group, for the hint when one is typed without the group
-_CHAIN_COMMANDS = ('setup', 'run', 'check', 'plan', 'diff', 'summary', 'view')
+_CHAIN_COMMANDS = ('setup', 'run', 'check', 'plan', 'diff', 'summary', 'view', 'export')
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -113,6 +117,34 @@ def _parser() -> argparse.ArgumentParser:
                            'without a result or no argument opens the site setup.')
     view.add_argument('--compare', metavar='OTHER',
                       help='Result folder of another run to compare with.')
+    export = sub.add_parser(
+        'export', help='Write the data of a result folder to CSV files.',
+        description='Write the data of a result folder to CSV files. data.csv holds the '
+                    'table of data.parquet: the input columns and the results of all fluxes '
+                    'and levels. With --levels, chain_<flux>_<level>.csv holds the columns '
+                    'that the level added and the other values of the level objects on the '
+                    'timestamps, for example the predictions and the quality of the MDS '
+                    'gap-filling. The first column is the timestamp of the data, with its '
+                    'name (for example TIMESTAMP_MIDDLE for data from EddyPro files). The '
+                    'values keep their full precision. Not written: tables that are not on '
+                    'the timestamps (for example scores) and the trained models.')
+    export.add_argument('result', help='Result folder of diive fluxchain run.')
+    export.add_argument('--out', metavar='FOLDER',
+                        help='Folder for the CSV files. Default: the result folder.')
+    export.add_argument('--levels', action='store_true',
+                        help='Also write chain_<flux>_<level>.csv for each flux and saved '
+                             'level.')
+    export.add_argument('--flux', action='append', metavar='NAME',
+                        help='Level files of this flux only. Repeat for more fluxes. '
+                             'Sets --levels.')
+    export.add_argument('--level', choices=_LEVELS, metavar='LEVEL',
+                        help='Level files of this level only. Sets --levels.')
+    export.add_argument('--na', default='', metavar='TEXT',
+                        help='Text for missing values. Default: an empty field. FLUXNET files '
+                             'use -9999.')
+    export.add_argument('--force', action='store_true',
+                        help='Replace CSV files that exist. Without --force, nothing is '
+                             'written if one of the files exists.')
     return p
 
 
@@ -213,7 +245,28 @@ def main(argv=None) -> int:
             return run_viewer(target.path, compare=args.compare)
         return run_viewer(site_file=target.path if target.kind == 'site' else None,
                           setup_folder=target.path if target.kind == 'new' else None)
+    elif args.command == 'export':
+        from diive.core.utils import console as _console
+        from diive.flux.postprocessingchain.export import export_csv
+        try:
+            paths = export_csv(args.result, out=args.out, levels=args.levels, fluxes=args.flux,
+                               level=args.level, na_rep=args.na, force=args.force)
+        except (ValueError, OSError) as err:  # OSError: FileNotFoundError, FileExistsError
+            error(escape(str(err)))
+            return 1
+        _console.console.print('\n'.join(f"Written: {p} ({_size(p.stat().st_size)})"
+                                          for p in paths),
+                               markup=False, highlight=False, soft_wrap=True)
     return 0
+
+
+def _size(n: int) -> str:
+    """File size as text, for example '3.2 MB'."""
+    for unit in ('B', 'kB', 'MB'):
+        if n < 1000:
+            return f"{n:.0f} {unit}" if unit == 'B' else f"{n:.1f} {unit}"
+        n /= 1000
+    return f"{n:.1f} GB"
 
 
 def _ask(level: str) -> str:
