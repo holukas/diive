@@ -26,9 +26,8 @@ Overview:
    lower-only filtering
 10. Analysis tools: 10.1 aggregator, 10.2 volatility, 10.3 points of interest, 10.4 xAI,
     10.5 optimum range, 10.6 causal discovery
-11. Flux chain CLI, next steps: 11.2 FluxIT steps in the GUI tab,
-    11.5 findings of the full-year trial, 11.6 parity runs, 11.7 small CLI and GUI follow-ups, 11.9 docs build,
-    11.10 keep despite flag (parked)
+11. Flux chain CLI, next steps: 11.5 findings of the full-year trial, 11.6 parity runs (done),
+    11.7 small CLI and GUI follow-ups, 11.9 docs build, 11.10 keep despite flag (parked)
 
 Bundles 6 to 10 are one line per GitHub issue. The detail is in the issue.
 
@@ -245,20 +244,19 @@ daily or finer.
 **Bundle status:** collected on 2026-12-22 after the work on the site file, `diive fluxchain`,
 the level store, the run viewer, the review queue tab and the FluxIT limits.
 
-### 11.2 FluxIT steps in the GUI flux chain tab
-The flux chain tab does not show the flux limits or the storage outlier screen. The GUI tests were
-not run after this change.
-
 ### 11.5 Findings of the full-year trial
 The trial ran on 2026-12-22 with CH-LAE 2024 (17568 records, 349 input columns, FC and LE). Setup,
 check, run (one go, `--level`, `--step`), summary, diff, export and the run viewer work. One go and
-level by level give identical data. FC and LE together take 16 s with XGBoost. The result folder has
-111 MB, of which 83 MB are three copies of the input columns (one per flux, one in `data.parquet`).
+level by level give identical data. FC and LE together take 16 s with XGBoost. The result folder had
+111 MB, of which 83 MB were three copies of the input columns (one per flux, one in `data.parquet`).
 The random forest models add about 65 MB per flux and year (3 scenarios).
 - Later: think about more outlier tests for the flux from published methods: the STL test of Vitale
   et al. (2020), as in FluxIT and RFlux. It finds runs of wrong values that the Hampel filter on
   double differences leaves in the data (L495). No custom test.
 - Done: partitioning only for CO2 (L493), random forest limits (L494).
+- Done: the result folder stores the input data once (`share_start` and `keep_start` in
+  `levelstore.py`). CH-LAE 2024, FC and LE, MDS only: 96 MB before, 45 MB after. All levels and
+  `data.parquet` are the same as before.
 
 ### 11.6 Parity runs
 Done on 2026-12-22 for the presets `oneflux-1.3.7` and `reddyproc-1.3.4` (diive 0.93.0, commit
@@ -268,8 +266,8 @@ nighttime and daytime partitioning (36 runs), u* moving point (21 cases) and cha
 saved ONEFlux and REddyProc outputs of partitioning and MDS, and new reference runs for the rest
 (change point: saved). At CH-LAE 2024, `run_chain` with each preset gives the same MDS and
 partitioning values as the direct calls that the harnesses check.
-- Open: compare the ONEFlux `sparse_nights` case of CH-DAV 2016 after the window counters in the
-  partitioning ports. It has no saved ONEFlux output and needs `uv`.
+The ONEFlux `sparse_nights` case of CH-DAV 2016 (run on 2026-12-22) also matches: nighttime
+RECO and GPP identical, daytime at most 2.9e-6, 146 of 146 daytime windows.
 
 ### 11.7 Small CLI and GUI follow-ups
 - MCP tool for `diive fluxchain export`.

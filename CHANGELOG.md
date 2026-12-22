@@ -144,7 +144,8 @@ Flux chain setup and runs:
   the settings that `run_chain` uses. If the level ran before, diive first removes its results and
   the results of the later levels. The results are the same as with `run_chain`.
 - **Level by level from the command line:** each `diive fluxchain run` saves the result of each
-  level in the result folder (`chain/<flux>/`). These options continue from the saved levels:
+  level in the result folder (`chain/<flux>/`). The folder stores the input data once, in
+  `data.parquet`, so copy or move it as a whole. These options continue from the saved levels:
 
   - `--level L3.3` runs one level from the saved results of the levels before it
   - `--step` runs level by level. After each summary, it asks you to continue, to run the level
@@ -289,7 +290,8 @@ Other:
 
   `FluxConfig(outlier_absolute_limits=False, screen_storage_outliers=False)` turns the two steps
   off. `screen_storage_outliers=True` also screens the storage term of LE and H (range -100 to 100
-  W m-2). For LE, nearly all of the values it removes are real.
+  W m-2). For LE, nearly all of the values it removes are real. The flux chain tab of the GUI
+  has both options. In a project saved before, the absolute limits are off.
 - **Random forest in the flux chain (changes results):** `run_chain` limits the trees to 15 levels
   and calculates the SHAP values from at most 500 records. Before, one year of data
   could take hours. At CH-LAE 2024, the test scores stay the same.
