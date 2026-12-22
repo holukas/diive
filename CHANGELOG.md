@@ -57,8 +57,6 @@ Quality control and outliers:
   It shows how many nighttime records each one removes.
 - **Storage term screening:** `run_level31(screen_storage_term=True)` replaces isolated spikes and
   keeps the sum. `concentration_col=` removes storage values after analyser restarts.
-- **Hampel filter per time of day:** `by_time_of_day=True` compares each value with the same time
-  of day on nearby days.
 - **Outlier test options:** `nighttime_threshold` sets the nighttime limit (was 20 W m-2). The
   signal strength test takes a `(lower, upper)` range. `showplot_overview()` shows all removed
   records.
@@ -291,6 +289,9 @@ Other:
 
   `FluxConfig(outlier_absolute_limits=False, screen_storage_outliers=False)` turns the two steps
   off.
+- **Random forest in the flux chain (changes results):** `run_chain` limits the trees to 15 levels
+  and calculates the SHAP values from at most 500 records. Before, one year of data
+  could take hours. At CH-LAE 2024, the test scores stay the same.
 - **Test records of ML gap-filling (changes results):** random forest and XGBoost now test on
   artificial gaps with the lengths of the real gaps (`test_split='gaps'`), not on random single
   records. The old scores were too good for real gaps, so the test scores are now lower: RMSE is
@@ -384,6 +385,8 @@ Other:
 - **u\* detection without a threshold:** `diive fluxchain run` shows a short message with the
   reason per year, not a traceback (`UstarDetectionError`). `diive fluxchain check` lists the years
   with few nighttime records.
+- **Partitioning only for CO2 (changes results):** a preset no longer partitions LE, H, FCH4 or
+  FN2O into GPP and RECO. A partitioning setting for such a flux gives an error.
 - **`diive fluxchain run --flux`:** the other fluxes of the result folder stay in `record.json`,
   `data.parquet` and the report. Before, the run removed them.
 - **Values of the wrong type in the site file:** `diive fluxchain check`, `diive fluxchain run` and
