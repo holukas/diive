@@ -229,11 +229,18 @@ def _storage(levels) -> dict | None:
     out = {'set_storage_to_zero': bool(lv.set_storage_to_zero), 'storage_col': lv.strgcol,
            'gapfill_storage_term': bool(lv.gapfill_storage_term),
            'screen_storage_term': bool(lv.screen_storage_term),
+           'screen_storage_outliers': bool(lv.screen_storage_outliers),
            'concentration_col': lv.concentration_col,
            'concentration_valid': lv.concentration_valid is not None}
     if lv.screen_storage_term:
         out['storage_screening'] = {**lv.storage_screening, 'repeat': lv._screening_repeat,
                                     'max_run': lv._screening_max_run}
+    if lv.screen_storage_outliers:
+        removed = lv.storage_out_of_range_.union(lv.storage_iqr_outliers_)
+        measured = lv.results.index[lv.results[lv.fluxcol].notna()]
+        out['storage_outlier_screening'] = dict(lv.storage_outlier_screening)
+        out['n_outliers'] = int(measured.isin(removed).sum())
+        out['n_interpolated'] = int(measured.isin(lv.storage_interpolated_).sum())
     if lv.concentration_col is not None:
         out['restart_screening'] = dict(lv.restart_screening)
     flag = lv.results.get(lv.flag_isgapfilled) if lv.flag_isgapfilled else None
@@ -264,6 +271,23 @@ def _spike_test(data, config) -> dict | None:
             'removed_real': result.removed_real, 'records': result.records}
 
 
+def _absolute_limits(data) -> dict:
+    """Limits of the FluxIT test of Level 3.2 and the records it removed, without those that
+    Level 3.1 or an earlier test had already removed."""
+    from diive.flux.postprocessingchain.levels.level32 import FLUXIT_FLUX_LIMITS
+    sod = data.levels.level32
+    present = sod.series_hires_orig.notna()
+    n = 0
+    for col in sod.flags.columns:
+        flagged = sod.flags[col].reindex(present.index) == 2
+        if '_OUTLIER_ABSLIM_TEST' in str(col):
+            n = int((present & flagged).sum())
+            break
+        present &= ~flagged
+    lo, hi = FLUXIT_FLUX_LIMITS[data.meta.fluxcol]
+    return {'fluxcol': data.meta.fluxcol, 'min': lo, 'max': hi, 'n_removed': n}
+
+
 def _outliers(data, config) -> dict | None:
     levels = data.levels
     sod = levels.level32
@@ -289,6 +313,8 @@ def _outliers(data, config) -> dict | None:
         hampel['n_sigma_daytime'] = config.outlier_sigma_daytime or hampel['n_sigma']
         hampel['n_sigma_nighttime'] = config.outlier_sigma_nighttime or hampel['n_sigma']
         out['hampel'] = hampel
+        if 'OUTLIER_ABSLIM' in tests:
+            out['absolute_limits'] = _absolute_limits(data)
         out['spike_test'] = _spike_test(data, config)
     return _jsonable(out)
 
@@ -449,8 +475,10 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         ``records``, ``quality_tests`` (Level 2), ``quality_rejections``
         (Level 2: measured records, records failed and warned per test and
         records rejected by the QCF, by day and night where the flags allow
-        it), ``storage`` (Level 3.1),
-        ``outliers`` (Level 3.2), ``ustar`` (Level 3.3), ``gapfilling`` (per
+        it), ``storage`` (Level 3.1, with the settings and counts of its
+        screens),
+        ``outliers`` (Level 3.2, with the absolute flux limits of FluxIT when
+        ``run_chain`` applied them), ``ustar`` (Level 3.3), ``gapfilling`` (per
         Level 4.1 method), ``gapfilling_scores`` (held-out test scores of the
         ML methods per u* scenario: per year R², RMSE, MAE and the test
         records of the year's model, which are the test records of the year
@@ -589,7 +617,11 @@ def _sentences_quality(tests: list, site: dict) -> list[tuple[str, tuple]]:
     return out
 
 
-def _sentences_storage(st: dict) -> list[tuple[str, tuple]]:
+# Units of the fluxes with absolute limits. Their storage terms have the same unit.
+_FLUX_UNITS = {'FC': ' umol m-2 s-1', 'LE': ' W m-2', 'H': ' W m-2', 'TAU': ' kg m-1 s-2'}
+
+
+def _sentences_storage(st: dict, fluxcol=None) -> list[tuple[str, tuple]]:
     if st['set_storage_to_zero']:
         return [("No storage term was added to the flux.", ())]
     out = [(f"The storage term from a single-point concentration measurement "
@@ -597,6 +629,19 @@ def _sentences_storage(st: dict) -> list[tuple[str, tuple]]:
     if st['gapfill_storage_term']:
         out.append((f"Missing storage values were filled with a rolling median "
                     f"({_records(st['n_filled'])}).", ()))
+    if st.get('screen_storage_outliers'):
+        so = st['storage_outlier_screening']
+        lo, hi = so['limits']
+        out.append((f"Storage values outside {lo:g} to {hi:g}{_FLUX_UNITS.get(fluxcol, '')} or more "
+                    f"than {so['iqr_factor']:g} interquartile ranges from the quartiles of their "
+                    f"time of day were removed ({_records(st['n_outliers'])}).", ()))
+        if st['n_outliers']:
+            limit = so['interpolation_limit']
+            near = f" where the valid neighbours were at most {limit} apart" if limit else ''
+            rest = ('filled with the rolling median' if st['gapfill_storage_term']
+                    else 'left missing')
+            out.append((f"Removed storage values were interpolated linearly{near} "
+                        f"({_records(st['n_interpolated'])}), and else {rest}.", ()))
     if st['screen_storage_term']:
         sc = st['storage_screening']
         out.append((f"Spikes in the storage term were found with a Hampel filter on its double "
@@ -647,6 +692,12 @@ def _sentences_decisions(decisions: list, fluxcol) -> list[tuple[str, tuple]]:
 def _sentences_outliers(o: dict, minutes) -> list[tuple[str, tuple]]:
     h = o.get('hampel')
     if h is not None:
+        out = []
+        al = o.get('absolute_limits')
+        if al:
+            out.append((f"Records with {al['fluxcol']} (without the storage term) outside "
+                        f"{al['min']:g} to {al['max']:g}{_FLUX_UNITS.get(al['fluxcol'], '')} were "
+                        f"removed ({_records(al['n_removed'])}).", ()))
         window = h['window_length']
         if isinstance(window, int) and minutes:
             days = window * minutes / 1440
@@ -659,9 +710,10 @@ def _sentences_outliers(o: dict, minutes) -> list[tuple[str, tuple]]:
         period = (", daytime and nighttime records separately"
                   if h['separate_day_night'] else "")
         repeat = ", repeated until no more outliers were found" if h['repeat'] else ""
-        return [(f"Outliers were removed with a Hampel filter on the {series} "
-                 f"({_cite('papale2006')}): window {window}, {sigma} robust standard "
-                 f"deviations{period}{repeat}.", ('papale2006',))]
+        out.append((f"Outliers were removed with a Hampel filter on the {series} "
+                    f"({_cite('papale2006')}): window {window}, {sigma} robust standard "
+                    f"deviations{period}{repeat}.", ('papale2006',)))
+        return out
     names = [_OUTLIER_NAMES.get(t, t) for t in o['tests']]
     if not names:
         return []
@@ -835,7 +887,7 @@ def _sentences(record: dict) -> list[tuple[str, tuple]]:
     if 'L2' in (record.get('levels') or []):
         out += _sentences_quality(record.get('quality_tests') or [], site)
     if record.get('storage'):
-        out += _sentences_storage(record['storage'])
+        out += _sentences_storage(record['storage'], site.get('fluxcol'))
     out += _sentences_decisions(record.get('decisions') or [], site.get('fluxcol'))
     if record.get('outliers'):
         out += _sentences_outliers(record['outliers'], site.get('time_resolution_minutes'))

@@ -157,6 +157,14 @@ class TestFluxLimits(unittest.TestCase):
         tests = [c for c in cols if 'OUTLIER_' in c]
         self.assertIn('OUTLIER_ABSLIM', tests[0])
         self.assertIn('OUTLIER_HAMPEL', tests[1])
+        # The record counts the one record that the limits removed.
+        from diive.flux.postprocessingchain.record import run_record
+        limits = run_record(data, config=FluxConfig(**cfg))['outliers']['absolute_limits']
+        flag = data.levels.level32.flags[tests[0]] == 2
+        kept_l31 = data.levels.filteredseries_level31_qcf.reindex(flag.index).notna()
+        self.assertEqual(limits, {'fluxcol': 'FC', 'min': -100.0, 'max': 70.0,
+                                  'n_removed': int((flag & kept_l31).sum())})
+        self.assertGreaterEqual(limits['n_removed'], 1)
         off = run_chain(self.data_start(), FluxConfig(**cfg, outlier_absolute_limits=False),
                         until='L3.2')
         self.assertFalse(any('OUTLIER_ABSLIM' in str(c)

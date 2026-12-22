@@ -3406,6 +3406,19 @@ class TestMethodsText(unittest.TestCase):
         self.assertIn('Hampel filter on its double differences (7 robust standard deviations, '
                       'window 13D) and replaced by the mean of their block (3 records).',
                       self._text(storage=screened))
+        outliers = dict(screen_storage_outliers=True, n_outliers=15, n_interpolated=11,
+                        storage_outlier_screening={'iqr_factor': 3.0, 'interpolation_limit': '2h',
+                                                   'limits': [-100.0, 70.0]})
+        text = self._text(storage=self._storage(**outliers), site={**self.SITE, 'fluxcol': 'FC'})
+        self.assertIn('Storage values outside -100 to 70 umol m-2 s-1 or more than 3 '
+                      'interquartile ranges from the quartiles of their time of day were removed '
+                      '(15 records). Removed storage values were interpolated linearly where the '
+                      'valid neighbours were at most 2h apart (11 records), and else filled with '
+                      'the rolling median.', text)
+        text = self._text(storage=self._storage(**outliers, gapfill_storage_term=False))
+        self.assertIn('and else left missing.', text)
+        self.assertNotIn('interpolated', self._text(
+            storage=self._storage(**{**outliers, 'n_outliers': 0, 'n_interpolated': 0})))
         restart = self._storage(concentration_col='CO2_MOLAR_DENSITY', concentration_valid=True,
                                 restart_screening={'n_sigma': 4.0})
         text = self._text(storage=restart)
@@ -3426,6 +3439,11 @@ class TestMethodsText(unittest.TestCase):
                       '4 (daytime) and 5.5 (nighttime) robust standard deviations.', text)
         self.assertIn('window 13D',
                       self._text(outliers=self._hampel(window_length='13D'), site=self.SITE))
+        limits = {**self._hampel(), 'tests': ['OUTLIER_ABSLIM', 'OUTLIER_HAMPEL'],
+                  'absolute_limits': {'fluxcol': 'FC', 'min': -100.0, 'max': 70.0, 'n_removed': 1}}
+        self.assertIn('Records with FC (without the storage term) outside -100 to 70 umol m-2 s-1 '
+                      'were removed (1 record). Outliers were removed with a Hampel filter',
+                      self._text(outliers=limits, site=self.SITE))
         steps = {'tests': ['OUTLIER_HAMPEL', 'OUTLIER_ZSCORE', 'OUTLIER_ABSLIM']}
         self.assertIn('Outliers were removed with these tests, in this order: Hampel filter, '
                       'z-score and absolute limits.', self._text(outliers=steps, site=self.SITE))

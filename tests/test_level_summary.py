@@ -132,6 +132,19 @@ class TestLevelSummary(unittest.TestCase):
         self.assertIn('Light-response windows CUT_50: 2021 170 of 182 accepted, 2 rejected, '
                       '10 skipped (days removed after a broken fit: 190-202).', text['L4.2'])
 
+    def test_fluxit_limits(self):
+        """The storage outlier screen and the flux limits of a default run."""
+        from diive.flux.postprocessingchain.summary import level_summary
+        st, al = self.rec33['storage'], self.rec33['outliers']['absolute_limits']
+        self.assertTrue(st['screen_storage_outliers'])
+        self.assertEqual(st['storage_outlier_screening']['limits'], [-100.0, 70.0])
+        self.assertGreater(st['n_outliers'], 0)
+        self.assertLessEqual(st['n_interpolated'], st['n_outliers'])
+        text = dict(level_summary(self.rec33))
+        self.assertIn(f"{st['n_outliers']} records with storage outliers removed, "
+                      f"{st['n_interpolated']} of them interpolated", text['L3.1'])
+        self.assertIn(f"FC limits -100 to 70: {al['n_removed']} record", text['L3.2'])
+
     def test_missing_values_left_out(self):
         from diive.flux.postprocessingchain.summary import level_summary
         rec = copy.deepcopy(self.rec41)

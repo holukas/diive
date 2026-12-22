@@ -92,6 +92,10 @@ def _level31(r: dict) -> str:
         parts = []
         if st.get('gapfill_storage_term'):
             parts.append(f"{_records(st.get('n_filled', 0))} filled")
+        if st.get('screen_storage_outliers'):
+            n, n_int = st.get('n_outliers', 0), st.get('n_interpolated', 0)
+            parts.append(f"{_records(n)} with storage outliers removed"
+                         + (f", {n_int} of them interpolated" if n else ''))
         if st.get('screen_storage_term'):
             parts.append(f"{_records(st.get('n_screened', 0))} with spikes replaced")
         if st.get('concentration_col'):
@@ -112,6 +116,10 @@ def _level32(r: dict) -> str:
     names = [_OUTLIER_NAMES.get(t, t) for t in o.get('tests', [])]
     if names:
         out.append(f"Tests: {', '.join(names)}.")
+    al = o.get('absolute_limits')
+    if al:
+        out.append(f"{al['fluxcol']} limits {_num(al['min'])} to {_num(al['max'])}: "
+                   f"{_records(al['n_removed'])} removed.")
     h = o.get('hampel')
     if h is not None:
         day, night = h.get('n_sigma_daytime'), h.get('n_sigma_nighttime')
