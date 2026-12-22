@@ -60,6 +60,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSplitter,
     QStackedWidget,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -274,6 +275,78 @@ def draw_compare(fig, pair) -> None:
 
 
 
+class _DefaultValueDelegate(QStyledItemDelegate):
+    """Paints the default value, grey and italic, in an empty settings cell.
+
+    The default is in the item data (``UserRole``). The cell text stays empty,
+    so the editor opens empty and an empty value still means the default.
+    """
+
+    def paint(self, painter, option, index) -> None:
+        super().paint(painter, option, index)
+        default = index.data(Qt.ItemDataRole.UserRole)
+        if default and not index.data(Qt.ItemDataRole.DisplayRole):
+            painter.save()
+            # The table's own font: a stylesheet font is not in option.font.
+            font = QFont(option.widget.font() if option.widget is not None else option.font)
+            font.setItalic(True)
+            painter.setFont(font)
+            painter.setPen(QColor(_MUTED))
+            painter.drawText(option.rect.adjusted(4, 0, -4, 0),
+                             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                             f"default: {default}")
+            painter.restore()
+
+
+class _DecisionView:
+    """View of how the Hampel test of Level 3.2 decided.
+
+    The library makes the decision (``level32_decision``) when the view is
+    first shown, with the settings that the run used. ``note`` says why there
+    is no decision.
+    """
+    title = "How the outlier test decided (Hampel)"
+
+    def __init__(self, flux, data) -> None:
+        self._flux = flux
+        self._data = data
+        self.decision = None   # HampelDecision
+        self.note = ""
+
+    def compute(self) -> None:
+        from diive.flux.postprocessingchain.levels.level32 import level32_decision
+        try:
+            self.decision = level32_decision(self._data, self._flux.settings.get('L3.2'))
+        except ValueError as err:
+            self.note = str(err)
+
+    def ranges(self) -> list:
+        """``[(label, start, end), ...]``: the whole period, then each month."""
+        import pandas as pd
+        index = self.decision.records.index
+        out = [("Whole period", None, None)]
+        for month in pd.period_range(index[0], index[-1], freq='M'):
+            out.append((month.strftime('%B %Y'), month.start_time, month.end_time))
+        return out
+
+
+def _decision_text(view) -> str:
+    """Counts of the decision view, for the line above the plot."""
+    dec = view.decision
+    if dec is None:
+        return f"Cannot show how the outlier test decided: {view.note}"
+    rec = dec.records
+    tested = int((rec['value'].notna() & ~rec['removed_before']).sum())
+    n = int(rec['rejected'].sum())
+    text = (f"{n:,} of {tested:,} records rejected by the Hampel test "
+            f"({n / tested:.1%}) in {dec.n_iterations} iterations" if tested
+            else "No record was tested")
+    if dec.agrees_with_saved is False:
+        text += (" · This is not the saved flag: the run used a Level 3.2 detector with "
+                 "other settings")
+    return text + " · Zoom and pan with the toolbar below the plot"
+
+
 class RunViewer(QMainWindow):
     """Window that shows one result folder of ``diive fluxchain run``, changes the
     settings of its site file, runs levels again and compares with another
@@ -283,6 +356,10 @@ class RunViewer(QMainWindow):
     to the main window: the frame, a name for it and the site details of the
     run.
 
+    ``runFinished(ok)`` is emitted when a re-run ends, after the viewer has
+    read the result folder again. ``ok`` is True if the run ended with exit
+    code 0.
+
     The window has two pages: the site setup (:class:`~diive.gui.sitesetup.SiteSetup`,
     opened with ``site_file`` or ``setup_folder``, or without a result folder)
     and the result view. **Save and run** of the site setup runs the site file
@@ -290,6 +367,7 @@ class RunViewer(QMainWindow):
     """
 
     openInGui = Signal(object, str, dict)  # noqa: N815 (Qt signal name)
+    runFinished = Signal(bool)  # noqa: N815 (Qt signal name)
 
     def __init__(self, folder=None, parent: QWidget | None = None, compare=None,
                  site_file=None, setup_folder=None) -> None:
@@ -406,6 +484,8 @@ class RunViewer(QMainWindow):
             0, QHeaderView.ResizeMode.ResizeToContents)
         self.settings.horizontalHeader().setStretchLastSection(True)
         self.settings.itemChanged.connect(self._on_setting_edited)
+        self._default_delegate = _DefaultValueDelegate(self.settings)
+        self.settings.setItemDelegateForColumn(1, self._default_delegate)
         lv.addWidget(self.settings, stretch=1)
         buttons = QHBoxLayout()
         self.save_btn = QPushButton("Save to site file")
@@ -431,6 +511,11 @@ class RunViewer(QMainWindow):
         self.view_combo.setMinimumWidth(320)
         self.view_combo.currentIndexChanged.connect(self._on_view_changed)
         row.addWidget(self.view_combo)
+        self.range_combo = QComboBox()
+        self.range_combo.setToolTip("Period to show. Zoom and pan with the toolbar below the plot.")
+        self.range_combo.currentIndexChanged.connect(self._on_range_changed)
+        self.range_combo.setVisible(False)
+        row.addWidget(self.range_combo)
         row.addStretch(1)
         self.gui_btn = QPushButton("Open L2 in the GUI")
         self.gui_btn.clicked.connect(self.open_in_gui)
@@ -479,7 +564,6 @@ class RunViewer(QMainWindow):
             self.setup.open_site(site_file)
         elif setup_folder is not None:
             self.setup.set_folder(setup_folder)
-
 
     # --- folder and flux -------------------------------------------------
     def open_folder(self, folder, keep_compare: bool = False) -> bool:
@@ -624,7 +708,11 @@ class RunViewer(QMainWindow):
             self._show_pairs(flux, data, other)
         else:
             from diive.flux.postprocessingchain.resultview import level_views
-            self._set_views(level_views(data, level), "")
+            views = level_views(data, level)
+            if level == 'L3.2' and views:
+                # First: how the outlier test decided, to tune its settings.
+                views = [_DecisionView(flux, data)] + views
+            self._set_views(views, "")
         self._update_buttons()
 
     def _show_pairs(self, flux, data, other) -> None:
@@ -653,6 +741,11 @@ class RunViewer(QMainWindow):
 
     def _set_views(self, views: list, message: str) -> None:
         self._views = views
+        self.range_combo.setVisible(False)
+        self.range_combo.blockSignals(True)
+        self.range_combo.clear()
+        self.range_combo.blockSignals(False)
+        self.canvas.auto_layout = True
         self.view_combo.blockSignals(True)
         self.view_combo.clear()
         self.view_combo.addItems([v.title for v in views])
@@ -669,6 +762,11 @@ class RunViewer(QMainWindow):
             return
         from diive.flux.postprocessingchain.resultview import ViewPair, pair_stats
         view = self._views[idx]
+        self.range_combo.setVisible(isinstance(view, _DecisionView))
+        self.canvas.auto_layout = not isinstance(view, _DecisionView)
+        if isinstance(view, _DecisionView):
+            self._show_decision(view)
+            return
         if isinstance(view, ViewPair):
             self.status.setText(self._pair_note if view.other is None and self._pair_note
                                 else _compare_text(view, pair_stats(view)))
@@ -687,11 +785,41 @@ class RunViewer(QMainWindow):
             ax.set_axis_off()
         self.canvas.draw()
 
+    def _show_decision(self, view) -> None:
+        """Draw how the Hampel test of Level 3.2 decided, for the selected period."""
+        if view.decision is None and not view.note:
+            view.compute()
+        if view.decision is not None and self.range_combo.count() == 0:
+            self.range_combo.blockSignals(True)
+            self.range_combo.addItems([label for label, _, _ in view.ranges()])
+            self.range_combo.blockSignals(False)
+        self.status.setText(_decision_text(view))
+        self.canvas.reset_layout()
+        try:
+            if view.decision is None:
+                raise ValueError(view.note)
+            ranges = view.ranges()
+            _, start, end = ranges[min(max(self.range_combo.currentIndex(), 0), len(ranges) - 1)]
+            view.decision.plot(fig=self.canvas.fig, start=start, end=end)
+        except Exception as err:  # show the error instead of a stale figure
+            self.canvas.fig.clear()
+            ax = self.canvas.fig.add_subplot()
+            ax.text(0.5, 0.5, f"Cannot plot:\n{err}", ha='center', va='center',
+                    wrap=True, transform=ax.transAxes)
+            ax.set_axis_off()
+        self.canvas.draw()
+
+    def _on_range_changed(self, idx: int) -> None:
+        view = self._views[self.view_combo.currentIndex()] if self._views else None
+        if idx >= 0 and isinstance(view, _DecisionView):
+            self._show_decision(view)
+
     # --- settings --------------------------------------------------------
     def _fill_settings(self) -> None:
         """Settings of the selected level: the site file now if it could be
         checked, else the settings of the run."""
         from diive.flux.postprocessingchain.run_chain import config_fields_by_level
+        from diive.flux.postprocessingchain.settingdefaults import setting_defaults
         flux = self._flux()
         level = self._level
         check = self._checks.get(flux.name)
@@ -703,6 +831,12 @@ class RunViewer(QMainWindow):
         edits = self._edits.get(flux.name, {})
         other_flux = self._other_flux()
         other = (other_flux.settings.get(level) or {}) if other_flux is not None else None
+        # Other levels too, for the settings that a default depends on (fluxcol).
+        known = {}
+        for by_level in (flux.settings, check.settings if check and check.settings else {}):
+            for level_settings in by_level.values():
+                known.update(level_settings or {})
+        defaults = setting_defaults({**known, **values})
         self.problem.setText(check.problem if check and check.problem else "")
         self.problem.setVisible(bool(check and check.problem))
         self._filling = True
@@ -723,6 +857,9 @@ class RunViewer(QMainWindow):
                 text = edits.get(key, _setting_text(values.get(key)))
                 item = QTableWidgetItem(text)
                 tips = []
+                if key in defaults and not text:
+                    item.setData(Qt.ItemDataRole.UserRole, defaults[key])
+                    tips.append(f"Not set: the run uses the default, {defaults[key]}.")
                 if key in editable:
                     tips.append("Double-click to change. Empty: the default value.")
                 else:
@@ -1040,7 +1177,6 @@ class RunViewer(QMainWindow):
         return (self._run_folder is not None
                 and Path(folder).resolve() == self._run_folder.resolve())
 
-
     def _on_process_output(self) -> None:
         process = self.sender()
         text = bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace')
@@ -1074,6 +1210,7 @@ class RunViewer(QMainWindow):
         elif self._result is not None:
             self._fill_settings()
             self._update_buttons()
+        self.runFinished.emit(ok)
 
     def _stop_run(self) -> None:
         if self._process is not None:

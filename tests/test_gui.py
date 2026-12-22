@@ -9974,6 +9974,72 @@ def test_run_viewer_shows_levels(app, run_result):
     viewer.close()
 
 
+def test_run_viewer_outlier_decision(app, run_result):
+    import numpy as np
+    from matplotlib.collections import PathCollection
+    from diive.gui.runviewer import RunViewer
+
+    def rejected_markers(ax):
+        # Rejected records are drawn with a red edge, filled or hollow.
+        return sum(len(c.get_offsets()) for c in ax.collections
+                   if isinstance(c, PathCollection) and len(c.get_edgecolor())
+                   and np.allclose(c.get_edgecolor()[0][:3], (0.898, 0.224, 0.208), atol=0.01))
+
+    viewer = RunViewer(run_result)
+    _wait_for_worker(viewer)
+    viewer.select_level("L3.2")
+    assert viewer.views[0].title == "How the outlier test decided (Hampel)"
+    assert not viewer.range_combo.isHidden()
+    dec = viewer.views[0].decision
+    assert dec.agrees_with_saved
+    flags = viewer._data["FC"].levels.level32.flags
+    n_flag = int((flags.filter(like="OUTLIER_HAMPEL") == 2).sum().sum())
+    assert n_flag > 0
+    assert int(dec.records["rejected"].sum()) == n_flag
+    # Series panel, day and night panels, settings card and two histograms
+    axes = viewer.canvas.fig.axes
+    assert len(axes) == 6
+    assert rejected_markers(axes[0]) == n_flag
+    assert rejected_markers(axes[1]) + rejected_markers(axes[2]) == n_flag
+    assert f"{n_flag:,} of" in viewer.status.text()
+    # Settings not set in the site file: the cell stays empty and holds the default
+    row = viewer._rows.index("outlier_sigma_daytime")
+    cell = viewer.settings.item(row, 1)
+    assert cell.text() == ""
+    assert cell.data(Qt.ItemDataRole.UserRole) == "5.5"
+    assert "the default, 5.5" in cell.toolTip()
+    # The first month of the data: its rejected records only
+    viewer.range_combo.setCurrentIndex(1)
+    month = dec.records.index[0].to_period("M")
+    in_month = dec.records[dec.records.index.to_period("M") == month]
+    assert rejected_markers(viewer.canvas.fig.axes[0]) == int(in_month["rejected"].sum())
+    # The flux view of the level has no period selection
+    viewer.view_combo.setCurrentIndex(1)
+    assert viewer.views[1].title == "Flux after the outlier tests"
+    assert viewer.range_combo.isHidden()
+    assert viewer.canvas.auto_layout
+    viewer.close()
+
+
+def test_run_viewer_run_finished_failed(app, run_result):
+    # A run that fails: runFinished(False), the folder is not read again.
+    import sys
+    from PySide6.QtCore import QProcess
+    from diive.gui.runviewer import RunViewer
+    viewer = RunViewer(run_result)
+    _wait_for_worker(viewer)
+    finished = []
+    viewer.runFinished.connect(finished.append)
+    process = QProcess(viewer)
+    process.finished.connect(viewer._on_process_finished)
+    viewer._process = process
+    process.start(sys.executable, ["-c", "import sys; sys.exit(3)"])
+    _wait_for_rerun(viewer, timeout=60)
+    assert finished == [False]
+    assert "exit code 3" in viewer.log_label.text()
+    viewer.close()
+
+
 def test_run_viewer_rejects_other_folder(app, tmp_path, monkeypatch):
     from diive.gui import runviewer
     shown = []
@@ -10045,10 +10111,13 @@ def test_run_viewer_edit_and_rerun(app, tmp_path):
     assert "not a TOML value" in warnings[0]
     viewer.edit_setting("ustar_thresholds", "[0.3]")
 
+    finished = []
+    viewer.runFinished.connect(finished.append)
     assert viewer.rerun()
     assert viewer.running
     _wait_for_rerun(viewer)
     assert "finished" in viewer.log_label.text(), viewer.log.toPlainText()
+    assert finished == [True]
     assert viewer.rail.card(3)._pill.text() == "saved"
     assert "0.3" in viewer.summary.text()
     assert "kept" in viewer.summary.text()
@@ -10180,6 +10249,233 @@ def test_run_viewer_alone_opens_main_window(app, run_result, keep_site):
     first._menu_tab_list.clear()
     first._pinned.clear()
     _destroy_window(host.window)
+
+
+# --------------------------------------------------------------- Review queue tab
+
+_REVIEW_SITE = """
+[site]
+id = "CH-AWS"
+lat = 46.583056
+lon = 9.790639
+utc_offset = 1
+
+[input]
+files = ["{pattern}"]
+filetype = "EDDYPRO-FLUXNET-CSV-30MIN"
+{decisions}
+[input.derived]
+VPD_kPa = {{ from = "VPD_EP", factor = 0.1 }}
+
+[init]
+nighttime_threshold = 20
+
+[flux.FC]
+ustar_thresholds = [0.1]
+ustar_labels = ["CUT_50"]
+gapfill_main = "mds"
+gapfill_rf = false
+mds_swin = "SW_IN_1_1_1"
+mds_ta = "TA_1_1_1"
+mds_vpd = "VPD_kPa"
+"""
+
+
+@pytest.fixture(scope="module")
+def review_site(tmp_path_factory):
+    """Site file with a decision file and the result folder of a run to L4.1,
+    CH-AWS example data."""
+    from pathlib import Path
+    from diive.configs.exampledata import DIR_PATH
+    from diive.flux.postprocessingchain.site import run_site
+    from diive.flux.postprocessingchain.sitetemplate import DECISIONS_TEMPLATE
+    tmp = tmp_path_factory.mktemp("review")
+    files = Path(DIR_PATH) / "exampledata_EDDYPRO-FLUXNET-CSV-30MIN_CH-AWS_*.csv"
+    site = tmp / "CH-AWS.toml"
+    site.write_text(_REVIEW_SITE.format(pattern=files.as_posix(),
+                                        decisions='decisions = "decisions.toml"'),
+                    encoding="utf-8")
+    (tmp / "decisions.toml").write_text(DECISIONS_TEMPLATE, encoding="utf-8")
+    out = run_site(site, outdir=tmp / "run.diive", until="L4.1", figures=False)
+    return site, out
+
+
+@pytest.fixture
+def review_tab(app, review_site):
+    """Review queue tab on the result folder, with an empty decision file."""
+    from diive.flux.postprocessingchain.sitetemplate import DECISIONS_TEMPLATE
+    from diive.gui.registry import MENU_TAB_CLASSES
+    site, out = review_site
+    (site.parent / "decisions.toml").write_text(DECISIONS_TEMPLATE, encoding="utf-8")
+    tab = MENU_TAB_CLASSES["Review queue"]()
+    tab.widget()
+    tab.thresholds["qcf_max_rejected"].setValue(0.05)
+    assert tab.open_folder(out)
+    _wait_for_worker(tab)
+    yield tab
+
+
+def _read_log(review_site):
+    from diive.preprocessing.decisions import DecisionLog
+    return DecisionLog.read(review_site[0].parent / "decisions.toml")
+
+
+def test_review_tab_lists_items(review_tab, review_site):
+    tab = review_tab
+    assert tab.flux_combo.currentText() == "FC"
+    assert tab._decision_file == (review_site[0].parent / "decisions.toml").resolve()
+    assert not tab.problem.isVisible()
+    kinds = [i.kind for i in tab.items]
+    assert "long_gap" in kinds and "qcf_rejection" in kinds
+    ranks = [i.rank for i in tab.items]
+    assert ranks == sorted(ranks, reverse=True)
+    assert tab.items_table.rowCount() == len(tab.items)
+    assert tab.items_table.currentRow() == 0
+    assert tab.items_table.item(0, 0).text() == "open"
+    assert tab.start_edit.text() == tab.items[0].start
+    # The plot shows the period of the item
+    ax = tab.canvas.fig.axes[0]
+    assert ax.get_title(loc="left") == "Gap-filled flux, MDS, CUT_50"
+    # The period of the item is shaded
+    assert len(ax.patches) == 1
+
+
+def test_review_tab_accept_writes_decision(review_tab, review_site):
+    tab = review_tab
+    first = tab.items[0]
+    # No reason: nothing is written
+    assert not tab.accept_item()
+    assert "reason is required" in tab.note.text()
+    assert _read_log(review_site).decisions == ()
+    tab.reason_edit.setText("sonic heating, logbook")
+    tab.author_edit.setText("XY")
+    assert tab.accept_item()
+    (d,) = _read_log(review_site).decisions
+    assert (d.variable, d.action, d.start, d.end, d.reason, d.author) == (
+        "FC", "remove", first.start, first.end, "sonic heating, logbook", "XY")
+    assert tab.item_status(first) == "decided"
+    assert tab.items_table.item(0, 0).text() == "decided"
+    # The next open item is selected, the reason is cleared
+    assert tab.items_table.currentRow() > 0
+    assert tab.item_status(tab.items[tab.items_table.currentRow()]) == "open"
+    assert tab.reason_edit.text() == ""
+    assert tab.decisions_table.rowCount() == 1
+    assert "next run" in tab.note.text()
+    # The template comments of the file stay
+    text = (review_site[0].parent / "decisions.toml").read_text(encoding="utf-8")
+    assert text.startswith("# diive decision file")
+
+
+def test_review_tab_set_value_and_remove(review_tab, review_site):
+    tab = review_tab
+    item = tab.items[0]
+    tab.action_combo.setCurrentText("set_value")
+    assert tab.value_edit.isEnabled()
+    tab.reason_edit.setText("known offset")
+    tab.value_edit.setText("abc")
+    assert not tab.accept_item()
+    assert _read_log(review_site).decisions == ()
+    tab.value_edit.setText("2.5")
+    tab.start_edit.setText("2021-07-28 10:00")
+    tab.end_edit.setText("2021-07-28 12:00")
+    tab.items_table.setCurrentCell(0, 0)
+    assert tab.accept_item()
+    (d,) = _read_log(review_site).decisions
+    assert (d.action, d.value, d.start, d.end) == ("set_value", 2.5, "2021-07-28 10:00",
+                                                    "2021-07-28 12:00")
+    assert tab.remove_decision(0)
+    assert _read_log(review_site).decisions == ()
+    assert tab.decisions_table.rowCount() == 0
+    assert tab.item_status(item) == "open"
+    assert not tab.remove_decision(0)
+    assert "no decision 0" in tab.note.text()
+
+
+def test_review_tab_skip(review_tab):
+    tab = review_tab
+    first = tab.items[0]
+    tab.skip_item()
+    assert tab.item_status(first) == "skipped"
+    assert tab.items_table.item(0, 0).text() == "skipped"
+    assert tab.items_table.currentRow() == 1
+
+
+def test_review_tab_site_without_decision_file(app, review_site, monkeypatch, tmp_path):
+    """The site file names no decision file: choose one, next to the site file."""
+    import json
+    import shutil
+    from diive.configs.exampledata import DIR_PATH
+    from diive.gui.registry import MENU_TAB_CLASSES
+    from diive.gui.tabs import review as review_mod
+    from pathlib import Path
+    out = tmp_path / "run.diive"
+    shutil.copytree(review_site[1], out)
+    site = tmp_path / "CH-AWS.toml"
+    files = Path(DIR_PATH) / "exampledata_EDDYPRO-FLUXNET-CSV-30MIN_CH-AWS_*.csv"
+    site.write_text(_REVIEW_SITE.format(pattern=files.as_posix(), decisions=""),
+                    encoding="utf-8")
+    # The copied result names the site file of the fixture: point it to this one
+    project = out / "project.json"
+    manifest = json.loads(project.read_text(encoding="utf-8"))
+    manifest["extras"]["diive_run"]["site_file"] = str(site)
+    project.write_text(json.dumps(manifest), encoding="utf-8")
+    tab = MENU_TAB_CLASSES["Review queue"]()
+    tab.widget()
+    assert tab.open_folder(out)
+    _wait_for_worker(tab)
+    assert tab._decision_file is None
+    assert not tab.problem.isHidden() and "names no decision file" in tab.problem.text()
+    assert not tab.accept_btn.isEnabled()
+    warnings = []
+    monkeypatch.setattr(review_mod.QMessageBox, "warning",
+                        lambda *a, **k: warnings.append(a[2]))
+    # Not the copy in the result folder
+    assert not tab.use_decision_file(out / "decisions.toml")
+    assert warnings and "outside" in warnings[0]
+    path = tmp_path / "decisions.toml"
+    assert tab.use_decision_file(path)
+    assert path.is_file()
+    assert "does not name this decision file" in tab.problem.text()
+    assert not tab.name_btn.isHidden()
+    # Name the decision file in the site file: the other lines stay
+    before = site.read_text(encoding="utf-8")
+    assert tab.name_in_site_file()
+    after = site.read_text(encoding="utf-8")
+    assert 'decisions = "decisions.toml"' in after
+    assert after.replace('decisions = "decisions.toml"\n', "") == before
+    assert tab.problem.isHidden() and tab.name_btn.isHidden()
+    assert "now names the decision file" in tab.note.text()
+    tab.reason_edit.setText("check")
+    assert tab.accept_item()
+    from diive.preprocessing.decisions import DecisionLog
+    assert len(DecisionLog.read(path).decisions) == 1
+
+
+def test_review_tab_rerun_calls_run_viewer(review_tab, review_site, monkeypatch):
+    from diive.gui import runviewer
+    calls = []
+
+    def fake_rerun(viewer):
+        calls.append((viewer._result.folder, viewer._level))
+        return True
+
+    monkeypatch.setattr(runviewer.RunViewer, "rerun", fake_rerun)
+    tab = review_tab
+    tab.skip_item()
+    assert tab.rerun()
+    assert calls == [(review_site[1], "L2")]
+    assert "when the run is done" in tab.note.text()
+    # A failed run: the tab keeps what it shows
+    tab._viewer.runFinished.emit(False)
+    assert "run failed" in tab.note.text()
+    assert tab._skipped
+    # A finished run: the tab reads the result folder again
+    tab._viewer.runFinished.emit(True)
+    _wait_for_worker(tab)
+    assert "run is done" in tab.note.text()
+    assert not tab._skipped
+    assert tab.items and tab.items_table.item(0, 0).text() == "open"
+    tab._viewer.close()
 
 
 # --- Site setup of the run viewer (diive fluxchain view without a result) ----------------
