@@ -90,10 +90,7 @@ class HampelDecision:
                  k: float = 1.4826,
                  use_differencing: bool = True,
                  separate_day_night: bool = True,
-                 repeat: bool = True,
-                 by_time_of_day: bool = False,
-                 time_of_day_slots: int = 1,
-                 min_records: int = 10):
+                 repeat: bool = True):
         """Run the Hampel filter and collect its decision.
 
         Args:
@@ -116,9 +113,6 @@ class HampelDecision:
             separate_day_night: As for ``Hampel``.
             repeat: Repeat until no more outliers are found, as for
                 ``Hampel.calc``.
-            by_time_of_day: As for ``Hampel``.
-            time_of_day_slots: As for ``Hampel``.
-            min_records: As for ``Hampel``.
         """
         if removed_before is None:
             removed_before = pd.Series(False, index=series.index)
@@ -128,17 +122,14 @@ class HampelDecision:
                              n_sigma_daytime=n_sigma if n_sigma_daytime is None else n_sigma_daytime,
                              n_sigma_nighttime=n_sigma if n_sigma_nighttime is None else n_sigma_nighttime,
                              k=k, use_differencing=use_differencing,
-                             separate_day_night=separate_day_night, repeat=repeat,
-                             by_time_of_day=by_time_of_day)
+                             separate_day_night=separate_day_night, repeat=repeat)
         self.agrees_with_saved = None
 
         ham = Hampel(series=series.mask(removed_before), lat=lat, lon=lon, utc_offset=utc_offset,
                      nighttime_threshold=nighttime_threshold, night=night,
                      window_length=window_length, n_sigma=n_sigma,
                      n_sigma_daytime=n_sigma_daytime, n_sigma_nighttime=n_sigma_nighttime, k=k,
-                     use_differencing=use_differencing, separate_day_night=separate_day_night,
-                     by_time_of_day=by_time_of_day, time_of_day_slots=time_of_day_slots,
-                     min_records=min_records)
+                     use_differencing=use_differencing, separate_day_night=separate_day_night)
         self.window_span = ham._window_span
         self.window_records = ham.window_length
         steps = []

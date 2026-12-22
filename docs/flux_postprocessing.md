@@ -141,7 +141,7 @@ first accepted test that removed it. Each test runs on the records that the earl
 ### Absolute limits
 
 `flag_outliers_abslim_test` removes values outside fixed limits. It finds extreme values in
-periods where the Hampel filters cannot find them, because the bad values fill the window.
+periods where the Hampel filter cannot find them, because the bad values fill the window.
 
 (hampel-double-differences)=
 ### Hampel filter on double differences
@@ -152,15 +152,6 @@ test removes a record when its double difference is more than `n_sigma` robust s
 deviations from the median of the window. This is similar to the despiking of Papale et al.
 (2006). The test finds single spikes. A record without neighbours has no double difference, and
 the test does not test it. Thus runs of two values between gaps stay.
-
-(hampel-time-of-day)=
-### Hampel filter per time of day
-
-`flag_outliers_hampel_test(by_time_of_day=True)` compares each value with the values of the same
-half-hour over the window. It also uses `time_of_day_slots` half-hours before and after it. It
-finds values that are wrong for their time of day, for example an uptake as at noon at sunrise.
-It also finds runs of high values that the double differences do not find. A record with fewer
-than `min_records` values in its pool is not tested.
 
 (negative-nighttime)=
 ### Negative values at night

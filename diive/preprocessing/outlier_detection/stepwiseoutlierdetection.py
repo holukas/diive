@@ -403,9 +403,7 @@ class StepwiseOutlierDetection:
                                   n_sigma_daytime: float = None, n_sigma_nighttime: float = None,
                                   k: float = 1.4826, use_differencing: bool = True,
                                   separate_day_night: bool = True, showplot: bool = False,
-                                  verbose: bool = False, repeat: bool = True,
-                                  by_time_of_day: bool = False, time_of_day_slots: int = 1,
-                                  min_records: int = 10):
+                                  verbose: bool = False, repeat: bool = True):
         """Identify outliers in a sliding window based on the Hampel filter (global or separate day/night).
 
         Parameters
@@ -436,15 +434,6 @@ class StepwiseOutlierDetection:
             If True, daytime and nighttime records each get the median and MAD
             of the records of their own period in the window, and their own
             threshold. See ``Hampel``.
-        by_time_of_day : bool, default False
-            With ``use_differencing=False``: median and MAD from the records at the
-            same time of day (``time_of_day_slots`` steps on either side) in the
-            window, so the daily cycle does not widen the band. See ``Hampel``.
-        time_of_day_slots : int, default 1
-            Steps before and after a record's time of day that count as the same.
-        min_records : int, default 10
-            With ``by_time_of_day``, records with fewer values in their window are
-            not tested.
         showplot : bool, default False
             If True, display visualization of flagged outliers
         verbose : bool, default False
@@ -459,8 +448,7 @@ class StepwiseOutlierDetection:
             utc_offset=self.utc_offset if separate_day_night else None,
             use_differencing=use_differencing, separate_day_night=separate_day_night,
             window_length=window_length, n_sigma=n_sigma, n_sigma_daytime=n_sigma_daytime,
-            n_sigma_nighttime=n_sigma_nighttime, by_time_of_day=by_time_of_day,
-            time_of_day_slots=time_of_day_slots, min_records=min_records,
+            n_sigma_nighttime=n_sigma_nighttime,
             k=k, showplot=showplot, verbose=verbose)
 
     def flag_outliers_zscore_test(self,

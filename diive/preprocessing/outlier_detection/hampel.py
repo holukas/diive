@@ -17,7 +17,6 @@ the Median Absolute Deviation (MAD). Two modes are available:
 Both modes support:
   - Double-differencing (Papale et al. 2006 method) to remove trends
   - Raw value detection (if trends are not a concern)
-  - Raw value detection per time of day, which removes the daily cycle
   - Iterative filtering until all outliers removed or single-pass detection
 
 Quality flags:
@@ -52,8 +51,6 @@ class Hampel(FlagBase):
       between day and night)
 
     Optional double-differencing (Papale et al. 2006) removes trends before detection.
-    On the values, ``by_time_of_day=True`` judges each record against the records of
-    the same time of day, so the daily cycle does not widen the band.
     In both modes a record at the start or end of a run without gaps is
     compared with the line through its next two records. That comparison has
     the curvature sign of the central double difference, so a smooth curve
@@ -92,11 +89,6 @@ class Hampel(FlagBase):
         ...                          separate_day_night=False).run()
         >>> ham = dv.outliers.Hampel(series=s, window_length='7D', separate_day_night=False).run()
 
-        Values per time of day (13 days, the half-hour before and after):
-
-        >>> ham = dv.outliers.Hampel(series=s, window_length='13D', use_differencing=False,
-        ...                          by_time_of_day=True, lat=46.815, lon=9.856, utc_offset=1).run()
-
         See `examples/preprocessing/outlier_detection/outlier_hampel.py` for complete examples.
     """
 
@@ -117,9 +109,6 @@ class Hampel(FlagBase):
                  k: float = 1.4826,
                  use_differencing: bool = True,
                  separate_day_night: bool = True,
-                 by_time_of_day: bool = False,
-                 time_of_day_slots: int = 1,
-                 min_records: int = 10,
                  idstr: str = None,
                  showplot: bool = False,
                  verbose: bool = False,
@@ -208,23 +197,6 @@ class Hampel(FlagBase):
                 ``_double_differences`` first. If ``False``, one median, MAD and
                 threshold for all records, and double differences ignore the change
                 between day and night.
-            by_time_of_day (bool): If ``True`` (values only, ``use_differencing=False``),
-                the median and MAD of a record come from the records at the same time
-                of day: those within ``time_of_day_slots`` steps of its time of day, on
-                the days within half of ``window_length`` before and after its day
-                (``'13D'``: 13 days). Neighbouring slots across midnight come from the
-                day before or after. The daily cycle then no longer widens the band:
-                an early-morning record is judged against other early mornings, not
-                against the noon values. ``window_length`` must span whole days on an
-                index with a regular step. With ``separate_day_night=True`` daytime
-                and nighttime records keep their own ``n_sigma``.
-            time_of_day_slots (int): Number of steps before and after the record's time
-                of day that count as the same time of day. Default 1: with 30-min data
-                three half-hours, up to 39 records in a 13-day window.
-            min_records (int): With ``by_time_of_day=True``, a record whose window holds
-                fewer values is not tested. It keeps flag 0, and with ``verbose=True`` a
-                warning gives the number of such records. Raises ValueError if no window can
-                hold this many values. Default 10.
             idstr (str, optional): Identifier suffix added to output variable names.
             showplot (bool): If ``True``, displays a summary plot after calculation.
             verbose (bool): If ``True``, prints iteration statistics to the console.
@@ -252,29 +224,6 @@ class Hampel(FlagBase):
         # The time the window spans, so that gaps do not widen it (None: no regular step).
         step = self._step(self.series.index)
         self._window_span = step * self.window_length if step is not None else None
-        self.by_time_of_day = by_time_of_day
-        self.time_of_day_slots = int(time_of_day_slots)
-        self.min_records = int(min_records)
-        self._window_days = None
-        if by_time_of_day:
-            one_day = pd.Timedelta('1D')
-            if use_differencing:
-                raise ValueError("by_time_of_day=True judges values: set use_differencing=False.")
-            if (self._window_span is None or self._window_span < one_day
-                    or self._window_span % one_day != pd.Timedelta(0) or one_day % step != pd.Timedelta(0)):
-                raise ValueError("by_time_of_day=True needs a regular time index whose step divides a day "
-                                 f"and a window_length of whole days, got {window_length!r}.")
-            if self.time_of_day_slots < 0 or self.min_records < 1:
-                raise ValueError("time_of_day_slots must be >= 0 and min_records >= 1.")
-            self._window_days = int(self._window_span / one_day)
-            # A window that can never hold min_records values would test nothing (L423).
-            capacity = (2 * (self._window_days // 2) + 1) * (2 * self.time_of_day_slots + 1)
-            if capacity < self.min_records:
-                raise ValueError(
-                    f"by_time_of_day=True: a window of {window_length!r} with time_of_day_slots="
-                    f"{self.time_of_day_slots} holds at most {capacity} values, fewer than "
-                    f"min_records={self.min_records}, so no record would be tested. Use a longer "
-                    f"window_length, more time_of_day_slots or a smaller min_records.")
         self.n_sigma = n_sigma
         # Per-period overrides default to None and fall back to the global value,
         # so changing n_sigma alone still affects both periods.
@@ -299,9 +248,6 @@ class Hampel(FlagBase):
         # over iterations. Reported after calc() so a degenerate window is visible
         # rather than silent.
         self._n_degenerate_scale = 0
-        # Time of day: records that no iteration could judge because their window held fewer
-        # than min_records values. They keep flag 0, so the count is reported after calc().
-        self._untested_too_few = None
 
         # Detect daytime and nighttime
         if self.separate_day_night:
@@ -345,12 +291,6 @@ class Hampel(FlagBase):
                  f"readings, or a stuck sensor. Consider a longer window_length, "
                  f"use_differencing=False, or screening the affected period separately.",
                  verbose=self.verbose)
-        n_too_few = int(self._untested_too_few.sum()) if self._untested_too_few is not None else 0
-        if n_too_few:
-            warn(f"Hampel: {n_too_few} record(s) were not tested because their time-of-day window "
-                 f"held fewer than min_records={self.min_records} values. They keep flag 0. "
-                 f"Consider a longer window_length or more time_of_day_slots.",
-                 verbose=self.verbose)
 
         if self.showplot:
             # One figure per test. The daytime/nighttime figure already holds the
@@ -358,8 +298,6 @@ class Hampel(FlagBase):
             # first row, so drawing both repeated them, as Local SD and Trim avoid.
             # The title names the mode, so two Hampel tests on one series can be told apart.
             tested = "double differences" if self.use_differencing else "values"
-            if self.by_time_of_day:
-                tested += " per time of day"
             if self.separate_day_night:
                 self.plot_outlier_daytime_nighttime(
                     series=self.series, flag_daytime=self.flag_daytime, flag_quality=self.overall_flag,
@@ -620,62 +558,6 @@ class Hampel(FlagBase):
             self._n_degenerate_scale += int(degenerate.sum())
         return median, mad.where(mad != 0)
 
-    def _time_of_day_median_mad(self, x: Series) -> tuple[Series, Series]:
-        """Median and MAD of each record of *x* from the records at the same time of day.
-
-        The values go into a day x time-of-day matrix. For each time of day the window
-        holds that column and ``time_of_day_slots`` columns on either side (across
-        midnight from the day before or after), on the ``self._window_days // 2`` days
-        before and after. Windows with fewer than ``min_records`` values give NaN, so the
-        record is not tested. A MAD of exactly zero is handled as in
-        ``_rolling_median_mad``.
-        """
-        from numpy.lib.stride_tricks import sliding_window_view
-        if not x.notna().any():
-            # Nothing to judge, e.g. an all-NaN series (L420). As in the default mode.
-            nan = pd.Series(np.nan, index=x.index, dtype=float)
-            return nan, nan.copy()
-        step = self._step(self.series.index)
-        per_day = int(pd.Timedelta('1D') / step)
-        day = x.index.normalize()
-        slot = np.asarray((x.index - day) // step, dtype=int)
-        days = pd.date_range(day.min(), day.max(), freq='D')
-        rows = days.get_indexer(day)
-        a = np.full((len(days), per_day), np.nan)
-        a[rows, slot] = x.to_numpy(dtype=float)
-
-        s, half = self.time_of_day_slots, self._window_days // 2
-        if s:
-            blank = np.full((1, per_day), np.nan)
-            before = np.vstack([blank, a[:-1]])[:, per_day - s:]  # last slots of the day before
-            after = np.vstack([a[1:], blank])[:, :s]               # first slots of the day after
-            a = np.hstack([before, a, after])
-        pad = np.full((half, a.shape[1]), np.nan)
-        a = np.vstack([pad, a, pad])
-
-        med = np.full((len(days), per_day), np.nan)
-        mad = np.full((len(days), per_day), np.nan)
-        for j in range(per_day):
-            win = sliding_window_view(a[:, j:j + 2 * s + 1], (2 * half + 1, 2 * s + 1))
-            win = win.reshape(len(days), -1)
-            enough = np.sum(~np.isnan(win), axis=1) >= self.min_records
-            if not enough.any():
-                continue
-            m = np.nanmedian(win[enough], axis=1)
-            med[enough, j] = m
-            mad[enough, j] = np.nanmedian(np.abs(win[enough] - m[:, None]), axis=1)
-
-        median = pd.Series(med[rows, slot], index=x.index)
-        mad = pd.Series(mad[rows, slot], index=x.index)
-        # A record judged in any iteration counts as tested. A record removed by an earlier
-        # iteration is not in x, so it stays False here.
-        too_few = (x.notna() & median.isna()).reindex(self.series.index, fill_value=False)
-        self._untested_too_few = too_few if self._untested_too_few is None else self._untested_too_few & too_few
-        degenerate = (mad == 0) & x.notna()
-        if degenerate.any():
-            self._n_degenerate_scale += int(degenerate.sum())
-        return median, mad.where(mad != 0)
-
     def _band(self, median: Series, mad: Series, n_sigma: float) -> pd.DataFrame:
         """Band of one period in the space of the test, for ``last_test_bands``."""
         half = self.k * mad * n_sigma
@@ -695,21 +577,7 @@ class Hampel(FlagBase):
         else:
             s_to_test = s
 
-        if self.by_time_of_day:
-            # Median and MAD from the same time of day; per period only the threshold.
-            median, mad = self._time_of_day_median_mad(s_to_test)
-            bands = ({'daytime': self.n_sigma_daytime, 'nighttime': self.n_sigma_nighttime}
-                     if self.separate_day_night else {'all': self.n_sigma})
-            self.last_test_bands = {p: self._band(median, mad, n) for p, n in bands.items()}
-            n_sigma = self.n_sigma
-            if self.separate_day_night:
-                in_day = self.is_daytime.reindex(s_to_test.index, fill_value=False).to_numpy(dtype=bool)
-                n_sigma = pd.Series(np.where(in_day, self.n_sigma_daytime, self.n_sigma_nighttime),
-                                    index=s_to_test.index)
-            upper_bound = median + self.k * mad * n_sigma
-            lower_bound = median - self.k * mad * n_sigma
-            is_outlier = ((s_to_test > upper_bound) | (s_to_test < lower_bound)).fillna(False)
-        elif self.separate_day_night:
+        if self.separate_day_night:
             # Median and MAD per period, as in ONEFlux qc_auto (Papale et al. 2006).
             # With shared statistics the quiet night (e.g. radiation near zero) set
             # the MAD and normal daytime variability looked like spikes (L239). The
