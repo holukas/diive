@@ -29,7 +29,9 @@ saved results still fit. It stops with :class:`StaleResultError` if:
 - the saved results were made with another diive version,
 - the input data changed,
 - the settings of an earlier level changed. The message names the first
-  level that changed and its changed settings.
+  level that changed and its changed settings,
+- a model file of a saved level is missing or changed
+  (:func:`~diive.flux.postprocessingchain.levelstore.model_file_problems`).
 
 The settings of a level are its ``FluxConfig`` fields
 (:func:`~diive.flux.postprocessingchain.run_chain.config_fields_by_level`),
@@ -235,11 +237,12 @@ def check_saved(folder, level: str, *, plan: list, settings: dict, input_hash_no
         The content of ``steps.json``.
 
     Raises:
-        StaleResultError: The level before ``level`` is not saved, or the
+        StaleResultError: The level before ``level`` is not saved, the
             saved results are from another diive version, other input data or
-            other settings of an earlier level.
+            other settings of an earlier level, or a model file of a saved
+            level is missing or changed.
     """
-    from diive.flux.postprocessingchain.levelstore import LEVELS, saved_levels
+    from diive.flux.postprocessingchain.levelstore import LEVELS, model_file_problems, saved_levels
     folder = Path(folder)
     before = plan[plan.index(level) - 1]
     if before not in LEVELS:
@@ -265,6 +268,11 @@ def check_saved(folder, level: str, *, plan: list, settings: dict, input_hash_no
     message = _first_changed(flux, ran, settings, plan[:plan.index(level)])
     if message:
         raise StaleResultError(message)
+    problems = model_file_problems(folder, [lv for lv in plan[:plan.index(level)] if lv in LEVELS])
+    if problems:
+        lv, problem = problems[0]
+        raise StaleResultError(f"{flux}: {problem}. Run {lv} again: diive fluxchain run "
+                               f"{site_file} --level {lv}.")
     return steps
 
 
@@ -283,6 +291,8 @@ class FluxRun:
     fresh: bool = False
     saving: bool = True
     seconds: float = 0.0
+    #: Save the trained models of L4.1, from ``[output]`` ``save_models``.
+    save_models: bool = True
 
     def begin(self) -> None:
         """Save the start data of a run that starts at L2. A run that loaded
@@ -319,7 +329,7 @@ class FluxRun:
                            if CHAIN_LEVELS.index(lv) < pos}
         if self.saving and level in LEVELS:
             try:
-                save_level(self.data, level, self.folder)
+                save_level(self.data, level, self.folder, models=self.save_models)
             except Exception as err:  # a failed save must not cost the results of the run
                 warn(escape(f"{self.name}: {level} is not saved ({type(err).__name__}: {err}). "
                             f"A run with --level must start at {level} or earlier."))
@@ -375,14 +385,15 @@ def open_flux(site, name: str, df, outdir, *, first: str = 'L2',
     levels = plan[plan.index(first):]
     if first == 'L2':
         return FluxRun(name=name, spec=spec, folder=folder, data=start, levels=levels,
-                       settings=settings, ran={}, input_hash=h, fresh=True)
+                       settings=settings, ran={}, input_hash=h, fresh=True,
+                       save_models=site.save_models)
     steps = check_saved(folder, first, plan=plan, settings=settings, input_hash_now=h,
                         flux=name, site_file=site.path.name)
     before = plan[plan.index(first) - 1]
     data = load_levels(folder, until=before)
     ran = {lv: steps['levels'][lv]['settings'] for lv in data.level_ids}
     return FluxRun(name=name, spec=spec, folder=folder, data=data, levels=levels,
-                   settings=settings, ran=ran, input_hash=h)
+                   settings=settings, ran=ran, input_hash=h, save_models=site.save_models)
 
 
 def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
@@ -437,6 +448,7 @@ def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
             raise StaleResultError(message)
     pos = CHAIN_LEVELS.index(level)
     new = {'spec': spec, 'settings': settings, 'input_hash': h,
+           'save_models': site.save_models,
            'levels': [lv for lv in plan if CHAIN_LEVELS.index(lv) >= pos]}
     if level == 'L2':
         new.update(data=start, ran={}, fresh=True)

@@ -73,9 +73,19 @@ _QCF_FIELDS = ('level2_qcf', 'level31_qcf', 'level32_qcf')
 
 
 def _quiet():
-    from diive.core.utils.console import VERBOSE_ERROR, set_verbosity
+    """Console at error level, warnings off. Returns what _loud() needs to set them back."""
+    from diive.core.utils.console import VERBOSE_ERROR, get_verbosity, set_verbosity
+    previous = get_verbosity(), warnings.filters[:]
     set_verbosity(VERBOSE_ERROR)
     warnings.simplefilter('ignore')
+    return previous
+
+
+def _loud(previous):
+    """Set back the console and the warnings of _quiet(), for the tests of other files."""
+    from diive.core.utils.console import set_verbosity
+    set_verbosity(previous[0])
+    warnings.filters[:] = previous[1]
 
 
 class _Compare(unittest.TestCase):
@@ -168,7 +178,7 @@ class TestLevelStore(_Compare):
 
     @classmethod
     def setUpClass(cls):
-        _quiet()
+        cls._previous = _quiet()
         from diive.flux.postprocessingchain import init_flux_data
         from diive.flux.postprocessingchain.levelstore import save_level, save_start
         cls._tmp = tempfile.TemporaryDirectory()
@@ -189,6 +199,7 @@ class TestLevelStore(_Compare):
     @classmethod
     def tearDownClass(cls):
         cls._tmp.cleanup()
+        _loud(cls._previous)
 
     def test_continued_run_equals_live_run(self):
         from diive.flux.postprocessingchain import init_flux_data
@@ -298,7 +309,7 @@ class TestLevelStoreUstarDetection(_Compare):
 
     @classmethod
     def setUpClass(cls):
-        _quiet()
+        cls._previous = _quiet()
         from diive.configs.exampledata import load_exampledata_parquet_lae
         df = load_exampledata_parquet_lae().loc['2017']
         cls.df = df.rename(columns={
@@ -311,6 +322,7 @@ class TestLevelStoreUstarDetection(_Compare):
     @classmethod
     def tearDownClass(cls):
         cls._tmp.cleanup()
+        _loud(cls._previous)
 
     @staticmethod
     def _steps():

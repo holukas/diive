@@ -334,6 +334,45 @@ class TestStepwiseRun(unittest.TestCase):
         self._run(out, changed, level='L4.1', until='L4.2')
         self.assertEqual(_record(out)['gapfilling']['mds']['mode'], 'oneflux')
 
+    def test_l4_model_file_missing(self):
+        """A missing or changed model file of L4.1 stops a run that continues after L4.1."""
+        from diive.flux.postprocessingchain.stepwise import StaleResultError
+        text = self.site_text.replace(
+            'gapfill_main = "mds"',
+            'gapfill_main = "xgb"\ngapfilling_features = ["TA_1_1_1", "SW_IN_1_1_1", "VPD_kPa"]\n'
+            'gapfill_reduce_features = false') + PARTITIONING
+        out = self._run('models.diive', text, until='L4.1')
+        models = sorted((out / 'chain' / 'FC' / 'L4.1' / 'models').iterdir())
+        self.assertEqual([m.suffix for m in models], ['.ubj', '.ubj'])
+        models[0].unlink()
+        with self.assertRaisesRegex(StaleResultError, r"model file .* is missing\. Run L4\.1 "
+                                                      r"again: diive fluxchain run CH-AWS\.toml "
+                                                      r"--level L4\.1"):
+            self._run(out, text, level='L4.2')
+        self._run(out, text, level='L4.1', until='L4.2')
+        self.assertEqual(_record(out)['levels'][-1], 'L4.2')
+
+    def test_output_save_models_false(self):
+        """[output] save_models = false: no model files, the run continues after L4.1."""
+        from diive.flux.postprocessingchain import read_site_file
+        text = self.site_text.replace(
+            'gapfill_main = "mds"',
+            'gapfill_main = "xgb"\ngapfilling_features = ["TA_1_1_1", "SW_IN_1_1_1", "VPD_kPa"]\n'
+            'gapfill_reduce_features = false') + PARTITIONING
+        self.assertTrue(read_site_file(self._site(text)).save_models)
+        off = text + '\n[output]\nsave_models = false\n'
+        self.assertFalse(read_site_file(self._site(off)).save_models)
+        with self.assertRaisesRegex(ValueError, r'\[output\]: save_models must be true or false'):
+            read_site_file(self._site(off.replace('save_models = false', 'save_models = "no"')))
+        with self.assertRaisesRegex(ValueError, r'\[output\]'):
+            read_site_file(self._site(off.replace('save_models', 'keep_models')))
+        out = self._run('no_models.diive', off, until='L4.1')
+        chain = out / 'chain' / 'FC'
+        self.assertTrue((chain / 'L4.1' / 'state.json').is_file())
+        self.assertFalse((chain / 'L4.1' / 'models').exists())
+        self._run(out, off, level='L4.2')
+        self.assertEqual(_record(out)['levels'][-1], 'L4.2')
+
     def test_flux_keeps_the_other_fluxes(self):
         """diive fluxchain run --flux H runs only H and keeps FC in the result folder."""
         import importlib

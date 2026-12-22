@@ -16,7 +16,7 @@ as one full run. Folder layout (one folder per flux)::
       L3.1/ data.parquet  state.json
       L3.2/ data.parquet  state.json
       L3.3/ data.parquet  state.json
-      L4.1/ data.parquet  state.json  tables/
+      L4.1/ data.parquet  state.json  tables/  models/
       L4.2/ data.parquet  state.json  tables/
 
 ``data.parquet`` of a level holds the columns the level added to ``fpc_df``
@@ -33,7 +33,8 @@ runs. Compression is zstd.
 column lists and the settings and small results of the level objects.
 ``tables/`` holds the tables of L4.1 and L4.2 objects that are not on the
 timestamps of ``fpc_df`` (Parquet), for example scores per time resolution,
-and large arrays (NumPy ``.npy``).
+and large arrays (NumPy ``.npy``). ``models/`` holds the trained models of
+the L4.1 machine-learning gap-fillers, see below.
 
 A load gives the same ``fpc_df``, ``full_df``, ``filteredseries``,
 ``level_ids``, ``added_columns`` and Series fields of ``LevelResults`` as the
@@ -66,9 +67,11 @@ saved columns and settings:
   yearly models are set up again from the input and the test records, so
   their training and test data are the same as in the live run. The results
   of their training (gap-filled data, scores, test predictions, feature
-  importances) are restored. Not restored: the trained models. A call that
-  needs one (``model_``, ``traintest_details_['model']``) raises a
-  ``RuntimeError`` that says to run L4.1 again.
+  importances) are restored, and also the trained models: the model of the
+  train/test split (``traintest_details_['model']``) and the gap-filling
+  model (``model_``) of each year. A loaded model gives exactly the same
+  predictions as before the save. Not restored: the evaluation history of
+  XGBoost (``evals_result()``).
 - ``UstarReference`` (``ustar_reference``): all fields, also the full
   selection result.
 - The partitioning instances (``level42_nt_of`` and the others): all fields.
@@ -76,6 +79,26 @@ saved columns and settings:
   ``instances``, the partitioning instances of the 40 REF versions. No other
   part of the chain reads them. Access to them raises a ``RuntimeError``
   that says to run L4.2 again.
+
+Trained models (``models/``):
+
+- XGBoost: the XGBoost model file (``.ubj``), and the model parameters in
+  ``state.json``.
+- Random forest: a joblib file (``.joblib``, compressed). This is a pickle
+  file, and loading a pickle file can run code. Load only result folders
+  that you made yourself. ``load_levels`` loads a model file only if its
+  SHA-256 is the one in ``state.json``.
+- ``state.json`` holds the size and the SHA-256 of each model file. A
+  missing or changed model file stops ``load_levels`` with a message that
+  says to run L4.1 again.
+- There are two models per year and USTAR scenario. A default random
+  forest with full-depth trees is large: about 27 MB per model trained on
+  one year of half-hourly data. The model of a year trains on the year and
+  its neighbour years, so it is larger in a data set of more years. An
+  XGBoost model with the default settings is about 0.4 MB.
+  ``save_level(..., models=False)`` leaves the models out. Then a call that
+  needs a model (``model_``, ``traintest_details_['model']``) raises a
+  ``RuntimeError`` that says to run L4.1 again.
 
 Every value of these objects is saved with its type, so a value of a type
 this module does not know stops ``save_level`` with an error.
@@ -120,11 +143,13 @@ _ALL_LEVELS = LEVELS
 _OPTIONAL = 'L4.1'
 
 #: Version 2 adds L4.1 and L4.2. Version 1 folders (L2 to L3.3) load as before.
-STORE_VERSION = 2
+#: Version 3 adds the trained models of L4.1. Version 2 folders load without them.
+STORE_VERSION = 3
 
 _DATA = 'data.parquet'
 _STATE = 'state.json'
 _TABLES = 'tables'
+_MODELS = 'models'
 _INIT_DATA = 'init.parquet'
 _INIT_STATE = 'init.json'
 _HIDDEN = '__'
@@ -174,7 +199,7 @@ def save_start(data: FluxLevelData, folder) -> Path:
     return folder
 
 
-def save_level(data: FluxLevelData, level: str, folder) -> Path:
+def save_level(data: FluxLevelData, level: str, folder, models: bool = True) -> Path:
     """Save the result of one level.
 
     The start (:func:`save_start`) and every earlier level that ran must be
@@ -188,6 +213,10 @@ def save_level(data: FluxLevelData, level: str, folder) -> Path:
         level: ``'L2'``, ``'L3.1'``, ``'L3.2'``, ``'L3.3'``, ``'L4.1'`` or
             ``'L4.2'``.
         folder: Folder of the flux.
+        models: Save the trained models of the L4.1 machine-learning
+            gap-fillers (default True). With False, the models are left out
+            and a call that needs one after a load says to run L4.1 again.
+            Random forest models are large, see the module docstring.
 
     Returns:
         The folder of the level.
@@ -223,7 +252,7 @@ def save_level(data: FluxLevelData, level: str, folder) -> Path:
     hidden: dict = {}
     for c in full_added:
         hidden[f'{_HIDDEN}full__{c}'] = data.full_df[c]
-    store = _Store(data.fpc_df, hidden, level, full_df=data.full_df)
+    store = _Store(data.fpc_df, hidden, level, full_df=data.full_df, save_models=models)
     objects = _SAVERS[level](data, store)
 
     # L4.1 and L4.2 record their columns per method ('L4.1_mds', ...).
@@ -235,6 +264,7 @@ def save_level(data: FluxLevelData, level: str, folder) -> Path:
     out.mkdir(parents=True)
     _write_parquet(frame, out / _DATA)
     store.write_tables(out / _TABLES)
+    model_files = store.write_models(out / _MODELS)
     state = {
         'store_version': STORE_VERSION,
         'level': level,
@@ -248,6 +278,7 @@ def save_level(data: FluxLevelData, level: str, folder) -> Path:
         'full_columns': list(data.full_df.columns),
         'full_added': full_added,
         'objects': objects,
+        'models': model_files,
     }
     _write_json(state, out / _STATE)
     return out
@@ -288,7 +319,8 @@ def load_levels(folder, until: str | None = None,
     Raises:
         FileNotFoundError: If the start or a level up to ``until`` is not saved.
         ValueError: If ``until`` is not a level that can be saved, a level
-            was saved for other start data or by a newer diive.
+            was saved for other start data or by a newer diive, or a model
+            file of a level is missing or changed.
     """
     from diive.core.utils.console import info
     folder = Path(folder)
@@ -340,6 +372,10 @@ def load_levels(folder, until: str | None = None,
             full_df = pd.concat([full_df, pd.DataFrame(new, index=full_df.index)], axis=1)
             full_df = full_df[state['full_columns']]
         states[lv] = state
+    for lv in levels:
+        problems = _model_problems(folder / lv, states[lv])
+        if problems:
+            raise ValueError(f"load_levels: {problems[0]}. Run {lv} again.")
 
     levels_obj = LevelResults()
     previous = init
@@ -364,6 +400,29 @@ def load_levels(folder, until: str | None = None,
     )
 
 
+def model_file_problems(folder, levels=None) -> list[tuple[str, str]]:
+    """Missing or changed model files of the saved levels in ``folder``.
+
+    ``save_level`` writes the size and the SHA-256 of each model file to the
+    ``state.json`` of the level. This function compares them with the files.
+
+    Args:
+        folder: Folder of the flux.
+        levels: Levels to check. Default None: every saved level.
+
+    Returns:
+        ``(level, problem)`` for each missing or changed model file, ``[]``
+        if all model files are as saved.
+    """
+    folder = Path(folder)
+    out = []
+    for lv in saved_levels(folder) if levels is None else levels:
+        if (folder / lv / _STATE).exists():
+            state = _read_json(folder / lv / _STATE)
+            out += [(lv, p) for p in _model_problems(folder / lv, state)]
+    return out
+
+
 def frame_sha256(df: pd.DataFrame) -> str:
     """SHA-256 of the values, index, column names and dtypes of a frame.
 
@@ -378,6 +437,26 @@ def frame_sha256(df: pd.DataFrame) -> str:
 
 
 # ------------------------------------------------------------------ helpers
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _model_problems(level_folder: Path, state: dict) -> list[str]:
+    """Model files of one saved level that are missing or not as saved."""
+    out = []
+    for entry in state.get('models', {}).values():
+        path = level_folder / _MODELS / entry['file']
+        if not path.is_file():
+            out.append(f"the model file {path} is missing")
+        elif path.stat().st_size != entry['bytes'] or _file_sha256(path) != entry['sha256']:
+            out.append(f"the model file {path} changed after the save")
+    return out
+
 
 def _diive_version() -> str:
     from diive import __version__
@@ -506,7 +585,7 @@ class _Store:
     """
 
     def __init__(self, fpc_df: pd.DataFrame, hidden: dict, level: str,
-                 full_df: pd.DataFrame | None = None):
+                 full_df: pd.DataFrame | None = None, save_models: bool = True):
         self.fpc_df = fpc_df
         self.hidden = hidden
         self.level = level
@@ -516,6 +595,10 @@ class _Store:
         self.arrays: dict = {}
         # Hidden columns written by column(), by (name, dtype), to save a value once.
         self._seen: dict = {}
+        # Trained models (see _pack_model), written by write_models.
+        self.save_models = save_models
+        self.models: dict = {}
+        self._model_names: dict = {}
 
     def column(self, s: pd.Series) -> list:
         """Reference to one column on the timestamps of fpc_df: a column of
@@ -557,6 +640,32 @@ class _Store:
             df.to_parquet(folder / f'{name}.parquet', engine='pyarrow', compression='zstd')
         for name, a in self.arrays.items():
             np.save(folder / f'{name}.npy', a, allow_pickle=False)
+
+    def model(self, model) -> str:
+        """Name of the file of a trained model. A model is saved once."""
+        if id(model) not in self._model_names:
+            name = f'm{len(self.models):05d}'
+            self.models[name] = model
+            self._model_names[id(model)] = name
+        return self._model_names[id(model)]
+
+    def write_models(self, folder: Path) -> dict:
+        """Write the models. Returns file name, size and SHA-256 by model name."""
+        out = {}
+        if not self.models:
+            return out
+        folder.mkdir()
+        for name, model in self.models.items():
+            if type(model).__name__ == 'XGBRegressor':
+                path = folder / f'{name}.ubj'
+                model.save_model(path)
+            else:
+                import joblib
+                path = folder / f'{name}.joblib'
+                joblib.dump(model, path, compress=3)
+            out[name] = {'file': path.name, 'class': type(model).__name__,
+                         'bytes': path.stat().st_size, 'sha256': _file_sha256(path)}
+        return out
 
     def frame(self, df: pd.DataFrame, key: str) -> dict:
         if not df.index.equals(self.fpc_df.index):
@@ -608,6 +717,8 @@ class _LoadContext:
     folder: Path | None = None
     # Indexes built by _index_load, by frequency and name.
     indexes: dict = dataclasses.field(default_factory=dict)
+    # Models loaded by model(), by name.
+    models: dict = dataclasses.field(default_factory=dict)
 
     @property
     def objects(self) -> dict:
@@ -627,6 +738,24 @@ class _LoadContext:
 
     def array(self, name: str) -> np.ndarray:
         return np.load(self.folder / _TABLES / f'{name}.npy', allow_pickle=False)
+
+    def model(self, name: str):
+        """A trained model. load_levels checked its file before, see _model_problems."""
+        if name not in self.models:
+            entry = self.state['models'][name]
+            path = self.folder / _MODELS / entry['file']
+            cls = _registered(entry['class'])
+            if entry['class'] == 'XGBRegressor':
+                model = cls()
+                model.load_model(path)
+            else:
+                import joblib
+                model = joblib.load(path)
+                if type(model) is not cls:
+                    raise ValueError(f"load_levels({self.state['level']}): {path} does not "
+                                     f"hold a {entry['class']}.")
+            self.models[name] = model
+        return self.models[name]
 
     def full_at_level(self) -> pd.DataFrame:
         """``full_df`` as it was when the level ran."""
@@ -1066,7 +1195,7 @@ _NOT_SAVED = {
 # (_yearpools, the yearly models) or saved per yearly model.
 _ML_REBUILT = ('_yearpools', '_results_yearly', '_traintest_details')
 # Fields of a yearly model that its set-up gives again from the input and the
-# test records, and the trained model, which is not saved.
+# test records, and the trained model, which is saved separately (_pack_model).
 _YEAR_REBUILT = ('regressor', '_model', 'model_df', 'train_df', 'test_df', '_night', '_test_gaps',
                  '_traintest_details')
 _DETAILS_REBUILT = ('train_df', 'test_df', 'model')
@@ -1243,14 +1372,58 @@ def _pack(value, store: _Store, path: str):
 
 
 def _pack_year(model, store: _Store, path: str) -> dict:
-    """A trained yearly model: its results, not the model itself."""
+    """A trained yearly model: its results and, with ``store.save_models``, its models."""
     details = model._traintest_details
-    return {'vars': [[k, _pack(v, store, f'{path}.{k}')] for k, v in vars(model).items()
-                     if k not in _YEAR_REBUILT],
-            'order': list(vars(model)),
-            'details_keys': list(details),
-            'details': [[k, _pack(v, store, f'{path}.details.{k}')] for k, v in details.items()
-                        if k not in _DETAILS_REBUILT]}
+    out = {'vars': [[k, _pack(v, store, f'{path}.{k}')] for k, v in vars(model).items()
+                    if k not in _YEAR_REBUILT],
+           'order': list(vars(model)),
+           'details_keys': list(details),
+           'details': [[k, _pack(v, store, f'{path}.details.{k}')] for k, v in details.items()
+                       if k not in _DETAILS_REBUILT]}
+    if store.save_models:
+        out['model'] = _pack_model(model._model, store, f'{path}._model')
+        if 'model' in details:
+            # The train/test model is the gap-filling model until fillgaps() runs.
+            dm = details['model']
+            out['details_model'] = ('model' if dm is model._model
+                                    else _pack_model(dm, store, f'{path}.details.model'))
+    return out
+
+
+def _is_fitted(model) -> bool:
+    if type(model).__name__ == 'XGBRegressor':
+        return hasattr(model, '_Booster')
+    return hasattr(model, 'estimators_')
+
+
+def _pack_model(model, store: _Store, path: str) -> dict:
+    """A trained model as a reference to its file in ``models/``."""
+    if isinstance(model, NotSaved):
+        # Loaded from a folder without models and saved again.
+        return _pack(model, store, path)
+    name = type(model).__name__
+    if name not in ('RandomForestRegressor', 'XGBRegressor') or not _is_registered(model):
+        raise ValueError(f"save_level({store.level}): {path} is a {name}, which cannot be saved.")
+    if not _is_fitted(model):
+        # Not trained: the set-up on load gives the same untrained model.
+        return {'__model__': None}
+    out = {'__model__': store.model(model)}
+    if name == 'XGBRegressor':
+        # The XGBoost file keeps the trees, not all parameters of the scikit-learn API.
+        out['params'] = _pack(model.get_params(), store, f'{path}.params')
+    return out
+
+
+def _unpack_model(desc: dict, rebuilt, ctx):
+    """The model of ``desc`` (from _pack_model). ``rebuilt``: the untrained model of the set-up."""
+    if '__not_saved__' in desc:
+        return _unpack(desc, ctx)
+    if desc['__model__'] is None:
+        return rebuilt
+    model = ctx.model(desc['__model__'])
+    if 'params' in desc:
+        model.set_params(**_unpack(desc['params'], ctx))
+    return model
 
 
 def _unpack(value, ctx):
@@ -1332,11 +1505,18 @@ def _load_years(obj, years: list, ctx) -> None:
                          f"its saved input.")
     for year, saved in years:
         model = obj._results_yearly[_unpack(year, ctx)]
+        untrained = model._model
         for k, v in saved['vars']:
             setattr(model, k, _unpack(v, ctx))
-        model._model = NotSaved("The trained model", level)
+        # Folders saved without models (models=False, or store version 2).
+        details_model = model._model = NotSaved("The trained model", level)
+        if 'model' in saved:
+            model._model = _unpack_model(saved['model'], untrained, ctx)
+            dm = saved.get('details_model')
+            details_model = (model._model if dm in (None, 'model')
+                             else _unpack_model(dm, untrained, ctx))
         details = {k: _unpack(v, ctx) for k, v in saved['details']}
-        rebuilt = {'train_df': model.train_df, 'test_df': model.test_df, 'model': model._model}
+        rebuilt = {'train_df': model.train_df, 'test_df': model.test_df, 'model': details_model}
         model._traintest_details = {k: rebuilt[k] if k in rebuilt else details[k]
                                     for k in saved['details_keys']}
         obj._traintest_details[_unpack(year, ctx)] = model._traintest_details

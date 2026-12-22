@@ -51,9 +51,19 @@ def _ref_thresholds():
 
 
 def _quiet():
-    from diive.core.utils.console import VERBOSE_ERROR, set_verbosity
+    """Console at error level, warnings off. Returns what _loud() needs to set them back."""
+    from diive.core.utils.console import VERBOSE_ERROR, get_verbosity, set_verbosity
+    previous = get_verbosity(), warnings.filters[:]
     set_verbosity(VERBOSE_ERROR)
     warnings.simplefilter('ignore')
+    return previous
+
+
+def _loud(previous):
+    """Set back the console and the warnings of _quiet(), for the tests of other files."""
+    from diive.core.utils.console import set_verbosity
+    set_verbosity(previous[0])
+    warnings.filters[:] = previous[1]
 
 
 def _run(data, config, level):
@@ -113,7 +123,7 @@ def assert_same(test, a, b, path='value'):
         test.assertTrue(np.isnan(b), path)
     elif hasattr(a, '__dict__') and not isinstance(a, (str, int, float, bool)):
         if type(a).__module__.split('.')[0] in ('sklearn', 'xgboost'):
-            return  # a trained model on one side is NotSaved on the other, checked above
+            return  # trained models: their predictions are compared in TestXgbWithMds
         test.assertEqual(list(vars(a)), list(vars(b)), path)
         for k in vars(a):
             assert_same(test, vars(a)[k], vars(b)[k], f'{path}.{k}')
@@ -134,7 +144,7 @@ class _ChainCase(unittest.TestCase):
     def setUpClass(cls):
         if cls is _ChainCase:
             raise unittest.SkipTest("Base class of the cases.")
-        _quiet()
+        cls._previous = _quiet()
         from diive.flux.postprocessingchain import CHAIN_LEVELS, init_flux_data
         from diive.flux.postprocessingchain.levelstore import load_levels, save_level, save_start
         cls._tmp = tempfile.TemporaryDirectory()
@@ -162,6 +172,7 @@ class _ChainCase(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls._tmp.cleanup()
+        _loud(cls._previous)
 
     def assert_same_data(self, a, b):
         assert_frame_equal(a.fpc_df, b.fpc_df, check_exact=True)
@@ -278,9 +289,10 @@ class TestMdsOnefluxNighttimeReddyprocDaytimeOneflux(_ChainCase):
 
 
 class TestXgbWithMds(_ChainCase):
-    """XGBoost as the main method, MDS as an extra method, nighttime partitioning on XGBoost."""
+    """XGBoost as the main method, MDS and random forest as extra methods, nighttime
+    partitioning on XGBoost."""
     CONFIG = dict(gapfill_main='xgb', gapfilling_features=FEATURES, gapfill_reduce_features=False,
-                  gapfill_mds=True)
+                  gapfill_mds=True, gapfill_rf=True)
 
     def test_ml_results_equal_live(self):
         from diive.flux.postprocessingchain.reports import (
@@ -303,8 +315,72 @@ class TestXgbWithMds(_ChainCase):
         assert_frame_equal(report_traintest_scores_by_gap_length(a),
                            report_traintest_scores_by_gap_length(b), check_exact=True)
 
-    def test_model_not_saved(self):
-        inst = self.continued['L4.2'].levels.level41_xgb['CUT_50']
+    def _models(self, levels):
+        """(path, yearly model, train/test model, gap-filling model) of RF and XGBoost."""
+        for field in ('level41_rf', 'level41_xgb'):
+            inst = getattr(levels, field)['CUT_50']
+            for year, model in inst.results_yearly_.items():
+                yield (f'{field}[{year}]', model, inst.traintest_details_[year]['model'],
+                       model.model_)
+
+    def test_models_equal_live(self):
+        """A loaded model gives exactly the same predictions as the live model."""
+        loaded = list(self._models(self.continued['L4.2'].levels))
+        live = list(self._models(self.live['L4.2'].levels))
+        self.assertEqual([x[0] for x in loaded], [x[0] for x in live])
+        self.assertEqual({type(x[3]).__name__ for x in live},
+                         {'RandomForestRegressor', 'XGBRegressor'})
+        for (path, model, tt_a, fill_a), (_, _, tt_b, fill_b) in zip(loaded, live, strict=True):
+            with self.subTest(model=path):
+                self.assertIsNot(tt_a, fill_a)
+                X = model.model_df.drop(columns=[model.target_col]).dropna().to_numpy()
+                for a, b in ((tt_a, tt_b), (fill_a, fill_b)):
+                    self.assertIs(type(a), type(b))
+                    self.assertEqual(a.get_params().keys(), b.get_params().keys())
+                    for k, v in b.get_params().items():
+                        assert_same(self, a.get_params()[k], v, f'{path}.{k}')
+                    np.testing.assert_array_equal(a.predict(X), b.predict(X))
+
+    def test_model_files(self):
+        """The model files are in the state of L4.1 and are checked on a load."""
+        import shutil
+        from diive.flux.postprocessingchain.levelstore import load_levels, model_file_problems
+        state = json.loads((self.folder / 'L4.1' / 'state.json').read_text(encoding='utf-8'))
+        files = sorted(e['file'] for e in state['models'].values())
+        # Two models per year and method (train/test and gap-filling), one year.
+        self.assertEqual([f.rsplit('.', 1)[1] for f in files], ['joblib'] * 2 + ['ubj'] * 2)
+        self.assertEqual(model_file_problems(self.folder), [])
+
+        folder = self.tmp / 'model_files'
+        shutil.copytree(self.folder, folder)
+        rf = folder / 'L4.1' / 'models' / files[0]
+        original = rf.read_bytes()
+        rf.write_bytes(original[:-1] + b'x')
+        self.assertEqual(model_file_problems(folder),
+                         [('L4.1', f'the model file {rf} changed after the save')])
+        with self.assertRaisesRegex(ValueError, 'changed after the save. Run L4.1 again'):
+            load_levels(folder)
+        self.assertEqual(load_levels(folder, until='L3.3').level_ids[-1], 'L3.3')
+        rf.write_bytes(original)
+        xgb = folder / 'L4.1' / 'models' / files[-1]
+        xgb.unlink()
+        self.assertEqual(model_file_problems(folder),
+                         [('L4.1', f'the model file {xgb} is missing')])
+        with self.assertRaisesRegex(ValueError, 'is missing. Run L4.1 again'):
+            load_levels(folder)
+
+    def test_save_without_models(self):
+        """models=False: no model files, a call that needs a model says to run L4.1 again."""
+        from diive.flux.postprocessingchain.levelstore import load_levels, save_level, save_start
+        folder = self.tmp / 'no_models'
+        save_start(self.start, folder)
+        data = load_levels(folder)
+        for level in self.levels[:self.levels.index('L4.1') + 1]:
+            data = _run(data, self.config(), level)
+            save_level(data, level, folder, models=False)
+        self.assertFalse((folder / 'L4.1' / 'models').exists())
+        loaded = load_levels(folder)
+        inst = loaded.levels.level41_xgb['CUT_50']
         year = next(iter(inst.results_yearly_))
         model = inst.results_yearly_[year]
         X = model.test_df.drop(columns=[inst.target_col])
@@ -312,9 +388,15 @@ class TestXgbWithMds(_ChainCase):
             model.model_.predict(X)
         with self.assertRaisesRegex(RuntimeError, 'Run L4.1 again'):
             inst.traintest_details_[year]['model'].predict(X)
-        # The live model is there.
-        live = self.live['L4.2'].levels.level41_xgb['CUT_50'].results_yearly_[year]
-        self.assertEqual(len(live.model_.predict(X)), len(X))
+        # A loaded L4.1 without models can be saved again, still without models.
+        save_level(loaded, 'L4.1', folder)
+        self.assertFalse((folder / 'L4.1' / 'models').exists())
+        loaded = load_levels(folder)
+        with self.assertRaisesRegex(RuntimeError, 'Run L4.1 again'):
+            loaded.levels.level41_xgb['CUT_50'].results_yearly_[year].model_.predict(X)
+        # L4.2 does not need the models.
+        data = _run(loaded, self.config(), 'L4.2')
+        self.assert_same_data(data, self.live['L4.2'])
 
 
 class TestReference(_ChainCase):
