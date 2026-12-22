@@ -5,11 +5,11 @@
 
 ## [0.93.0] - unreleased
 
-diive now detects USTAR thresholds and selects the REF of NEE, GPP and RECO as ONEFlux and
-REddyProc do. New functions calculate the flux footprint of Kljun et al. (2015) and screen the
-storage term and negative nighttime values. Entries marked "changes results" change the output,
-mainly the main gap-filling method (now XGBoost), the USTAR thresholds, the partitioning default,
-ML gap-filling and MDS in ONEFlux mode.
+The flux chain runs from a site file on the command line (`diive fluxchain`), level by level. Each
+run has a run record, a report and a run viewer. diive detects USTAR thresholds and selects the REF of
+NEE, GPP and RECO as ONEFlux and REddyProc do, and calculates the flux footprint of Kljun et al.
+(2015). Entries marked "changes results" change the output, mainly the main gap-filling method (now
+XGBoost), the FluxIT limits, the USTAR thresholds, the partitioning default and ML gap-filling.
 
 ![plotFootprint_diive_v0.93.0](images/plotFootprint_diive_v0.93.0.png)
 *Flux footprint climatology after Kljun et al. (2015): one month of half-hourly data at a grassland
@@ -17,369 +17,415 @@ site, with source-area contour lines.*
 
 ### Added
 
-- **USTAR threshold detection:** `UstarThresholdDetection` detects CUT and VUT thresholds per year
-  with the same results as ONEFlux (`mode='oneflux'`, default) or REddyProc 1.3.4
+USTAR thresholds and REF:
+
+- **USTAR threshold detection:** `UstarThresholdDetection` detects CUT and VUT thresholds per year.
+  The results are the same as ONEFlux (`mode='oneflux'`, default) or REddyProc 1.3.4
   (`mode='reddyproc'`).
 - **Change point and REddyProc methods:** `UstarChangePointDetection` and `UstarReddyProcDetection`
   give the same thresholds as ONEFlux and REddyProc.
-- **USTAR thresholds in the chain:** `run_level33_ustar_detection` takes `detection_mode=` and known
-  `thresholds=`, and `FluxConfig` has the same options plus `ustar_threshold_type='vut'`.
-- **Nighttime-only USTAR filter:** `nighttime_only=True` removes only nighttime records below the
-  threshold, as REddyProc does.
-- **REF of NEE:** `run_level41_ustar_reference` selects the REF from 40 gap-filled NEE versions as
-  ONEFlux does (`run_level33_ustar_detection(reference=True)` first, or
-  `FluxConfig(ustar_reference=True)`).
+- **USTAR thresholds in the chain:** `run_level33_ustar_detection` takes `detection_mode=` and
+  known `thresholds=`. `FluxConfig` has the same options and `ustar_threshold_type='vut'`.
+- **Nighttime-only USTAR filter:** `nighttime_only=True` removes only the nighttime records below
+  the threshold, as REddyProc does.
+- **REF of NEE:** `run_level41_ustar_reference` selects the REF from 40 gap-filled NEE versions,
+  as ONEFlux does. Run `run_level33_ustar_detection(reference=True)` first, or use
+  `FluxConfig(ustar_reference=True)`.
 - **REF of GPP and RECO:** `run_level42_ustar_reference` (`FluxConfig(partition_reference=True)`)
-  partitions the 40 versions as ONEFlux does and takes about 40 times as long as one partitioning.
-- **Scenarios for slow steps:** Random Forest, XGBoost and NEE partitioning take `scenarios=` and
-  by default run only the requested percentiles and the REF.
+  partitions the 40 versions as ONEFlux does. It takes about 40 times as long as one partitioning.
+- **Scenarios for slow steps:** random forest, XGBoost and NEE partitioning take `scenarios=`. By
+  default they run only the requested percentiles and the REF.
+
+Flux footprint:
+
 - **Flux footprint:** `ffp_footprint` and `ffp_climatology` give the same results as the code of
   Kljun et al. (2015), except for three documented fixes.
 - **Footprint of a dataset:** `ffp_climatology_from_data` calculates the climatology from data
-  columns with a date range, a record filter and one or more boundary-layer heights, and
+  columns, with a date range, a record filter and one or more boundary-layer heights.
   `FootprintPlot` draws the map.
-- **Boundary-layer height:** `boundary_layer_height` estimates it from USTAR, Obukhov length,
-  sensible heat flux and air temperature, after Kljun et al. (2015), Appendix B
+- **Boundary-layer height:** `boundary_layer_height` estimates the height from USTAR, Obukhov
+  length, sensible heat flux and air temperature, after Kljun et al. (2015), Appendix B
   ([#454](https://github.com/holukas/diive/issues/454)).
 - **GUI, flux footprint:** the new tab Flux ▸ Flux footprint draws the footprint of single values
-  or of the loaded data, and **Copy Python** gives the script.
-- **Wet nights of open-path analysers:** `run_level41_xgb_wetnight` fills wet-night gaps of NEE
-  from a Lloyd-Taylor model of the dry nights and all other gaps with XGBoost
-  ([#445](https://github.com/holukas/diive/issues/445)).
-- **Partitioning mode `diive`:** `mode='diive'` is ONEFlux with diive's fixes, in `*_NT_DV` and
-  `*_DT_DV` columns (now GPP 0 where ONEFlux gives a missing value at night,
-  [#446](https://github.com/holukas/diive/issues/446)).
+  or of the loaded data. **Copy Python** gives the script.
+
+Quality control and outliers:
+
 - **Negative nighttime tests:** `NegativeNighttime` removes nighttime records below `-z` times
-  their random uncertainty, and `NegativeNights` removes nights with a median clearly below zero.
-- **Nighttime uncertainty:** `nighttime_uncertainty` gives four random uncertainties per record and
-  shows how many nighttime records each one removes.
+  their random uncertainty. `NegativeNights` removes nights with a median clearly below zero.
+- **Nighttime uncertainty:** `nighttime_uncertainty` gives four random uncertainties per record.
+  It shows how many nighttime records each one removes.
 - **Storage term screening:** `run_level31(screen_storage_term=True)` replaces isolated spikes and
-  keeps the sum, and `concentration_col=` removes storage values after analyser restarts.
+  keeps the sum. `concentration_col=` removes storage values after analyser restarts.
 - **Hampel filter per time of day:** `by_time_of_day=True` compares each value with the same time
   of day on nearby days.
-- **Outlier test options:** `nighttime_threshold` sets the nighttime limit (was 20 W m-2), signal
-  strength takes a `(lower, upper)` range, and `showplot_overview()` shows all removed records.
-- **Flux chain reports and plots:** `report_annual_sums`, `report_gaps`, `report_gapfilling_input`,
-  `report_gapfilling_comparison`, `report_model_overview` and five `plot_*` functions show sums,
-  gaps, quality classes and method differences.
-- **Number of trees:** `run_level41_xgb(n_estimators_cv=True)` selects one number of trees for all
-  models by cross-validation on 14-day blocks.
-- **One feature set for all USTAR scenarios:** with `reduce_features=True`, Random Forest and
-  XGBoost use the same features in all scenarios.
-- **Progress:** long-term gap-filling shows the current step and the elapsed time from
-  `verbose=1`.
-- **GUI, flux chain partitioning:** the flux chain tab partitions NEE into GPP and RECO at Level
-  4.2, with the REF as an option.
-- **Chain presets:** `run_chain(data, config, preset=...)` sets all method modes at once for
-  `'oneflux-1.3.7'`, `'reddyproc-1.3.4'` or `'diive'`, and settings you give in `FluxConfig` keep
-  their values ([#466](https://github.com/holukas/diive/issues/466)).
-- **Settings file:** `FluxConfig.to_toml()` writes the configuration to a TOML file and
-  `FluxConfig.from_toml()` reads it back ([#463](https://github.com/holukas/diive/issues/463)).
-- **Site file and command line:** `diive fluxchain run CH-LAE.toml` runs the flux chain for the
-  fluxes in a site file and writes the result folder `CH-LAE_fluxchain.diive` that the GUI can
-  open, with the data of all fluxes and a run report in Markdown and HTML. The commands are
-  grouped by workflow (`diive fluxchain ...`), and the site file names its workflow
-  (`workflow = "fluxchain"`) ([#463](https://github.com/holukas/diive/issues/463)).
-- **Run record and methods text:** `run_record(data)` records how a chain result was made
-  (software versions, input file hashes, settings of each level, u\* thresholds, seeds and record
-  counts), and `methods_text()` writes a methods paragraph with references from it, from Level 2
-  to Level 4.2. `diive fluxchain run` saves the record as `record.json` and adds the paragraph to the
-  report ([#468](https://github.com/holukas/diive/issues/468)).
-- **Comparison of two runs:** `compare_records()` and `diive fluxchain diff OLD NEW` list what changed
-  between two runs: settings, preset, versions, input files, thresholds, seeds and record counts
-  per level ([#468](https://github.com/holukas/diive/issues/468)).
-- **Driver roles:** declare once which column holds u*, TA, SW_IN and VPD (measured and gap-filled)
-  and in which unit, with `init_flux_data(roles=...)` or a `[roles]` table in the site file.
-  `Roles.fluxnet()` finds FLUXNET/ICOS names, a VPD in hPa or Pa is converted to kPa once, and
-  `run_chain` fills the empty driver settings of `FluxConfig` from the roles
-  ([#467](https://github.com/holukas/diive/issues/467)).
-- **Annual budget with its range:** `annual_budget()` gives the annual sums of NEE, GPP or RECO
-  over all u* scenarios and gap-filling methods or partitioning variants of a run, with the
-  median, the range and the share of the spread from each source, plus a tornado plot. The run
-  record and the report of `diive fluxchain run` include it ([#464](https://github.com/holukas/diive/issues/464)).
-- **Decision log:** `DecisionLog` keeps manual QC decisions (remove a period or set it to a
-  value, with variable, reason, author and date) in a TOML file per site. `init_flux_data(decisions=...)`
-  and the site file apply them on every run, removals of the flux as the first Level 3.2 test. A
-  decision that matches no data gives a warning, and the record, methods text and report list
-  the decisions ([#465](https://github.com/holukas/diive/issues/465)).
-- **Check before a run:** `diive fluxchain check SITE_FILE` (also `diive fluxchain plan`, `plan_site()`) reads the
-  input and shows, per flux, the time resolution, the levels that will run and every missing
-  setting or column, without running the chain. It also reports site values out of range, values
-  of the chain settings out of range, missing input columns of the Level 2 tests, and the units in
-  which drivers outside `[roles]` are read. `run_chain(until=...)`, `run_site(until=...)` and
-  `diive fluxchain run --until L3.3` stop after a given level, and need no settings of the later levels
-  ([#463](https://github.com/holukas/diive/issues/463)).
-- **Templates for a new site:** `diive fluxchain setup [FOLDER]` (`write_site_template()`) writes a site
-  file to fill in, an empty decision file and a README with the next steps. `diive fluxchain check` on the
-  untouched site file lists the values to fill in.
-- **Summary per level:** `diive fluxchain run` prints a short summary of each level (records kept, u*
-  thresholds, gaps to fill, annual sums), the report shows it as a table, and
-  `diive fluxchain summary RESULT` shows it again for an earlier run (`level_summary()`, `format_summary()`).
-- **Diagnostics in the run record:** the run record, the summary per level and `diive fluxchain diff`
-  now include the records each Level 2 test flagged and the QCF rejected (by day and night), the
-  test scores of the ML gap-filling models per u\* scenario and year, and the fit windows of the
-  partitioning. The four partitioning ports count their fit windows per year (skipped, rejected,
-  accepted) in `window_counts`.
-- **One level at a time:** `run_chain_level(data, config, level)` runs one level of the chain with
-  the settings `run_chain` would use. A level that ran before runs again, and its results and those
-  of the later levels are removed first. The results are the same as with `run_chain`.
-- **Level by level from the command line:** every `diive fluxchain run` saves the result of each level in
-  the result folder (`chain/<flux>/`). `diive fluxchain run SITE_FILE --level L3.3` runs one level from the
-  saved results of the levels before it, and `--step` runs level by level and asks after each
-  summary to continue, to run the level again after a change of the site file, or to stop. diive
-  stops with a message when the input, the settings of an earlier level or the diive version
-  changed since the saved run. A continued run gives the same results as a full run.
-- **Saved gap-filling models:** the saved Level 4.1 results also hold the trained random forest and
-  XGBoost models, so a loaded model gives the same predictions as before. diive stops with a
-  message when a model file is missing or changed. `save_models = false` in the `[output]` table
-  of the site file (or `save_level(..., models=False)`) leaves the models out, because random
-  forest models are large.
-- **Run viewer:** `diive fluxchain view RESULT` (also **File > Open run result** in the GUI) opens the
-  result folder of a run in a small window. It shows the levels of each flux, the summary and the
-  settings of each level, and its series as a time series and a heatmap, with the records that the
-  level removed or filled (`read_result()`, `level_views()`).
-- **Change settings and run again in the run viewer:** the viewer shows the settings of the site
-  file as they are now, marks the settings and levels that changed since the run
-  (`check_site()`), saves changed values into the `[flux.*]` table of the site file and keeps its
-  comments (`set_flux_settings()`). **Re-run from** runs `diive fluxchain run --level` for the selected
-  level and shows the output.
-- **Compare two runs in the run viewer:** **Compare with** (or `diive fluxchain view RESULT --compare
-  OTHER`) shows a run next to another run. After **Re-run from**, the viewer compares with the
-  levels from before the run. The viewer shows the settings and the summary of both runs, the
-  changes in the run record, and each series of both runs with their difference
-  (`compare_views()`, `pair_stats()`).
-- **Open a level in the GUI from the run viewer:** **Open L3.2 in the GUI** gives the input data
-  with the results up to the selected level to the main window of diive, with the site details
-  of the run (`level_frame()`). With `diive fluxchain view`, the button opens a main window.
-- **Site setup in the run viewer:** `diive fluxchain view` without a result folder makes a new site,
-  fills in its site file (site, input files, roles, fluxes and their settings by level), checks it
-  with each problem next to its value, saves it with its comments and runs it (`siteedit`).
-- **How the outlier test decided:** for Level 3.2 the run viewer first shows the Hampel test of
-  the run: the series with the rejected records, the double differences of day and night with
-  the band that each setting gives, and how far each record is from the median. Use it to adjust
-  the window and `n_sigma` (`HampelDecision`, `level32_decision()`).
-- **Defaults in the run viewer:** a setting that the site file does not set shows, in grey, the
-  value that the run uses, for example the Hampel window of 624 records (`setting_defaults()`).
+- **Outlier test options:** `nighttime_threshold` sets the nighttime limit (was 20 W m-2). The
+  signal strength test takes a `(lower, upper)` range. `showplot_overview()` shows all removed
+  records.
+- **Spike test of the outlier settings:** `spike_test()` adds synthetic spikes of known size to a
+  copy of the Level 3.2 input and runs the Hampel filter of the chain on it. The result gives the
+  share of the spikes found, per size and for day and night. It also gives the number of real
+  records that the settings remove, and counts apart the good records removed next to a spike.
+  The data do not change. The run record and the Level 3.2 summary of a chain run give the share
+  of the spikes found ([#462](https://github.com/holukas/diive/issues/462)).
+- **Decision log:** `DecisionLog` keeps manual QC decisions in a TOML file per site. A decision
+  removes a period or sets it to a value, with variable, reason, author and date.
+  `init_flux_data(decisions=...)` and the site file apply the decisions on every run. The flux
+  removals run as the first Level 3.2 test. A decision that matches no data gives a warning. The
+  record, the methods text and the report list the decisions
+  ([#465](https://github.com/holukas/diive/issues/465)).
 - **Review queue:** `review_queue()` lists the periods and results of a chain run that need a
-  decision (high QCF rejection, long gaps, a wide spread of the annual sums, years without a u*
-  threshold), ranked by the number of records they affect. Each item gives the arguments for a
-  decision log entry ([#465](https://github.com/holukas/diive/issues/465)).
+  decision: high QCF rejection, long gaps, a wide spread of the annual sums and years without a
+  u\* threshold. It ranks them by the number of records they affect. Each item gives the arguments
+  for a decision log entry ([#465](https://github.com/holukas/diive/issues/465)).
 - **GUI, review queue:** the new tab Flux ▸ Review queue lists the review items of a result
-  folder, shows the period of each item and writes a decision with its reason into the decision
+  folder and shows the period of each item. It writes a decision with its reason into the decision
   file of the site. `add_decision()` and `remove_decision()` change a decision file and keep its
   comments ([#465](https://github.com/holukas/diive/issues/465)).
-- **Figures in the run report:** `diive fluxchain run` and `run_site` add the annual budget and the
-  cumulative sums of each flux to the report, as PNG files linked in `report.md` and embedded in
-  `report.html`. `--no-figures` (`figures=False`) leaves them out.
-- **Random error in the annual budget:** `annual_budget(random_error=True)` adds the PAS20
-  random uncertainty (1 sigma) of the annual sum of one reference member, from its measured
-  records, shown apart from the spread over processing choices
+
+Gap-filling and partitioning:
+
+- **Wet nights of open-path analysers:** `run_level41_xgb_wetnight` fills the wet-night gaps of NEE
+  from a Lloyd-Taylor model of the dry nights. XGBoost fills all other gaps
+  ([#445](https://github.com/holukas/diive/issues/445)).
+- **Number of trees:** `run_level41_xgb(n_estimators_cv=True)` selects one number of trees for all
+  models, by cross-validation on 14-day blocks.
+- **One feature set for all USTAR scenarios:** with `reduce_features=True`, random forest and
+  XGBoost use the same features in all scenarios.
+- **Scores per gap length:** `scores_traintest_by_class_` and
+  `report_traintest_scores_by_gap_length` give the test scores of the ML gap-filling models per
+  gap length, by day and night ([#461](https://github.com/holukas/diive/issues/461)).
+- **Main gap-filling method:** `FluxConfig.gapfill_main` sets the main gap-filling method of the
+  chain. `data.main_gapfill_method()` returns it for a result. The run record states it. The
+  methods text names it first and the other methods as comparisons. Annual budgets list the annual
+  sum of each method that ran (`method_sums`) ([#472](https://github.com/holukas/diive/issues/472)).
+- **Progress:** from `verbose=1`, long-term gap-filling shows the current step and the elapsed
+  time.
+- **Partitioning mode `diive`:** `mode='diive'` is ONEFlux with the fixes of diive, in `*_NT_DV`
+  and `*_DT_DV` columns. GPP is now 0 at night where ONEFlux gives a missing value
+  ([#446](https://github.com/holukas/diive/issues/446)).
+- **Fit windows of the partitioning:** the four partitioning ports count their fit windows per
+  year (skipped, rejected, accepted) in `window_counts`. The results do not change.
+- **GUI, flux chain partitioning:** the flux chain tab partitions NEE into GPP and RECO at
+  Level 4.2, with the REF as an option.
+
+Flux chain setup and runs:
+
+- **Chain presets:** `run_chain(data, config, preset=...)` sets all method modes at once for
+  `'oneflux-1.3.7'`, `'reddyproc-1.3.4'` or `'diive'`. The settings you give in `FluxConfig` keep
+  their values ([#466](https://github.com/holukas/diive/issues/466)).
+- **Settings file:** `FluxConfig.to_toml()` writes the configuration to a TOML file.
+  `FluxConfig.from_toml()` reads it back ([#463](https://github.com/holukas/diive/issues/463)).
+- **Storage options in `FluxConfig`:** `run_chain` also takes the storage column, the spike
+  screening and the restart screening of `run_level31` from `FluxConfig`.
+- **Driver roles:** declare once which column holds USTAR, TA, SW_IN and VPD (measured and
+  gap-filled), and in which unit. Use `init_flux_data(roles=...)` or a `[roles]` table in the site
+  file. `Roles.fluxnet()` finds FLUXNET and ICOS names. diive converts a VPD in hPa or Pa to kPa
+  once. `run_chain` fills the empty driver settings of `FluxConfig` from the roles
+  ([#467](https://github.com/holukas/diive/issues/467)).
+- **Site file and command line:** `diive fluxchain run CH-LAE.toml` runs the flux chain for the
+  fluxes in a site file. It writes the result folder `CH-LAE_fluxchain.diive`, which the GUI can
+  open, with the data of all fluxes and a run report in Markdown and HTML. The commands are grouped
+  by workflow (`diive fluxchain ...`). The site file names its workflow (`workflow = "fluxchain"`)
+  ([#463](https://github.com/holukas/diive/issues/463)).
+- **Templates for a new site:** `diive fluxchain setup [FOLDER]` (`write_site_template()`) writes
+  a site file to fill in, an empty decision file and a README with the next steps. On the
+  untouched site file, `diive fluxchain check` lists the values to fill in.
+- **Check before a run:** `diive fluxchain check SITE_FILE` (also `diive fluxchain plan`,
+  `plan_site()`) reads the input without a run of the chain. Per flux, it shows the time
+  resolution, the levels that will run and each missing setting or column. It also reports:
+
+  - site values and chain settings out of range
+  - missing input columns of the Level 2 tests
+  - the units in which diive reads the drivers that are not in `[roles]`
+
+  `run_chain(until=...)`, `run_site(until=...)` and `diive fluxchain run --until L3.3` stop after
+  a given level. They need no settings of the later levels
+  ([#463](https://github.com/holukas/diive/issues/463)).
+- **One level at a time:** `run_chain_level(data, config, level)` runs one level of the chain with
+  the settings that `run_chain` uses. If the level ran before, diive first removes its results and
+  the results of the later levels. The results are the same as with `run_chain`.
+- **Level by level from the command line:** each `diive fluxchain run` saves the result of each
+  level in the result folder (`chain/<flux>/`). These options continue from the saved levels:
+
+  - `--level L3.3` runs one level from the saved results of the levels before it
+  - `--step` runs level by level. After each summary, it asks you to continue, to run the level
+    again after a change of the site file, or to stop
+
+  diive stops with a message when the input, the settings of an earlier level or the diive
+  version changed after the saved run. A continued run gives the same results as a full run.
+- **Saved gap-filling models:** the saved Level 4.1 results also hold the trained random forest
+  and XGBoost models. A loaded model gives the same predictions as before. diive stops with a
+  message when a model file is missing or changed. Random forest models are large:
+  `save_models = false` in the `[output]` table of the site file (or
+  `save_level(..., models=False)`) leaves the models out.
+- **Summary per level:** `diive fluxchain run` prints a short summary of each level: records kept,
+  u\* thresholds, gaps to fill and annual sums. The report shows it as a table.
+  `diive fluxchain summary RESULT` shows it again for an earlier run (`level_summary()`,
+  `format_summary()`).
+- **Run record and methods text:** `run_record(data)` records how diive made a chain result:
+  software versions, input file hashes, settings of each level, u\* thresholds, seeds and record
+  counts. `methods_text()` writes a methods paragraph with references from it, for Level 2 to
+  Level 4.2. `diive fluxchain run` saves the record as `record.json` and adds the paragraph to the
+  report ([#468](https://github.com/holukas/diive/issues/468)).
+- **Diagnostics in the run record:** the run record, the summary per level and
+  `diive fluxchain diff` include these values:
+
+  - the records that each Level 2 test flagged and that the QCF rejected, by day and night
+  - the test scores of the ML gap-filling models per u\* scenario and year
+  - the fit windows of the partitioning
+
+- **Comparison of two runs:** `compare_records()` and `diive fluxchain diff OLD NEW` list what
+  changed between two runs: settings, preset, versions, input files, thresholds, seeds and record
+  counts per level ([#468](https://github.com/holukas/diive/issues/468)).
+- **Change report on a new run:** you can run `diive fluxchain run` again into the result folder
+  of an earlier run. diive then lists what changed against the earlier record: settings, inputs,
+  thresholds, record counts and annual sums. The list goes into `changes.txt` and at the top of the report. The earlier
+  `record.json` goes into `history/` ([#469](https://github.com/holukas/diive/issues/469)).
+- **Annual budget with its range:** `annual_budget()` gives the annual sums of NEE, GPP or RECO
+  over all u\* scenarios and gap-filling methods, or over all partitioning variants of a run. It
+  gives the median, the range, the share of the spread from each source and a tornado plot. The
+  run record and the report of `diive fluxchain run` include it
+  ([#464](https://github.com/holukas/diive/issues/464)).
+- **Random error in the annual budget:** `annual_budget(random_error=True)` adds the PAS20 random
+  uncertainty (1 sigma) of the annual sum of one reference member, from its measured records. The
+  budget shows it apart from the spread over processing choices
   ([#464](https://github.com/holukas/diive/issues/464)).
 - **Budget over a grid of settings:** `sweep()` runs the chain for each combination of settings in
   a grid, for example the QC threshold and the sigma of the Hampel filter. It gives one annual
-  budget over all runs. Each setting is a source of the spread, with its share of the variance.
-  The plot of a budget shows no bar for a source with one value only
+  budget over all runs, with each setting as a source of the spread and its share of the
+  variance. The plot of a budget shows no bar for a source with only one value
   ([#464](https://github.com/holukas/diive/issues/464)).
-- **Change report on a new run:** `diive fluxchain run` into the result folder of an earlier run lists what
-  changed against the earlier record (settings, inputs, thresholds, record counts, annual sums) in
-  `changes.txt` and at the top of the report, and keeps the earlier `record.json` in `history/`
-  ([#469](https://github.com/holukas/diive/issues/469)).
+- **Figures in the run report:** `diive fluxchain run` and `run_site` add the annual budget and
+  the cumulative sums of each flux to the report. The PNG files are linked in `report.md` and
+  embedded in `report.html`. `--no-figures` (`figures=False`) leaves them out.
 - **CSV export of a run:** `diive fluxchain export RESULT` (`export_csv()`) writes the data of a
-  result folder to `data.csv`, and with `--levels` one file per flux and level with the other
-  values of the level objects, for example the quality of the MDS gap-filling.
-- **Short output names:** `short_name_mapping()` and `short_name_df()` export the main results with
-  short FLUXNET-style names (`NEE_CUT_50`, `NEE_F_CUT_50`, `NEE_F_CUT_50_QC`, `GPP_NT_CUT_REF`,
-  ...) through a fixed mapping, from the main gap-filling method by default. The long names that
-  record the processing steps stay in `fpc_df` ([#471](https://github.com/holukas/diive/issues/471)).
-- **Main gap-filling method:** `FluxConfig.gapfill_main` sets the main gap-filling method of the
-  chain, and `data.main_gapfill_method()` returns it for a result. The run record states it, the
-  methods text names it first and the other methods as comparisons, and annual budgets list the
-  annual sum of every method that ran (`method_sums`)
-  ([#472](https://github.com/holukas/diive/issues/472)).
-- **Spike test of the outlier settings:** `spike_test()` adds synthetic spikes of known size to a
-  copy of the Level 3.2 input. It runs the Hampel filter of the chain on the copy. Then it gives the
-  share of the spikes found, per size and for day and night. It also gives the number of real
-  records that the settings remove. A spike can remove good records next to it, and the result
-  counts these records apart. The data do not change. The run record and the Level 3.2 summary
-  line of a chain run now state the share of the spikes found
-  ([#462](https://github.com/holukas/diive/issues/462)).
+  result folder to `data.csv`. With `--levels`, it also writes one file per flux and level, with
+  the other values of the level objects, for example the quality of the MDS gap-filling.
+- **Short output names:** `short_name_mapping()` and `short_name_df()` export the main results
+  with short FLUXNET-style names (`NEE_CUT_50`, `NEE_F_CUT_50`, `NEE_F_CUT_50_QC`,
+  `GPP_NT_CUT_REF`, ...). They use a fixed mapping and the main gap-filling method by default. The
+  long names, which record the processing steps, stay in `fpc_df`
+  ([#471](https://github.com/holukas/diive/issues/471)).
+- **Flux chain reports and plots:** `report_annual_sums`, `report_gaps`, `report_gapfilling_input`,
+  `report_gapfilling_comparison`, `report_model_overview` and five `plot_*` functions show sums,
+  gaps, quality classes and the differences between methods.
+
+Run viewer:
+
+- **Run viewer:** `diive fluxchain view RESULT` (also **File > Open run result** in the GUI) opens
+  the result folder of a run in a small window. It shows the levels of each flux, and the summary
+  and the settings of each level. It shows the series of a level as a time series and a heatmap,
+  with the records that the level removed or filled (`read_result()`, `level_views()`).
+- **Site setup in the run viewer:** `diive fluxchain view` without a result folder makes a new
+  site. You fill in its site file: site, input files, roles, and the fluxes with their settings by
+  level. The viewer checks the file and shows each problem next to its value. Then it saves the
+  file with its comments and runs it (`siteedit`).
+- **Change settings and run again:** the viewer shows the settings of the site file as they are
+  now, and marks the settings and levels that changed after the run (`check_site()`). It saves
+  changed values into the `[flux.*]` table of the site file and keeps its comments
+  (`set_flux_settings()`). **Re-run from** runs `diive fluxchain run --level` for the selected
+  level and shows the output.
+- **Defaults in the run viewer:** the site file does not set all settings. For each of these, the
+  viewer shows in grey the value that the run uses, for example the Hampel window of 624 records
+  (`setting_defaults()`).
+- **How the outlier test decided:** for Level 3.2, the viewer first shows the Hampel test of the
+  run. It shows the series with the rejected records, the double differences of day and night with
+  the band of each setting, and the distance of each record from the median. Use it to adjust the
+  window and `n_sigma` (`HampelDecision`, `level32_decision()`).
+- **Compare two runs:** **Compare with** (or `diive fluxchain view RESULT --compare OTHER`) shows a
+  run next to another run. It shows the settings and the summary of both runs and the changes in
+  the run record. It also shows each series of both runs and their difference (`compare_views()`,
+  `pair_stats()`).
+  After **Re-run from**, the viewer compares with the levels from before the run.
+- **Open a level in the GUI:** **Open L3.2 in the GUI** gives the input data and the results up to
+  the selected level to the main window of diive. The site details of the run go with them
+  (`level_frame()`). With `diive fluxchain view`, the button opens a main window.
+
+Other:
+
 - **Agent interface:** `diive-mcp` (extra `mcp`) is a local MCP server for AI assistants. Its
-  tools write the templates of a new site, inspect a data file, list the valid settings, check and
-  run a site file, run one level or a range of levels from the saved levels, show the summary per
-  level, read the results and compare two runs. The docs page "AI assistants" explains the setup for Claude Code and Claude
-  Desktop. The docs also get an `llms.txt` file
-  ([#470](https://github.com/holukas/diive/issues/470)).
-- **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
-  screening and the restart screening of `run_level31` from `FluxConfig`.
-- **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out years with
-  a month below `min_month_coverage` (default 50 %).
+  tools do these steps:
+
+  - write the templates of a new site
+  - inspect a data file and list the valid settings
+  - check and run a site file, or run one level or a range of levels from the saved levels
+  - show the summary per level, read the results and compare two runs
+
+  The docs page "AI assistants" explains the setup for Claude Code and Claude Desktop. The docs
+  also have an `llms.txt` file ([#470](https://github.com/holukas/diive/issues/470)).
+- **Yearly means with a coverage check:** `dv.times.resample_to_yearly_mean` leaves out the years
+  with a month below `min_month_coverage` (default 50 %).
 - **Examples:** new examples show the flux footprint, wet-night gap-filling, USTAR data loss and
-  negative nighttime NEE, and the composable chain example screens the storage term.
-- **Validation page:** the new documentation page "Validation against reference codes" shows how
-  closely the ONEFlux and REddyProc partitioning ports agree with ONEFlux and REddyProc, and how
-  long each one takes.
+  negative nighttime NEE. The composable chain example screens the storage term.
+- **Validation page:** the new docs page "Validation against reference codes" shows how closely
+  the ONEFlux and REddyProc partitioning ports agree with ONEFlux and REddyProc, and how long each
+  port takes.
 - **Third-party notices:** `NOTICE.md` gives the copyright notices and license texts of the code
   that diive ports from ONEFlux, REddyProc, the Kljun et al. (2015) footprint model and other
   projects. The Windows app includes it, and the license texts of all bundled packages in its
   `licenses` folder.
-- **Scores per gap length:** `scores_traintest_by_class_` and
-  `report_traintest_scores_by_gap_length` give the test scores of the ML gap-filling models per
-  gap length, by day and night ([#461](https://github.com/holukas/diive/issues/461)).
 
 ### Changed
 
-- **FluxIT limits in the flux chain (changes results):** Level 3.2 now removes the records whose
-  flux without storage term is outside the absolute limits of FluxIT and RFlux (FC -100 to 70
-  umol m-2 s-1, LE and H -300 to 1000 W m-2) before the Hampel filter. Level 3.1 screens the
-  storage term of FC, LE and H as FluxIT screens SC: values outside a range (SC -100 to 70, SLE
-  and SH -100 to 100 W m-2) or more than 3 interquartile ranges from the hinges of their time of
-  day are interpolated if their neighbours are at most 2 h apart, else gap-filled.
-  `FluxConfig(outlier_absolute_limits=False, screen_storage_outliers=False)` turns them off.
-- **Lag range of `TimeLagAnalysis` (changes results):** the suggested EddyPro lag range is now
-  the part of the histogram peak that stands above the background of the histogram. Before, the
-  range stopped at the flat top of the peak and was often only 0.2 s wide, so many good periods
-  would fall outside it. `peak_fraction` and `smooth_seconds` replace `gradient_threshold`, also
-  in the GUI tab.
-- **Site file keys win over the preset (changes results):** a key in a `[flux.*]` table keeps its
-  value also when the value is the `FluxConfig` default. Before, the preset replaced it, so for
-  example `ustar_threshold_type = "cut"` with `preset = "oneflux-1.3.7"` ran VUT. `diive fluxchain check`
-  lists the keys that are not the same as in the preset (`apply_preset(keep=...)`).
-- **Given u* thresholds and presets (changes results):** `ustar_thresholds` in the config now
-  replace the u* detection of a preset. Before, the preset detected the thresholds and ignored the
-  given ones. The presets `'oneflux-1.3.7'` and `'reddyproc-1.3.4'` need the thresholds per year.
-- **XGBoost is the main gap-filling method (changes results):** `run_chain` gap-fills with
-  XGBoost by default (`gapfill_main='xgb'`). MDS and random forest run only as extra methods, with
+- **XGBoost is the main gap-filling method (changes results):** `run_chain` fills gaps with XGBoost
+  by default (`gapfill_main='xgb'`). MDS and random forest run only as extra methods, with
   `gapfill_mds=True` or `gapfill_rf=True`. The presets `'oneflux-1.3.7'` and `'reddyproc-1.3.4'`
   keep MDS as the main method ([#472](https://github.com/holukas/diive/issues/472)).
-- **Partitioning and budget use the main method (changes results):** nighttime partitioning uses
-  the gap-filled NEE of the main method by default (`partition_gapfill_method=None`).
-  `annual_budget`, `chain_budgets`, the random error and the budget check of the review queue use
-  only the main method by default, and `methods='all'` gives the spread over all methods
+- **Partitioning and budget use the main method (changes results):** by default, nighttime
+  partitioning uses the gap-filled NEE of the main method (`partition_gapfill_method=None`).
+  `annual_budget`, `chain_budgets`, the random error and the budget check of the review queue also
+  use only the main method by default. `methods='all'` gives the spread over all methods
   ([#472](https://github.com/holukas/diive/issues/472)).
+- **FluxIT limits in the flux chain (changes results):** Level 3.2 has a new test before the
+  Hampel filter. It removes the records with a flux (without storage term) outside the absolute
+  limits of FluxIT and RFlux: FC -100 to 70 umol m-2 s-1, LE and H -300 to 1000 W m-2, TAU -7 to 0.1. Level 3.1
+  screens the storage term of FC, LE and H as FluxIT screens SC:
+
+  - a storage value outside its range (SC -100 to 70, SLE and SH -100 to 100 W m-2) is removed
+  - a storage value more than 3 interquartile ranges from the hinges of its time of day is
+    removed
+  - diive interpolates a removed value if its neighbours are at most 2 h apart, and else fills it
+
+  `FluxConfig(outlier_absolute_limits=False, screen_storage_outliers=False)` turns the two steps
+  off.
 - **Test records of ML gap-filling (changes results):** random forest and XGBoost now test on
   artificial gaps with the lengths of the real gaps (`test_split='gaps'`), not on random single
-  records. The test scores are lower (RMSE 1 % to 23 % higher at 8 sites), because the old
-  scores were too good for real gaps. Gap-filled values change where feature reduction, early
-  stopping or the blocked tree selection is used, also in the GUI. `test_split='random'` gives
-  the old split ([#461](https://github.com/holukas/diive/issues/461)).
-- **Meteo screening resampling (changes results):** the default of `mincounts_perc` is 0.5 in
-  `StepwiseMeteoScreeningDb.resample()` (was 0.25), in the meteo screening tab of the GUI (was 0.9)
-  and in the generated code. With 1-min data a half-hour needs at least 15 records. The screening
-  notebook `DatabaseInfluxStepwiseMeteoScreening` is version 21: shorter text, the raw bucket as a
-  setting, all tests and corrections commented out.
+  records. The old scores were too good for real gaps, so the test scores are now lower: RMSE is
+  1 % to 23 % higher at 8 sites. Gap-filled values change where you use feature reduction, early
+  stopping or the blocked tree selection, also in the GUI. `test_split='random'` gives the old
+  split ([#461](https://github.com/holukas/diive/issues/461)).
+- **Site file keys win over the preset (changes results):** a key in a `[flux.*]` table keeps its
+  value also when the value is the `FluxConfig` default. Before, the preset replaced it. For
+  example, `ustar_threshold_type = "cut"` with `preset = "oneflux-1.3.7"` ran VUT.
+  `diive fluxchain check` lists the keys that differ from the preset (`apply_preset(keep=...)`).
+- **Given u\* thresholds and presets (changes results):** `ustar_thresholds` in the config now
+  replace the u\* detection of a preset. Before, the preset detected the thresholds and ignored the
+  given ones. The presets `'oneflux-1.3.7'` and `'reddyproc-1.3.4'` need the thresholds per year.
 - **USTAR detection in the chain (changes results):** `run_level33_ustar_detection` and `run_chain`
-  detect thresholds per year as ONEFlux does, not with the moving point method on 3-year blocks.
+  detect the thresholds per year as ONEFlux does, not with the moving point method on 3-year
+  blocks.
 - **Moving point method (changes results):** `UstarMovingPointDetection` gives the same thresholds
   as the compiled ONEFlux code and is about 6 times faster.
-- **Partitioning default (changes results):** the default is `mode='diive'`, so use
-  `mode='oneflux'` for ONEFlux output (GUI projects saved before keep ONEFlux).
-- **ML gap-filling refits on all records (changes results):** Random Forest, XGBoost and Level 4.1
-  fill gaps with a model fitted on all complete records, not only on the training split.
+- **Partitioning default (changes results):** the default is `mode='diive'`. Use `mode='oneflux'`
+  for ONEFlux output. GUI projects saved before keep ONEFlux.
+- **ML gap-filling refits on all records (changes results):** random forest, XGBoost and Level 4.1
+  fill the gaps with a model fitted on all complete records, not only on the training split.
 - **Early stopping without the test set (changes results):** XGBoost early stopping uses 10 % of
   the training data, not the test set.
 - **Reproducible long-term gap-filling (changes results):** the yearly models use
   `random_state=42` and the same test records in all years and USTAR scenarios.
 - **MDS in ONEFlux mode removes long gaps (changes results):** `FluxMDS(mode='oneflux')` removes
-  fills in gaps longer than 15 days, as ONEFlux does since 2025 (`fill_long_gaps=True` keeps them).
+  the fills in gaps longer than 15 days, as ONEFlux does since 2025. `fill_long_gaps=True` keeps
+  them.
 - **Hampel window (changes results):** the window covers a fixed time, so it no longer reaches
   across long gaps.
-- **Colour-coded scatter (changes results):** `ScatterXY` is about 2.5 times faster, with marker
-  outlines within 8 of 255 colour levels of matplotlib.
-- **Faster:** `import diive` takes 0.02 s instead of 1 s, and Ridgeline plots, Shifted distribution
+- **Quality flag defaults (changes results):** `init_flux_data` and the flux chain tab of the GUI
+  keep the records with QCF 0 and 1 by day and by night (was QCF 0 only), as `FlagQCF` and the
+  notebook do ([#457](https://github.com/holukas/diive/issues/457)).
+- **Lag range of `TimeLagAnalysis` (changes results):** the suggested EddyPro lag range is now the
+  part of the histogram peak above the background of the histogram. Before, the range stopped at
+  the flat top of the peak. It was often only 0.2 s wide, so many good periods were outside it.
+  `peak_fraction` and `smooth_seconds` replace `gradient_threshold`, also in the GUI tab.
+- **Meteo screening resampling (changes results):** the default of `mincounts_perc` is 0.5 in
+  `StepwiseMeteoScreeningDb.resample()` (was 0.25), in the meteo screening tab of the GUI (was 0.9)
+  and in the generated code. With 1-min data, a half-hour needs at least 15 records. The screening
+  notebook `DatabaseInfluxStepwiseMeteoScreening` is version 21: it has shorter text, the raw
+  bucket as a setting, and all tests and corrections commented out.
+- **Colour-coded scatter (changes results):** `ScatterXY` is about 2.5 times faster. The marker
+  outlines are within 8 of 255 colour levels of matplotlib.
+- **One night in the flux chain:** the QCF, the Level 3.2 tests, the wet-night gap-filling and the
+  reports all use the chain flag `NIGHTTIME` (`SW_IN_POT` below `nighttime_threshold`). The results
+  include this flag ([#460](https://github.com/holukas/diive/issues/460)).
+- **Given day/night flag:** `FlagQCF(night_col=...)` and `StepwiseOutlierDetection(night=...)` take
+  a day/night flag in place of potential radiation.
+- **Faster:** `import diive` takes 0.02 s instead of 1 s. Ridgeline plots, shifted distribution
   plots, `rank_drivers`, `diel_cycle`, the VM97 flags and many GUI tabs are faster.
-- **Heatmaps:** flux heatmaps use `RdYlBu_r` with grey for missing values, and colour bars select
+- **Heatmaps:** flux heatmaps use `RdYlBu_r`, with grey for missing values. Colour bars select
   their decimals from the tick spacing.
-- **Flux chain reports and plots:** each report prints one compact table, and each gap-filling
-  method has its own colour in the plots.
+- **Flux chain reports and plots:** each report prints one compact table. Each gap-filling method
+  has its own colour in the plots.
 - **Outlier plots:** each test draws one figure with the series before and after the test, with day
   and night in different colours.
-- **Generated scripts:** constant thresholds with percentile labels are written as
+- **Generated scripts:** diive writes constant thresholds with percentile labels as
   `run_level33_ustar_detection(thresholds=...)`.
 - **Exported columns:** `merged_df()` shows a summary of the added columns per level.
-- **Time lag analysis:** `TimeLagAnalysis.analyze_gas()` and `plot_gas()` take `column=`, and the
-  GUI tab accepts all time lag columns.
+- **Time lag analysis:** `TimeLagAnalysis.analyze_gas()` and `plot_gas()` take `column=`. The GUI
+  tab accepts all time lag columns.
 - **Examples:** the USTAR examples use `UstarThresholdDetection` and compare its four modes.
 - **Notebook:** `FluxPostProcessingChain.ipynb` runs a full year with storage screening, the
   negative-night test, USTAR detection, both partitioning methods and the uncertainty.
 - **Dependencies:** numba is a direct dependency, below 0.63 on Intel Macs.
-- **One night in the flux chain:** the QCF, the Level-3.2 tests, the wet-night gap-filling and the
-  reports all use the chain's flag `NIGHTTIME` (`SW_IN_POT` below `nighttime_threshold`), which is
-  exported with the results ([#460](https://github.com/holukas/diive/issues/460)).
-- **Given day/night flag:** `FlagQCF(night_col=...)` and `StepwiseOutlierDetection(night=...)`
-  take a day/night flag in place of potential radiation.
-- **pyarrow:** diive needs pyarrow 23.0.1 or newer (was below 20), which fixes a security issue in
-  pyarrow when it reads Arrow IPC files.
-- **Quality flag defaults (changes results):** `init_flux_data` and the flux chain tab of the GUI
-  keep records with QCF 0 and 1 by day and by night (was QCF 0 only), as `FlagQCF` and the notebook
-  do ([#457](https://github.com/holukas/diive/issues/457)).
+- **pyarrow:** diive needs pyarrow 23.0.1 or newer (was below 20). This version fixes a security
+  issue of pyarrow when it reads Arrow IPC files.
 
 ### Deprecated
 
 - **`UstarBootstrapThresholds`:** use `UstarThresholdDetection`.
-- **`UstarVekuriThresholdDetection`:** not a published method, use `UstarThresholdDetection`.
+- **`UstarVekuriThresholdDetection`:** not a published method. Use `UstarThresholdDetection`.
 - **`detector_class` and `detector_kwargs`:** use `detection_mode` and `detection_kwargs` in
   `run_level33_ustar_detection`.
 
 ### Removed
 
-- **Workbench notebooks:** the old test and site notebooks in `notebooks/Workbench` are no longer in
-  the repository.
-- **`init_flux_data(swin_col=...)`:** the chain's night always comes from `SW_IN_POT`, so the QCF
-  and Level 3.2 use the same night ([#460](https://github.com/holukas/diive/issues/460)).
+- **Workbench notebooks:** the old test and site notebooks in `notebooks/Workbench` are no longer
+  in the repository.
+- **`init_flux_data(swin_col=...)`:** the night of the chain always comes from `SW_IN_POT`, so the
+  QCF and Level 3.2 use the same night ([#460](https://github.com/holukas/diive/issues/460)).
 
 ### Fixed
 
-- **u* detection without a threshold:** `diive fluxchain run` shows a short message with the reason per year
-  instead of a traceback (`UstarDetectionError`). `diive fluxchain check` notes the years with few
-  nighttime records.
+- **Z-score increments at gaps (changes results):** `zScoreIncrements` now tests the records next
+  to a gap, at a series end and next to an earlier removal.
+- **GUI, yearly anomalies (changes results):** the Seasonal trend tab leaves out the years with a
+  month below **Min. month coverage** ([#449](https://github.com/holukas/diive/issues/449)).
+- **u\* detection without a threshold:** `diive fluxchain run` shows a short message with the
+  reason per year, not a traceback (`UstarDetectionError`). `diive fluxchain check` lists the years
+  with few nighttime records.
 - **`diive fluxchain run --flux`:** the other fluxes of the result folder stay in `record.json`,
   `data.parquet` and the report. Before, the run removed them.
-- **Values of the wrong type in the site file:** `diive fluxchain check`, `diive fluxchain run` and **Save to site
-  file** in the run viewer refuse a value of the wrong type (for example text for a number) and
-  u* labels that do not match the number of thresholds. Before, the viewer saved such a value and
-  the run failed later.
+- **Values of the wrong type in the site file:** `diive fluxchain check`, `diive fluxchain run` and
+  **Save to site file** in the run viewer refuse a value of the wrong type, for example text for a
+  number. They also refuse u\* labels that do not agree with the number of thresholds. Before, the
+  viewer saved such a value and the run failed later.
 - **Run into an existing result folder:** the report of the earlier run goes into `history/` with
-  its record, and `diive fluxchain run` warns about saved levels that it removes and does not run again.
-- **Time lag and self-heating plots in Jupyter:** after `TimeLagAnalysis.plot_gas()` or a
-  self-heating plot, the notebook shows all later figures again. Before, the plot style turned off
-  the interactive mode of the inline backend when the plot was the first figure of the session.
-- **Date labels of the time lag plot:** the two time series panels use short date labels, so the
-  labels no longer overlap.
-- **Level 3.2 run again:** `make_level32_detector` now also works when Level 3.2 ran before and
+  its record. `diive fluxchain run` warns about the saved levels that it removes and does not run
+  again.
+- **Level 3.2 run again:** `make_level32_detector` also works when Level 3.2 ran before and
   Level 3.3 did not. Before, it stopped with an error.
-- **Time lag plot:** the time series uses the histogram range, so negative lags are visible.
 - **START or END timestamps:** `init_flux_data` moves the index to `TIMESTAMP_MIDDLE`, so Level 3.2
   no longer fails and day and night are correct.
-- **Memory of the flux chain:** Level 3.3 with the REF scenarios uses about 0.19 GB instead of 1.2 GB
-  per year of half-hourly data ([#450](https://github.com/holukas/diive/issues/450)).
-- **Z-score increments at gaps (changes results):** `zScoreIncrements` now tests records next to a
-  gap, at a series end and next to an earlier removal.
-- **Mixed time resolutions:** `zScoreIncrements`, `Hampel`, `LocalSD` and `zScoreRolling` warn when
-  the records mix time resolutions.
-- **Failed project save:** a failed `save_project` keeps the saved project unchanged.
-- **Random uncertainty summary:** the method shares in `report_method_summary` no longer add up to
-  more than 100 %.
+- **Memory of the flux chain:** Level 3.3 with the REF scenarios uses about 0.19 GB instead of
+  1.2 GB per year of half-hourly data ([#450](https://github.com/holukas/diive/issues/450)).
+- **Mixed time resolutions:** `zScoreIncrements`, `Hampel`, `LocalSD` and `zScoreRolling` give a
+  warning when the records mix time resolutions.
 - **Daytime partitioning (REddyProc):** no longer stops with a division by zero on a flat
   likelihood.
 - **Percentile labels with decimals:** `percentiles=(2.5, 50, 97.5)` gives `CUT_0250`, `CUT_50` and
   `CUT_9750`.
-- **Plots with infinite or missing values:** `Cumulative`, `ScatterXY`, `ShiftedDistributionPlot`,
-  `HeatmapXYZ` and `TreeRingPlot` leave out infinite values and show a note if no value is left.
+- **Random uncertainty summary:** the method shares in `report_method_summary` no longer add up to
+  more than 100 %.
+- **Failed project save:** a failed `save_project` keeps the saved project unchanged.
 - **Reading several files:** a file with one record no longer stops the read.
+- **Time lag and self-heating plots in Jupyter:** after `TimeLagAnalysis.plot_gas()` or a
+  self-heating plot, the notebook shows all later figures again. Before, the plot style turned off
+  the interactive mode of the inline backend when the plot was the first figure of the session.
+- **Time lag plot:** the time series uses the histogram range, so negative lags are visible. The
+  two time series panels use short date labels, so the labels no longer overlap.
+- **Plots with infinite or missing values:** `Cumulative`, `ScatterXY`, `ShiftedDistributionPlot`,
+  `HeatmapXYZ` and `TreeRingPlot` leave out infinite values. They show a note if no value is left.
 - **Borderless heatmap export:** `export_borderless_heatmap` works without `plot()` and takes
   `vmin` and `vmax`.
-- **Plot details:** the USTAR scenario bars show their thresholds, histogram z-score axes no longer
-  overlap, and Random Forest and XGBoost have different colours.
-- **Hampel example:** counts the outliers of all iterations.
-- **GUI, yearly anomalies (changes results):** the Seasonal trend tab leaves out years with a month
-  below **Min. month coverage** ([#449](https://github.com/holukas/diive/issues/449)).
+- **Plot details:** the USTAR scenario bars show their thresholds, and the z-score axes of the
+  histogram no longer overlap. Random forest and XGBoost have different colours.
+- **Hampel example:** the example counts the outliers of all iterations.
 - **GUI, flux chain tab:** "Add to dataset" and columns from other tabs keep the chain results.
 - **GUI, 3D surface tabs:** added or removed columns keep the selected variables.
 - **GUI, Spectrogram hover:** the tooltip shows the value under the cursor.
-- **GUI, hover at 125 %, 150 % or 175 % display scaling:** the hover tooltip no longer leaves white
-  lines on the plots.
-- **Windows app, several cores:** the footprint climatology and USTAR detection run on several cores
-  and no longer open a second window.
+- **GUI, hover at 125 %, 150 % or 175 % display scaling:** the hover tooltip no longer leaves
+  white lines on the plots.
+- **Windows app, several cores:** the footprint climatology and USTAR detection run on several
+  cores and no longer open a second window.
 - **N2O example of `FluxConfig`:** the example uses the flux column `FN2O`, so it no longer raises
   a KeyError ([#458](https://github.com/holukas/diive/issues/458)).
 - **Flux chain notebook, export:** the output has the random uncertainty next to the joint
