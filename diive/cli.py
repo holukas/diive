@@ -36,6 +36,10 @@ are grouped by workflow, so the command says what runs: ``diive fluxchain
   viewer: the levels of each flux, their summary and settings, and their
   series as plots. With ``--compare`` it shows the run next to the run in
   ``OTHER`` (see :mod:`diive.gui.runviewer`). It needs the ``gui`` extra.
+  Without ``RESULT``, with a site file or with a folder that is not a result
+  folder, it opens the site setup: make a new site, fill in the site file,
+  check it, save it and run it (see
+  :func:`diive.flux.postprocessingchain.siteedit.setup_target`).
 
 Part of the diive library: https://github.com/holukas/diive
 """
@@ -102,9 +106,11 @@ def _parser() -> argparse.ArgumentParser:
     summary.add_argument('result', help='Result folder or record.json of the run.')
     summary.add_argument('--flux', action='append', metavar='NAME',
                          help='Only this flux. Repeat for more fluxes. Default: all.')
-    view = sub.add_parser('view', help='Open a result folder in the run viewer (needs the '
-                                       'gui extra).')
-    view.add_argument('result', help='Result folder of diive fluxchain run.')
+    view = sub.add_parser('view', help='Open a result folder in the run viewer, or set up '
+                                       'a site in it (needs the gui extra).')
+    view.add_argument('result', nargs='?',
+                      help='Result folder of diive fluxchain run. A site file, a folder '
+                           'without a result or no argument opens the site setup.')
     view.add_argument('--compare', metavar='OTHER',
                       help='Result folder of another run to compare with.')
     return p
@@ -190,8 +196,11 @@ def main(argv=None) -> int:
                                soft_wrap=True)
     elif args.command == 'view':
         from diive.flux.postprocessingchain.resultview import read_result
+        from diive.flux.postprocessingchain.siteedit import setup_target
         try:
-            read_result(args.result)  # check the folders before Qt starts
+            target = setup_target(args.result)
+            if target.kind == 'result':
+                read_result(target.path)  # check the folders before Qt starts
             if args.compare:
                 read_result(args.compare)
             from diive.gui import _require_pyside6
@@ -200,7 +209,10 @@ def main(argv=None) -> int:
             error(escape(str(err)))
             return 1
         from diive.gui.runviewer import run_viewer
-        return run_viewer(args.result, compare=args.compare)
+        if target.kind == 'result':
+            return run_viewer(target.path, compare=args.compare)
+        return run_viewer(site_file=target.path if target.kind == 'site' else None,
+                          setup_folder=target.path if target.kind == 'new' else None)
     return 0
 
 

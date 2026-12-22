@@ -293,6 +293,26 @@ def rerun_args(result: ResultFolder, level: str) -> list[str]:
             '--level', level, '--until', until]
 
 
+def run_args(site_file, until: str | None = None) -> list[str]:
+    """Arguments of ``diive fluxchain run`` that run all levels of a site file
+    into its default result folder (see
+    :func:`~diive.flux.postprocessingchain.site.result_folder`).
+
+    Args:
+        site_file: Path of the site file.
+        until: Last level to run. None: all levels.
+
+    Returns:
+        For example ``['fluxchain', 'run', 'CH-LAE.toml', '--until', 'L3.3']``.
+
+    Raises:
+        ValueError: If ``until`` is not a level of the chain.
+    """
+    if until is not None and until not in LEVELS:
+        raise ValueError(f"until={until!r} is not valid. Valid: {list(LEVELS)}.")
+    return ['fluxchain', 'run', str(site_file)] + (['--until', until] if until else [])
+
+
 def load_flux(flux: FluxResult, until: str | None = None):
     """Load the saved levels of one flux.
 

@@ -10180,3 +10180,153 @@ def test_run_viewer_alone_opens_main_window(app, run_result, keep_site):
     first._menu_tab_list.clear()
     first._pinned.clear()
     _destroy_window(host.window)
+
+
+# --- Site setup of the run viewer (diive fluxchain view without a result) ----------------
+
+def _wait_for_setup(setup, timeout: float = 300.0) -> None:
+    """Pump the event loop until the site setup has read its input and checked."""
+    deadline = time.monotonic() + timeout
+    while setup.busy:
+        if time.monotonic() > deadline:
+            raise AssertionError(f"site setup still busy after {timeout:.0f} s")
+        QApplication.processEvents()
+        time.sleep(0.01)
+    QApplication.processEvents()
+
+
+def _aws_file():
+    from pathlib import Path
+    from diive.configs.exampledata import DIR_PATH
+    return next(Path(DIR_PATH).glob("exampledata_EDDYPRO-FLUXNET-CSV-30MIN_CH-AWS_*.csv"))
+
+
+def _fill_aws_site(setup) -> None:
+    """Fill in the template for the CH-AWS example data, to L3.3."""
+    for key, text in (("lat", "46.583056"), ("lon", "9.790639"), ("utc_offset", "1")):
+        assert setup.set_site_value(key, text)
+    for role, column, unit in (("ta", "TA_1_1_1", None), ("ta_f", "TA_1_1_1", None),
+                               ("sw_in", "SW_IN_1_1_1", None), ("sw_in_f", "SW_IN_1_1_1", None),
+                               ("vpd_f", "VPD_EP", "hPa")):
+        assert setup.set_role(role, column, unit)
+    assert setup.set_flux_value("ustar_thresholds", "[0.1]")
+    assert setup.set_flux_value("ustar_labels", '["CUT_50"]')
+    setup.until_combo.setCurrentIndex(setup.until_combo.findData("L3.3"))
+
+
+def test_site_setup_new_site_check_and_save(app, tmp_path):
+    """Make a new site in the site setup: a check problem is shown next to its
+    value, and the saved site file has the values entered and its comments."""
+    from diive.flux.postprocessingchain.site import read_site_file
+    from diive.gui.runviewer import RunViewer
+    viewer = RunViewer(setup_folder=tmp_path / "CH-AWS")
+    setup = viewer.setup
+    assert viewer.page == "setup"
+    assert not setup.body.isEnabled()  # no site file yet
+    assert setup.create_site(tmp_path / "CH-AWS", "CH-AWS")
+    path = tmp_path / "CH-AWS" / "CH-AWS.toml"
+    assert setup.path == path.resolve()
+    assert setup.site_edits["id"].text() == "CH-AWS"
+    assert setup.site_edits["lat"].text() == ""  # the placeholder nan
+    assert setup.flux_combo.currentText() == "FC"
+    assert setup.preset_combo.currentData() == "diive"
+
+    assert setup.set_site_value("lat", "146.6")
+    assert not setup.set_site_value("lon", "east")  # not a number: not written
+    assert "Type a number" in setup.error_text("site.lon")
+    setup.add_files([_aws_file()])
+    _wait_for_setup(setup)
+    assert "FC" in setup.columns and "1,488 records" in setup.preview_label.text()
+    assert setup.role_found["ustar"].text() == "USTAR"  # found with the FLUXNET names
+    setup.check()
+    _wait_for_setup(setup)
+    check = setup.check_result
+    assert not check.ok
+    assert {p.key for p in check.problems} == {"site.lat", "site.lon", "site.utc_offset"}
+    assert setup.error_text("site.lat") == "Latitude in decimal degrees, -90 to 90"
+    assert setup._errors["site.lat"].isVisibleTo(setup)
+    assert "3 problems" in setup.banner.text()
+
+    _fill_aws_site(setup)
+    assert setup.dirty
+    before = setup.text
+    assert not setup.set_flux_value("outlier_sigma_daytime", "abc")  # not a TOML value
+    assert setup.text == before
+    setup.check()
+    _wait_for_setup(setup)
+    assert setup.check_result.ok, setup.check_result.text
+    assert setup.error_text("site.lat") == ""
+    assert "Ready to run" in setup.banner.text()
+
+    # A problem of a flux setting is shown on its row
+    assert setup.set_role("ta_f", "")
+    setup.until_combo.setCurrentIndex(0)  # all levels: L4.2 needs ta_f
+    setup.check()
+    _wait_for_setup(setup)
+    assert "partition_ta_f is missing" in setup.error_text("flux.FC.partition_ta_f")
+    assert "partition_ta_f is missing" in setup.error_text("flux.FC")
+    assert setup.set_role("ta_f", "TA_1_1_1")
+
+    assert setup.save()
+    assert not setup.dirty
+    site = read_site_file(path)
+    assert (site.site_id, site.lat, site.lon, site.utc_offset) == ("CH-AWS", 46.583056,
+                                                                  9.790639, 1)
+    assert site.files == (_aws_file().as_posix(),)
+    config = site.fluxes["FC"].config
+    assert (config.ustar_thresholds, config.ustar_labels) == ([0.1], ["CUT_50"])
+    assert site.roles.entries["vpd_f"].name == "VPD_EP"
+    text = path.read_text(encoding="utf-8")
+    assert "# Required: latitude in decimal degrees" in text  # comments stay
+    assert text.index("[site]") < text.index("[input]") < text.index("[flux.FC]")
+
+    assert setup.add_flux("LE")
+    assert setup.flux_combo.currentText() == "LE"
+    assert "[flux.LE]" in setup.text and setup.dirty
+    assert setup.save()
+    viewer.close()
+
+
+def test_site_setup_runs_the_site_file(app, tmp_path):
+    """Save and run in the site setup runs the chain to L3.3 and shows the result."""
+    from diive.gui.runviewer import RunViewer
+    viewer = RunViewer(setup_folder=tmp_path)
+    setup = viewer.setup
+    assert setup.create_site(tmp_path, "CH-AWS")
+    setup.add_files([_aws_file()])
+    _wait_for_setup(setup)
+    _fill_aws_site(setup)
+    assert setup.run()
+    assert not setup.dirty  # saved before the run
+    assert viewer.page == "results" and viewer.running
+    assert not setup.run_btn.isEnabled()
+    _wait_for_rerun(viewer, timeout=600)
+    assert viewer.page == "results"
+    assert viewer._result is not None, viewer.log.toPlainText()
+    assert viewer._result.folder == tmp_path / "CH-AWS_fluxchain.diive"
+    assert viewer._result.fluxes["FC"].saved == ["L2", "L3.1", "L3.2", "L3.3"]
+    assert viewer.rail.card(3)._pill.text() == "saved"
+    assert setup.run_btn.isEnabled() and not setup.results_btn.isHidden()
+    viewer.close()
+
+
+def test_site_setup_from_result(app, run_result):
+    """Site setup of the result page opens the site file of the run."""
+    from diive.gui.runviewer import RunViewer
+    viewer = RunViewer(run_result)
+    _wait_for_worker(viewer)
+    assert viewer.page == "results"
+    viewer.show_setup()
+    setup = viewer.setup
+    assert viewer.page == "setup"
+    assert str(setup.path) == viewer._result.site_file
+    assert setup.site_edits["lat"].text() == "46.583056"
+    rows = setup._flux_fields
+    assert setup.settings.item(rows.index("ustar_thresholds"), 1).text() == "[0.1]"
+    assert setup.settings.item(rows.index("set_storage_to_zero"), 3).text() == "false"
+    setup.filter_edit.setText("mds_")
+    shown = [f for r, f in enumerate(rows) if f and not setup.settings.isRowHidden(r)]
+    assert shown and all(f.startswith("mds_") for f in shown)
+    setup.showResults.emit()
+    assert viewer.page == "results"
+    viewer.close()

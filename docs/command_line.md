@@ -59,6 +59,9 @@ You can also install diive into a Python environment with `python -m pip install
 5. Look at the results with `diive fluxchain summary` and in the report.
 6. After a change, run again, and compare the two runs with `diive fluxchain diff`.
 
+The run viewer can also do steps 1 to 4 in a window. See "Set up a site in the run viewer"
+below.
+
 ### 1. Make the templates
 
 ```bash
@@ -323,6 +326,41 @@ loaded before a re-run. For a flux that you did not open before the re-run, it c
 run record.
 
 (cli-settings-order)=
+## Set up a site in the run viewer
+
+The site setup of the run viewer makes, fills in, checks and runs a site file in a window:
+
+```bash
+diive fluxchain view
+```
+
+`diive fluxchain view` opens the site setup when you give no argument, a site file, or a folder
+that is not a result folder. With a folder that has one site file, the site setup opens this
+file. With a folder that has no site file, **New site** starts in this folder.
+
+1. Click **New site**. Select a folder and type the site ID. The site setup writes the same three
+   files as `diive fluxchain setup`. To change a site file that you have, click **Open site file**.
+2. In **Site**, type the latitude, the longitude and the UTC offset.
+3. In **Input**, click **Add files** and select the input files, or click **Add pattern** and
+   type a glob pattern. Select the filetype. The site setup reads the files and shows the number
+   of records, the period and the number of columns.
+4. In **Roles**, select the column of each driver and its unit. With **Find the FLUXNET names**,
+   a role without a column uses the FLUXNET name. **Found in the input** shows the column of each
+   role.
+5. In **Fluxes**, select a flux or click **Add flux**, and select the preset. The settings table
+   shows the settings of the flux by level: the value in the site file, the value of the preset
+   and the default value. Double-click a value to change it. Type a TOML value, for example
+   `[0.1]` or `["CUT_50"]`. An empty value removes the setting from the site file.
+6. Click **Check**. The site setup checks the site file and its input as `diive fluxchain check`
+   does, also before you save. Each problem shows in red next to its value. **Check output** shows
+   the full text of the check.
+7. Click **Save** to write the site file. Only the lines of the changed values change. The
+   comments and the order of the other lines stay.
+8. Select the last level in **Run until** and click **Save and run**. The run viewer runs
+   `diive fluxchain run` and shows its output. After the run, it shows the result folder.
+
+On the result page, **Site setup** opens the site file of the run in the site setup.
+
 ## Where the settings come from
 
 The chain gets the settings of a flux from four sources. A source that is higher in the list
@@ -424,6 +462,7 @@ The commands use functions of `diive.flux.postprocessingchain` that you can also
 | `diive fluxchain summary` | `summary.format_summary` with `record.read_records` |
 | `diive fluxchain diff` | `record.compare_records` with `record.format_changes` |
 | `diive fluxchain view` | `resultview.read_result`, `resultview.level_views`, `resultview.check_site`, `site.set_flux_settings`, `resultview.compare_views`, `resultview.pair_stats` and `resultview.level_frame` |
+| `diive fluxchain view` (site setup) | `siteedit.set_values`, `siteedit.read_input`, `siteedit.role_rows`, `siteedit.flux_rows` and `siteedit.check_setup` |
 
 `site.read_site_file` reads and checks a site file. `presets.apply_preset` gives the `FluxConfig`
 after a preset.

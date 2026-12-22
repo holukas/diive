@@ -22,7 +22,12 @@ and the plot shows both series and their difference.
 level to the main window of diive, for all its tabs. With ``diive fluxchain view`` the
 viewer opens a main window on first use.
 
-Open it with ``diive fluxchain view RESULT_FOLDER [--compare OTHER_FOLDER]`` or with
+**Site setup** shows the site setup (:mod:`diive.gui.sitesetup`): make a new
+site, fill in its site file, check it and run it. Without a result folder the
+viewer starts with the site setup, and after the first run it shows the result
+folder.
+
+Open it with ``diive fluxchain view [RESULT_FOLDER] [--compare OTHER_FOLDER]`` or with
 **File > Open run result** in the main window. The library reads the folder,
 checks the site file, writes it and compares the runs
 (:mod:`diive.flux.postprocessingchain.resultview`,
@@ -54,6 +59,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -276,11 +282,17 @@ class RunViewer(QMainWindow):
     ``openInGui(frame, source, site)`` gives the data of **Open in the GUI**
     to the main window: the frame, a name for it and the site details of the
     run.
+
+    The window has two pages: the site setup (:class:`~diive.gui.sitesetup.SiteSetup`,
+    opened with ``site_file`` or ``setup_folder``, or without a result folder)
+    and the result view. **Save and run** of the site setup runs the site file
+    with :meth:`run_site_file` and then shows its result folder.
     """
 
     openInGui = Signal(object, str, dict)  # noqa: N815 (Qt signal name)
 
-    def __init__(self, folder=None, parent: QWidget | None = None, compare=None) -> None:
+    def __init__(self, folder=None, parent: QWidget | None = None, compare=None,
+                 site_file=None, setup_folder=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("diive run viewer")
         self.resize(1400, 900)
@@ -293,6 +305,7 @@ class RunViewer(QMainWindow):
         self._level = 'L2'
         self._views = []
         self._process = None     # QProcess of a running re-run
+        self._run_folder = None  # result folder that the running run writes
         self._other = None       # _Other: the run to compare with
         self._before = None      # _Other: this run before the running re-run
         self._changes = []       # RecordChange of the selected flux against the other run
@@ -334,6 +347,11 @@ class RunViewer(QMainWindow):
         open_btn = QPushButton("Open folder...")
         open_btn.clicked.connect(self._choose_folder)
         top.addWidget(open_btn)
+        setup_btn = QPushButton("Site setup")
+        setup_btn.setToolTip("Show the site file of this run in the site setup, or set up "
+                             "a new site")
+        setup_btn.clicked.connect(self.show_setup)
+        top.addWidget(setup_btn)
         outer.addLayout(top)
 
         self.info = QLabel("")
@@ -443,13 +461,25 @@ class RunViewer(QMainWindow):
         split.addWidget(right)
         split.setSizes([420, 980])
         outer.addWidget(split, stretch=1)
-        self.setCentralWidget(root)
+        from diive.gui.sitesetup import SiteSetup
+        self.setup = SiteSetup()
+        self.setup.runRequested.connect(self.run_site_file)
+        self.setup.showResults.connect(self.show_results)
+        self._pages = QStackedWidget()
+        self._pages.addWidget(self.setup)
+        self._pages.addWidget(root)
+        self.setCentralWidget(self._pages)
 
         self.report_btn.setEnabled(False)
         self.compare_btn.setEnabled(False)
         self._update_buttons()
         if folder is not None and self.open_folder(folder) and compare is not None:
             self.compare_with(compare)
+        if site_file is not None:
+            self.setup.open_site(site_file)
+        elif setup_folder is not None:
+            self.setup.set_folder(setup_folder)
+
 
     # --- folder and flux -------------------------------------------------
     def open_folder(self, folder, keep_compare: bool = False) -> bool:
@@ -477,7 +507,27 @@ class RunViewer(QMainWindow):
         self.flux_combo.addItems(list(result.fluxes))
         self.flux_combo.blockSignals(False)
         self._on_flux_changed(self.flux_combo.currentText())
+        self.setup.set_results_available(True)
+        self.show_results()
         return True
+
+    # --- pages -----------------------------------------------------------
+    @property
+    def page(self) -> str:
+        """The page shown: ``'setup'`` or ``'results'``."""
+        return 'setup' if self._pages.currentWidget() is self.setup else 'results'
+
+    def show_results(self) -> None:
+        """Show the result page."""
+        self._pages.setCurrentIndex(1)
+
+    def show_setup(self) -> None:
+        """Show the site setup, with the site file of the result folder if
+        the setup has no site file open."""
+        site_file = self._result.site_file if self._result is not None else None
+        if self.setup.path is None and site_file and Path(site_file).is_file():
+            self.setup.open_site(site_file)
+        self._pages.setCurrentIndex(0)
 
     def _choose_folder(self) -> None:
         start = str(self._result.folder.parent) if self._result else str(Path.home())
@@ -928,7 +978,32 @@ class RunViewer(QMainWindow):
         from diive.flux.postprocessingchain.resultview import rerun_args
         if self._rerun_block() is not None or not self.save_edits():
             return False
-        args = rerun_args(self._result, self._level)
+        return self._start_run(rerun_args(self._result, self._level),
+                               f"Run from {self._level}", Path(self._result.folder))
+
+    def run_site_file(self, site_file: str, until: str = '') -> bool:
+        """Run all levels of ``site_file`` (until ``until``, ``''``: all) in a
+        separate ``diive fluxchain run`` process, into its default result
+        folder. The result page shows the output, and then the result folder.
+        Returns False if the run did not start."""
+        from diive.flux.postprocessingchain.resultview import run_args
+        from diive.flux.postprocessingchain.site import result_folder
+        if self._process is not None:
+            QMessageBox.warning(self, "Run", "A run is running.")
+            return False
+        if getattr(sys, 'frozen', False):
+            QMessageBox.warning(self, "Run", "In the packaged app, run diive fluxchain run "
+                                             "from the command line.")
+            return False
+        if self._result is None:
+            self.title.setText(f"Running {Path(site_file).name}")
+        self.show_results()
+        return self._start_run(run_args(site_file, until or None),
+                               f"Run of {Path(site_file).name}", result_folder(site_file))
+
+    def _start_run(self, args: list, label: str, folder: Path) -> bool:
+        """Start ``diive *args`` in a separate process that writes the result
+        folder ``folder``, and show its output."""
         process = QProcess(self)
         process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         env = QProcessEnvironment.systemEnvironment()
@@ -941,19 +1016,30 @@ class RunViewer(QMainWindow):
         self._process = process
         self.log.clear()
         self.log.appendPlainText("diive " + " ".join(args))
-        self.log_label.setText(f"<b>Run from {self._level}</b> (running)")
+        self.log_label.setText(f"<b>{label}</b> (running)")
         self.log_header.setVisible(True)
         self.log.setVisible(True)
         self.stop_btn.setEnabled(True)
-        # The run writes the folder again: keep what is loaded, to compare after the run
-        self._before = _Other(
-            label=f"this folder before the re-run of {datetime.now():%H:%M}",
-            result=self._result, records=_read_records(self._result.folder),
-            data=dict(self._data), loadable=False)
-        self._fill_settings()  # read only while the run writes the folder
+        self._run_folder = Path(folder)
+        self._before = None
+        if self._result is not None and self._same_folder(self._result.folder):
+            # The run writes the folder again: keep what is loaded, to compare after the run
+            self._before = _Other(
+                label=f"this folder before the re-run of {datetime.now():%H:%M}",
+                result=self._result, records=_read_records(self._result.folder),
+                data=dict(self._data), loadable=False)
+        if self._result is not None:
+            self._fill_settings()  # read only while the run writes the folder
         self._update_buttons()
+        self.setup.set_running(True)
         process.start(sys.executable, ['-m', 'diive', *args])
         return True
+
+    def _same_folder(self, folder) -> bool:
+        """True if ``folder`` is the folder that the running run writes."""
+        return (self._run_folder is not None
+                and Path(folder).resolve() == self._run_folder.resolve())
+
 
     def _on_process_output(self) -> None:
         process = self.sender()
@@ -975,13 +1061,17 @@ class RunViewer(QMainWindow):
                                f"<b>Run</b> <span style='color:{_RED}'>failed "
                                f"(exit code {exit_code})</span>, see the output")
         before, self._before = self._before, None
+        self.setup.set_running(False)
         if ok:
             # Compare with the levels from before the run
             self._other_runner.cancel()
             self._other_pending = None
             self._other = before
-            self._reload()
-        else:
+            if self._result is not None and self._same_folder(self._result.folder):
+                self._reload()
+            else:  # the first run of a site file, or another site file
+                self.open_folder(self._run_folder, keep_compare=before is not None)
+        elif self._result is not None:
             self._fill_settings()
             self._update_buttons()
 
@@ -1026,6 +1116,12 @@ class RunViewer(QMainWindow):
         self._on_stage_selected(_LEVELS.index(level))
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self.setup.dirty:
+            answer = QMessageBox.question(
+                self, "Close", "The site file has changes that are not saved. Close anyway?")
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
         if self._process is not None:
             answer = QMessageBox.question(
                 self, "Close", "A run is still running. Stop it and close?")
@@ -1055,10 +1151,12 @@ class _MainWindowHost(QObject):
         self.window.open_run_level(frame, source, site)
 
 
-def run_viewer(folder=None, compare=None) -> int:
+def run_viewer(folder=None, compare=None, site_file=None, setup_folder=None) -> int:
     """Start a Qt application with only the run viewer, compared with the
-    result folder ``compare`` if given. **Open in the GUI** opens the main
-    window. Returns the Qt exit code."""
+    result folder ``compare`` if given. Without ``folder`` the window shows
+    the site setup, with ``site_file`` open, or with ``setup_folder`` as the
+    folder for a new site. **Open in the GUI** opens the main window. Returns
+    the Qt exit code."""
     from diive.gui import _create_application
     from diive.gui import config, theme
     from diive.gui.widgets.worker import shutdown_process_pool
@@ -1066,7 +1164,12 @@ def run_viewer(folder=None, compare=None) -> int:
     app.aboutToQuit.connect(shutdown_process_pool)
     theme.manager.load_dict(config.load_config().get("theme", {}))
     theme.manager.apply()
-    window = RunViewer(folder, compare=compare)
+    window = RunViewer(folder, compare=compare, site_file=site_file,
+                       setup_folder=setup_folder)
+    screen = window.screen()
+    if screen is not None:  # the window fits the work area
+        avail = screen.availableGeometry()
+        window.resize(min(window.width(), avail.width()), min(window.height(), avail.height()))
     host = _MainWindowHost(window)
     window.openInGui.connect(host.open_data)
     window.show()

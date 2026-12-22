@@ -1243,6 +1243,37 @@ of each product per time resolution, the report panel the full selection.
 > flags). The bundled CH-DAV example is a processed product and won't run the chain,
 > so load a level-1 EC dataset.
 
+### Site setup (run viewer)
+
+Make a new site, fill in its site file, check it and run it, without a text editor.
+The site setup is a page of the run viewer. Open it with `diive fluxchain view` (no
+argument, a site file, or a folder without a result). On the result page of the run
+viewer, **Site setup** opens the site file of the run.
+
+1. Click **New site**, select a folder and type the site ID. The site setup writes the
+   site file, `decisions.toml` and `README.md`, as `diive fluxchain setup` does. To
+   change a site file that you have, click **Open site file**.
+2. **Site**: type the latitude, the longitude and the UTC offset.
+3. **Input**: click **Add files** (or **Add pattern** for a glob pattern) and select
+   the filetype. The site setup reads the files and shows the records, the period and
+   the number of columns. The columns then fill the boxes of the roles.
+4. **Roles**: select the column and the unit of each driver. With **Find the FLUXNET
+   names**, a role without a column uses its FLUXNET name (for example `TA_F` or
+   `TA_F_1_1_1`). **Found in the input** shows the column that the role uses.
+5. **Fluxes**: select a flux or click **Add flux**, then select the preset. The table
+   lists the settings by level, with the value in the site file (blue), the value of
+   the preset and the default value. Hold the pointer on a row to see what the setting
+   does and the value that the run uses. Double-click a value and type a TOML value,
+   for example `[0.1]`. An empty value removes the setting. Type in **Filter** to find
+   a setting.
+6. Click **Check**. The check is the same as `diive fluxchain check` and also works
+   before you save. Each problem shows in red next to its value. A problem of a setting
+   shows on its row. **Check output** shows the full text of the check.
+7. Click **Save**. Only the lines of the changed values change. The comments of the
+   site file stay.
+8. Select **Run until** and click **Save and run**. The run viewer runs the chain,
+   shows its output and then shows the result folder.
+
 ### USTAR detection
 
 Detect the friction-velocity (u\*) threshold on its own, without running the whole

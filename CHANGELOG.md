@@ -141,6 +141,9 @@ site, with source-area contour lines.*
 - **Open a level in the GUI from the run viewer:** **Open L3.2 in the GUI** gives the input data
   with the results up to the selected level to the main window of diive, with the site details
   of the run (`level_frame()`). With `diive fluxchain view`, the button opens a main window.
+- **Site setup in the run viewer:** `diive fluxchain view` without a result folder makes a new site,
+  fills in its site file (site, input files, roles, fluxes and their settings by level), checks it
+  with each problem next to its value, saves it with its comments and runs it (`siteedit`).
 - **Review queue:** `review_queue()` lists the periods and results of a chain run that need a
   decision (high QCF rejection, long gaps, a wide spread of the annual sums, years without a u*
   threshold), ranked by the number of records they affect. Each item gives the arguments for a

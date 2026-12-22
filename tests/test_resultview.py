@@ -167,8 +167,23 @@ class TestResultView(unittest.TestCase):
         self.assertEqual(main(['fluxchain', 'view', str(self.tmp / 'nope')]), 1)
         empty = self.tmp / 'empty2'
         empty.mkdir(exist_ok=True)
-        self.assertEqual(main(['fluxchain', 'view', str(empty)]), 1)
         self.assertEqual(main(['fluxchain', 'view', str(self.out), '--compare', str(empty)]), 1)
+
+    def test_view_command_opens_the_site_setup(self):
+        from unittest import mock
+        from diive.cli import main
+        empty = self.tmp / 'empty3'
+        empty.mkdir(exist_ok=True)
+        with mock.patch('diive.gui.runviewer.run_viewer', return_value=0) as viewer:
+            self.assertEqual(main(['fluxchain', 'view', str(empty)]), 0)
+            viewer.assert_called_with(site_file=None, setup_folder=empty.resolve())
+            self.assertEqual(main(['fluxchain', 'view']), 0)
+            viewer.assert_called_with(site_file=None, setup_folder=None)
+            self.assertEqual(main(['fluxchain', 'view', self.result.site_file]), 0)
+            viewer.assert_called_with(site_file=Path(self.result.site_file).resolve(),
+                                      setup_folder=None)
+            self.assertEqual(main(['fluxchain', 'view', str(self.out)]), 0)
+            viewer.assert_called_with(self.out.resolve(), compare=None)
 
     def test_compare_views(self):
         from diive.flux.postprocessingchain.resultview import (compare_views, load_flux,
