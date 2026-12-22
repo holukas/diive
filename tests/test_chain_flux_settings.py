@@ -1,9 +1,10 @@
 """Tests for settings of the flux chain that depend on the flux: partitioning only for
-CO2 (L493)."""
+CO2 (L493), the random forest limits (L494)."""
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from test_run_chain_level import _config, _eddypro_input
 
@@ -81,6 +82,21 @@ class TestPartitioningOnlyCO2(unittest.TestCase):
             self.assertEqual(records(), before)
             with self.assertRaisesRegex(ValueError, 'LE: the settings do not run L4.2'):
                 run_site(site, outdir=out, figures=False, level='L4.2', fluxes=['LE'])
+
+
+class TestRandomForestLimits(unittest.TestCase):
+
+    def test_settings_reach_the_model(self):
+        import importlib
+        module = importlib.import_module('diive.flux.postprocessingchain.run_chain')
+        features = ['TA_1_1_1', 'SW_IN_1_1_1', 'VPD_kPa']
+        config = _config(gapfill_main=None, gapfill_rf=True, gapfilling_features=features,
+                         partition_method=None)
+        data = module.run_chain(_start(), config, until='L3.3')
+        with mock.patch.object(module, 'run_level41_rf', side_effect=lambda d, **kw: d) as rf:
+            module.run_chain_level(data, config, 'L4.1')
+        kwargs = rf.call_args.kwargs
+        self.assertEqual((kwargs['max_depth'], kwargs['shap_max_rows']), (15, 500))
 
 
 if __name__ == '__main__':

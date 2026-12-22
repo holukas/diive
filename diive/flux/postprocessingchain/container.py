@@ -437,7 +437,8 @@ class FluxConfig:
     method in the result, see :meth:`FluxLevelData.main_gapfill_method`."""
 
     gapfill_rf: bool = False
-    """Also run random forest gap-filling (L4.1) as an extra method."""
+    """Also run random forest gap-filling (L4.1) as an extra method, with trees
+    of at most 15 levels and SHAP values from at most 500 records."""
 
     gapfill_xgb: bool = False
     """Also run XGBoost gap-filling (L4.1) as an extra method. XGBoost is

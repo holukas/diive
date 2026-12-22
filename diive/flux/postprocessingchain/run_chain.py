@@ -44,6 +44,11 @@ from diive.flux.postprocessingchain.levels import (
 )
 
 
+#: Random forest settings of run_chain. The cost of the SHAP values goes with the rows and the
+#: leaves: with fully grown trees and all rows, one site-year takes hours. Depth 15 gave the same
+#: test scores as fully grown trees (CH-LAE 2024, L494).
+_RF_SETTINGS = {'max_depth': 15, 'shap_max_rows': 500}
+
 #: Levels of run_chain, in order (``until`` takes one of them).
 CHAIN_LEVELS = ('L2', 'L3.1', 'L3.2', 'L3.3', 'L4.1', 'L4.2')
 
@@ -215,11 +220,6 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
         info(f"run_chain: preset {preset!r}"
              + (f", user settings kept: {', '.join(kept)}" if kept else ""))
 
-    if config.gapfill_main is not None and config.gapfill_main not in _GAPFILL_FLAGS:
-        raise ValueError(f"gapfill_main must be one of {tuple(_GAPFILL_FLAGS)} or None, "
-                         f"got {config.gapfill_main!r}.")
-    if config.gapfill_main is not None:
-        config = dataclasses.replace(config, **{_GAPFILL_FLAGS[config.gapfill_main]: True})
     if _partition_flags(config) and _level_index(until) >= _level_index('L4.2'):
         from diive.flux.lowres.common import is_co2_flux
         if not is_co2_flux(config.fluxcol):
@@ -228,6 +228,11 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
                 f"Remove the setting(s) that turn it on: partition_method or the "
                 f"partition_* flags.")
 
+    if config.gapfill_main is not None and config.gapfill_main not in _GAPFILL_FLAGS:
+        raise ValueError(f"gapfill_main must be one of {tuple(_GAPFILL_FLAGS)} or None, "
+                         f"got {config.gapfill_main!r}.")
+    if config.gapfill_main is not None:
+        config = dataclasses.replace(config, **{_GAPFILL_FLAGS[config.gapfill_main]: True})
         if config.partition_gapfill_method is None:
             config = dataclasses.replace(config, partition_gapfill_method=config.gapfill_main)
 
@@ -705,7 +710,9 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
     ``config.gapfill_reduce_features``) — set to ``False`` for a diagnostic
     run with the raw engineered feature set. ``config.gapfill_xgb_wetnight``
     adds the XGBoost fill whose wet night gaps (``config.wetnight_wet``) come
-    from a Lloyd-Taylor model, with the same engineer. Model hyperparameters
+    from a Lloyd-Taylor model, with the same engineer. Random forest runs
+    with ``max_depth=15`` and calculates its SHAP values from at most 500
+    records (``shap_max_rows``), to limit the run time. Model hyperparameters
     (``n_estimators``, ``max_depth``, ...) and custom ``FeatureEngineer``
     configurations remain reachable only via the composable API.
 
@@ -996,6 +1003,7 @@ def _run_level41(data: FluxLevelData, config: FluxConfig, prep: dict) -> FluxLev
                 features=list(config.gapfilling_features),
                 engineer=engineer,
                 reduce_features=config.gapfill_reduce_features,
+                **_RF_SETTINGS,
             )
         if config.gapfill_xgb:
             data = run_level41_xgb(

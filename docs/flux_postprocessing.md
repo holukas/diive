@@ -243,9 +243,10 @@ XGBoost can also run as extra methods (`gapfill_mds`, `gapfill_rf`, `gapfill_xgb
 ## Level 4.1: gap-filling with XGBoost
 
 `run_level41_xgb` gives each year its own model for each USTAR scenario. `run_level41_rf` does the
-same with a random forest. The model of a year trains on that year and its two neighbouring
-years. The features are the meteorological drivers and features made from them (lags, rolling
-statistics, timestamp terms).
+same with a random forest. In `run_chain`, the random forest has trees of at most 15 levels and
+calculates its SHAP values from at most 500 records, to limit the run time. The model of a year
+trains on that year and its two neighbouring years. The features are the meteorological drivers and
+features made from them (lags, rolling statistics, timestamp terms).
 
 - **Feature selection.** SHAP values select the features. The model keeps a feature if it is
   clearly more important than a random variable. With `shared_features=True`, each scenario then
