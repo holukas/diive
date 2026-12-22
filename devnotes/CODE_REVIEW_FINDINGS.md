@@ -5142,3 +5142,11 @@ Dropped:
 - A14's "R2 conversion only if all scores negative": with neg-MSE scoring always, the check is redundant, not wrong (kept as a note in L459).
 
 Checked and found sound (summary): FFP `_upwind_slices` (at most 2 slices, wrap at north), block order keeping the reference summation, `n_jobs` independence, finite results over wide input ranges, codegen reproducing the tab bitwise. Wet-night flags, rename, year skip and monthly alignment. NegativeNights night labelling, sqrt(pi/2) SE factor, systematic term, `tested` rule and empty-plot path. Storage `_bridge_invalid` keeps the sum. `_gpp_vpd` diive mode changes only the 0/0 cells. VM97 vectorisation gives the same values. Blocked-CV tree selection and the shared test records. PartitioningNEE option checks. LatestRunner/WorkerRunner sequencing, ProcessLatestRunner shutdown. MainWindow writers rebind (pinned tabs stay frozen). No tab leaks over 58 menu tabs. The ML tab keeps picks across pushes. `resample_series_to_freq` middle-timestamp handling, GapFinder, GridAggregator labels, Histogram 'uniques' edges, `keep_daterange`. Every `FluxConfig` field is used in `run_chain`. Speed measured without a cheap parity-safe win: MDS 4 years 3.4 s ('oneflux') and 6.4-7.8 s ('diive'), PAS20 4 years 4.2 s. Tests run by A: test_footprint, test_plotting_footprint, test_qaqc, test_long_gaps, test_wetnight_gapfilling, test_tree_selection, 100 passed.
+
+# Round 23: flux chain CLI work (2026-12-22)
+
+Found while the FluxIT limits were added to Level 3.1 and Level 3.2 (side session, not a review).
+
+| ID | Tier | Finding | Where | Status |
+|---|---|---|---|---|
+| L492 | S2 | The level store does not save the new Level 3.1 settings `screen_storage_outliers` and `storage_interpolation_limit`. After a load, the run record and the run viewer show the storage outlier screen as off, also when the run used it. Reported by the FluxIT session, not reproduced here | `flux/postprocessingchain/levelstore.py`, `levels/level31.py` | [ ] open |

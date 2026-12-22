@@ -26,6 +26,10 @@ Overview:
    lower-only filtering
 10. Analysis tools: 10.1 aggregator, 10.2 volatility, 10.3 points of interest, 10.4 xAI,
     10.5 optimum range, 10.6 causal discovery
+11. Flux chain CLI, next steps: 11.1 FluxIT limits in the record and summary, 11.2 FluxIT steps
+    in the GUI tab, 11.3 storage of LE and H in the template, 11.4 SLE/SH limits from data,
+    11.5 full-year trial, 11.6 parity runs, 11.7 small CLI and GUI follow-ups, 11.8 CHANGELOG STE
+    pass, 11.9 docs build, 11.10 keep despite flag (parked)
 
 Bundles 6 to 10 are one line per GitHub issue. The detail is in the issue.
 
@@ -236,3 +240,55 @@ daily or finer.
 - 10.4 Expand xAI ([#403](https://github.com/holukas/diive/issues/403))
 - 10.5 Refine the optimum range ([#404](https://github.com/holukas/diive/issues/404))
 - 10.6 Optional causal-discovery layer in DriverAnalysis ([#424](https://github.com/holukas/diive/issues/424))
+
+## 11. Flux chain CLI: next steps
+
+**Bundle status:** collected on 2026-12-22 after the work on the site file, `diive fluxchain`,
+the level store, the run viewer, the review queue tab and the FluxIT limits. The bug of this work
+(Level 3.1 settings not saved in the level store) is L492 in `CODE_REVIEW_FINDINGS.md`.
+
+### 11.1 FluxIT limits in the record and summary
+The methods text and the level summary do not mention the flux limits of Level 3.2 or the storage
+outlier screen of Level 3.1 (`record.py`, `summary.py`).
+
+### 11.2 FluxIT steps in the GUI flux chain tab
+The flux chain tab does not show the flux limits or the storage outlier screen. The GUI tests were
+not run after this change.
+
+### 11.3 Storage of LE and H in the site template
+The energy-flux example in the site template still sets `set_storage_to_zero = true`. The storage
+term must be added to LE and H by default.
+
+### 11.4 SLE and SH limits from data
+The SLE and SH limits (-100 to 100 W m-2) are an estimate: FluxIT has no limits for these terms.
+Check them against the SLE and SH distributions of CH-DAV and CH-LAE.
+
+### 11.5 Full-year trial
+Run setup, check, run (also `--level` and `--step`), summary, export and view on a full year of
+CH-LAE. So far the workflow ran on one month of CH-AWS. Also measure the size of the result folder
+(random forest models are about 160 MB per year with 3 scenarios).
+
+### 11.6 Parity runs
+- Run the ONEFlux and REddyProc parity harnesses with the presets `oneflux-1.3.7` and
+  `reddyproc-1.3.4`, after #472 (XGBoost as the main gap-filling method).
+- Compare the ONEFlux `sparse_nights` case after the window counters in the partitioning ports.
+  It has no cached ONEFlux output yet.
+
+### 11.7 Small CLI and GUI follow-ups
+- MCP tool for `diive fluxchain export`.
+- Menu entry for the site setup in the main GUI window.
+- Field for `[init]` settings (for example `nighttime_threshold`) in the site setup form.
+- `set_flux_settings` (`site.py`) and `_field_docs` (`mcpserver.py`) could use `siteedit`.
+- Run viewer signal when a re-run ends, so the review queue tab reloads by itself (check if done).
+- Check the font of the grey default values in the run viewer settings table in the real app.
+- Harmonize the day/night thresholds of the diive mode
+  ([#477](https://github.com/holukas/diive/issues/477)).
+
+### 11.8 CHANGELOG STE pass
+Rewrite the 0.93.0 entries written before the STE rule in simplified technical English.
+
+### 11.9 Full docs build
+Run the docs build with the gallery before the release.
+
+### 11.10 Keep despite flag (parked)
+A decision type that keeps records a quality test would reject. Parked on 2026-12-22.
