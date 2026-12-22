@@ -69,8 +69,9 @@ Quality control and outliers:
 - **Decision log:** `DecisionLog` keeps manual QC decisions in a TOML file per site. A decision
   removes a period or sets it to a value, with variable, reason, author and date.
   `init_flux_data(decisions=...)` and the site file apply the decisions on every run. The flux
-  removals run as the first Level 3.2 test. A decision that matches no data gives a warning. The
-  record, the methods text and the report list the decisions
+  removals run as the first Level 3.2 test. A decision on a column also changes the columns that
+  the chain calculates from it, for example VPD in kPa from VPD in hPa. A decision that matches no
+  data gives a warning. The record, the methods text and the report list the decisions
   ([#465](https://github.com/holukas/diive/issues/465)).
 - **Review queue:** `review_queue()` lists the periods and results of a chain run that need a
   decision: high QCF rejection, long gaps, a wide spread of the annual sums and years without a
@@ -134,7 +135,8 @@ Flux chain setup and runs:
   resolution, the levels that will run and each missing setting or column. It also reports:
 
   - site values and chain settings out of range
-  - missing input columns of the Level 2 tests
+  - missing input columns of the Level 2 tests and a missing storage term
+  - a u\* filter for LE, ET, FH2O or H, which these fluxes do not have
   - the units in which diive reads the drivers that are not in `[roles]`
 
   `run_chain(until=...)`, `run_site(until=...)` and `diive fluxchain run --until L3.3` stop after
