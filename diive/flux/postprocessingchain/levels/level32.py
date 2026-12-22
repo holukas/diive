@@ -176,6 +176,46 @@ def _pooled_spread(value: pd.Series, days: int, min_values: int = 20) -> pd.Seri
     return pd.Series(out, index=value.index)
 
 
+#: FluxConfig fields of the Level 3.2 Hampel test of run_chain, and the Hampel parameter of each.
+_HAMPEL_CONFIG = {'outlier_window_length': 'window_length',
+                  'outlier_sigma_daytime': 'n_sigma_daytime',
+                  'outlier_sigma_nighttime': 'n_sigma_nighttime'}
+
+
+def level32_decision(data: FluxLevelData, config=None):
+    """How the Hampel test of Level 3.2 decided, record by record.
+
+    Runs the Hampel test of ``run_chain`` again on the series it tested, with
+    the same settings, and returns a
+    :class:`~diive.preprocessing.outlier_detection.hampeldecision.HampelDecision`:
+    the tested double differences, the band of each period, the iteration of
+    each rejection, and a plot of all of these. Records that the manual removal
+    test of the decision log removed are marked, not tested. Its
+    ``agrees_with_saved`` is False if the result is not the saved flag, for
+    example after a custom Level 3.2 detector with other settings.
+
+    Args:
+        data: Chain result after Level 3.2, for example from ``load_levels``.
+        config: The settings of the run: a ``FluxConfig``, or a dict with the
+            fields ``outlier_window_length``, ``outlier_sigma_daytime`` and
+            ``outlier_sigma_nighttime`` (other keys are ignored). A missing
+            field or None means the Hampel default, as in ``run_chain``.
+
+    Raises:
+        ValueError: If Level 3.2 did not run or has no Hampel test.
+    """
+    from diive.preprocessing.outlier_detection.hampeldecision import HampelDecision
+    if data.levels.level32 is None:
+        raise ValueError("Level 3.2 did not run.")
+    if config is None:
+        config = {}
+    elif not isinstance(config, dict):
+        config = {f: getattr(config, f) for f in _HAMPEL_CONFIG}
+    settings = {param: config[field] for field, param in _HAMPEL_CONFIG.items()
+                if config.get(field) is not None}
+    return HampelDecision.from_detector(data.levels.level32, **settings)
+
+
 def make_level32_detector(
         data: FluxLevelData,
 ) -> tuple[FluxLevelData, StepwiseOutlierDetection]:
@@ -398,3 +438,62 @@ def run_level32(
 
     final = replace(updated, levels=new_levels, level_ids=level_ids)
     return replace(final, added_columns=record_added_columns(final, idstr, pre_columns))
+
+
+#: Absolute limits of the flux without its storage term, as FluxIT and RFlux cleanFlux apply
+#: them before their outlier removal (out-of-range test): FC in umol m-2 s-1, LE and H in
+#: W m-2, TAU in kg m-1 s-2. The same for day and night. Other fluxes have none.
+FLUXIT_FLUX_LIMITS = {'FC': (-100.0, 70.0), 'LE': (-300.0, 1000.0), 'H': (-300.0, 1000.0),
+                      'TAU': (-7.0, 0.1)}
+
+
+def flag_flux_limits(
+        data: FluxLevelData,
+        outlier_detector: StepwiseOutlierDetection,
+) -> bool:
+    """Flag the records whose flux is outside the FluxIT limits, as the next test of Level 3.2.
+
+    The test reads the flux without its storage term (``data.meta.fluxcol``, e.g. FC), as
+    FluxIT does, and flags the same records in the series of the detector (e.g. NEE).
+    Values equal to a limit are kept. The limits are in :data:`FLUXIT_FLUX_LIMITS`. A flux
+    without limits there (e.g. FCH4, FN2O) is not tested. Call ``addflag()`` after it, as
+    after any test. ``run_chain`` runs it before the Hampel filter
+    (``FluxConfig.outlier_absolute_limits``).
+
+    Args:
+        data: Chain container after Level 3.1, the one the detector was built from.
+        outlier_detector: The Level-3.2 detector from :func:`make_level32_detector`.
+
+    Returns:
+        True if the flux has limits and the flag is pending, False if it has none.
+
+    Example::
+
+        data, sod = make_level32_detector(data)
+        if flag_flux_limits(data, sod):
+            sod.addflag()
+        sod.flag_outliers_hampel_test()
+        sod.addflag()
+        data = run_level32(data, outlier_detector=sod)
+    """
+    from diive.preprocessing.outlier_detection.absolutelimits import AbsoluteLimits
+
+    fluxcol = data.meta.fluxcol
+    limits = FLUXIT_FLUX_LIMITS.get(fluxcol)
+    if limits is None:
+        info(f"Level 3.2: no absolute limits for {fluxcol} (FluxIT has limits for "
+             f"{', '.join(FLUXIT_FLUX_LIMITS)} only)")
+        return False
+    sod = outlier_detector
+    target = sod.series_hires_cleaned
+    flux = sod._like_series(data.full_df[fluxcol], 'fluxcol').reindex(target.index)
+    lo, hi = limits
+    # Named like the series of the detector, so the flag is named as its own tests are.
+    test = AbsoluteLimits(series=flux.rename(target.name), minval=lo, maxval=hi,
+                          idstr=sod.idstr, verbose=False)
+    test.calc(repeat=False)
+    flag = test.get_flag()
+    sod.set_pending_flag(flag)
+    info(f"Level 3.2: {int((flag == 2).sum()):,} record(s) with {fluxcol} outside {lo:g} to "
+         f"{hi:g} (absolute limits of FluxIT)")
+    return True

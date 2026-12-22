@@ -77,6 +77,12 @@ convention = "fluxnet"
 # Name a column and its unit. The chain converts the unit.
 # vpd_f = {{ column = "VPD_EP", unit = "hPa" }}
 
+# Optional: what the result folder keeps.
+# [output]
+# Do not save the trained gap-filling models of L4.1 (random forest models
+# are large). The results do not change. Default true.
+# save_models = false
+
 # One table per flux, named after the flux column.
 [flux.FC]
 # Preset: "diive", "oneflux-1.3.7" or "reddyproc-1.3.4".
@@ -92,6 +98,14 @@ preset = "diive"
 # Limits of the Hampel outlier filter for day and night. Default 5.5.
 # outlier_sigma_daytime = 5.5
 # outlier_sigma_nighttime = 5.5
+# Do not remove the records outside the absolute flux limits of FluxIT
+# (FC -100 to 70 umol m-2 s-1, LE and H -300 to 1000 W m-2). Default true.
+# outlier_absolute_limits = false
+# Do not screen the storage term for outliers (range, 3 interquartile ranges
+# per time of day). Default true.
+# screen_storage_outliers = false
+# Largest gap for the linear interpolation of removed storage values.
+# storage_interpolation_limit = "2h"
 # Set the storage term to zero, for example without a storage measurement.
 # set_storage_to_zero = true
 # Column of the analyser signal strength, for the signal strength test.

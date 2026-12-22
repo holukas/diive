@@ -343,6 +343,13 @@ class FluxConfig:
     have a deliberate reason to choose a different nighttime threshold;
     see ``outlier_sigma_daytime`` for typical ranges."""
 
+    outlier_absolute_limits: bool = True
+    """Remove the records whose flux without storage term is outside the absolute
+    limits of FluxIT and RFlux cleanFlux, in Level 3.2 before the Hampel filter:
+    FC -100 to 70 umol m-2 s-1, LE and H -300 to 1000 W m-2, TAU -7 to 0.1
+    kg m-1 s-2. Other fluxes have no limits. See
+    :func:`~diive.flux.postprocessingchain.levels.level32.flag_flux_limits`."""
+
     gapfilling_features: list | None = None
     """Predictor column names for ML gap-filling (RF, XGBoost). Must exist in
     ``data.full_df``. Required when random forest or XGBoost runs (as the
@@ -386,6 +393,20 @@ class FluxConfig:
     """Boolean column in ``data.full_df``, True where the concentration reading
     is valid. Needs ``storage_concentration_col``. ``concentration_valid`` in
     :func:`run_level31`."""
+
+    screen_storage_outliers: bool = True
+    """Screen the storage term of FC, LE and H before it is added, as FluxIT and
+    RFlux cleanFlux screen the CO2 storage term: remove values outside the
+    plausible range (SC -100 to 70 umol m-2 s-1, SLE and SH -100 to 100 W m-2) and
+    values more than 3 interquartile ranges beyond the hinges of their time of day,
+    then interpolate them (see ``storage_interpolation_limit``). See
+    :func:`run_level31`."""
+
+    storage_interpolation_limit: str | None = '2h'
+    """Largest time between the two valid neighbours of a storage value that the
+    outlier screen removed, for its linear interpolation. Removed values that are
+    not interpolated are filled with the rolling median. None gives no limit, as
+    FluxIT."""
 
     outlier_window_length: int | None = None
     """Hampel filter rolling window length override, **expressed as a record

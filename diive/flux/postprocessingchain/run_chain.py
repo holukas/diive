@@ -22,6 +22,7 @@ from diive.flux.postprocessingchain.container import (
     FluxLevelData,
 )
 from diive.flux.postprocessingchain.levels import (
+    flag_flux_limits,
     make_level32_detector,
     run_level2,
     run_level31,
@@ -71,8 +72,10 @@ _CONFIG_FIELDS_BY_LEVEL: dict[str, tuple[str, ...]] = {
     'L2': ('fluxcol', 'level2_test_settings', 'signal_strength_col'),
     'L3.1': ('set_storage_to_zero', 'gapfill_storage_term', 'storage_col',
              'screen_storage_term', 'storage_screening', 'storage_concentration_col',
-             'storage_restart_screening', 'storage_concentration_valid'),
-    'L3.2': ('outlier_window_length', 'outlier_sigma_daytime', 'outlier_sigma_nighttime'),
+             'storage_restart_screening', 'storage_concentration_valid',
+             'screen_storage_outliers', 'storage_interpolation_limit'),
+    'L3.2': ('outlier_window_length', 'outlier_sigma_daytime', 'outlier_sigma_nighttime',
+             'outlier_absolute_limits'),
     'L3.3': ('ustar_detection_mode', 'ustar_thresholds', 'ustar_labels',
              'ustar_bootstrap_ta_col', 'ustar_bootstrap_swin_col',
              'ustar_bootstrap_detection_mode', 'ustar_bootstrap_n_iter',
@@ -139,10 +142,22 @@ def _invalid_values(config: FluxConfig, stop: int) -> list[str]:
     import math
     import numbers
 
+    import pandas as pd
+
     def number(v) -> bool:
         return isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v)
 
     out = []
+    if stop >= _level_index('L3.1'):
+        v = config.storage_interpolation_limit
+        if v is not None:
+            try:
+                ok = isinstance(v, str) and pd.Timedelta(v) > pd.Timedelta(0)
+            except ValueError:
+                ok = False
+            if not ok:
+                out.append(f"storage_interpolation_limit={v!r} (must be a duration such as "
+                           f"'2h', or None)")
     if stop >= _level_index('L3.2'):
         for name in ('outlier_sigma_daytime', 'outlier_sigma_nighttime'):
             v = getattr(config, name)
@@ -620,8 +635,10 @@ def run_chain(data: FluxLevelData, config: FluxConfig, *,
     and restart screening (``storage_concentration_col``) fields.
 
     *Level-3.2 (outlier detection)* — **unconditional in ``run_chain``**
-    because L3.3 USTAR filtering depends on outlier-screened data. Uses a
-    single Hampel filter that ships its own sensible defaults
+    because L3.3 USTAR filtering depends on outlier-screened data. First
+    removes the records whose flux without storage term is outside the
+    absolute limits of FluxIT (``config.outlier_absolute_limits``, FC, LE, H
+    and TAU only). Then uses a single Hampel filter that ships its own sensible defaults
     (``window_length=48*13`` records = 13 days at 30-min sampling,
     Papale 2006; ``n_sigma_daytime=n_sigma_nighttime=5.5``;
     ``use_differencing=True``; ``separate_day_night=True``;
@@ -863,6 +880,8 @@ def _run_level(data: FluxLevelData, level: str, prep: dict) -> FluxLevelData:
             concentration_col=config.storage_concentration_col,
             restart_screening=config.storage_restart_screening,
             concentration_valid=config.storage_concentration_valid,
+            screen_storage_outliers=config.screen_storage_outliers,
+            storage_interpolation_limit=config.storage_interpolation_limit,
         )
 
     if level == 'L3.2':
@@ -884,6 +903,9 @@ def _run_level(data: FluxLevelData, level: str, prep: dict) -> FluxLevelData:
             hampel_kwargs['n_sigma_nighttime'] = config.outlier_sigma_nighttime
 
         data, sod = make_level32_detector(data)
+        # The absolute limits of FluxIT come first, on the flux without storage term.
+        if config.outlier_absolute_limits and flag_flux_limits(data, sod):
+            sod.addflag()
         sod.flag_outliers_hampel_test(**hampel_kwargs)
         sod.addflag()
         return run_level32(data, outlier_detector=sod)

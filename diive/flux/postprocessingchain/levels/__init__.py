@@ -26,7 +26,8 @@ from diive.flux.postprocessingchain.levels.level31 import (
     run_level31,
 )
 from diive.flux.postprocessingchain.levels.level32 import (
-    make_level32_detector, nighttime_uncertainty, run_level32,
+    FLUXIT_FLUX_LIMITS, flag_flux_limits, level32_decision, make_level32_detector,
+    nighttime_uncertainty, run_level32,
 )
 from diive.flux.postprocessingchain.levels.level33 import (
     run_level33_constant_ustar,
@@ -60,6 +61,9 @@ __all__ = [
     'level2_test_inputs',
     'run_level31',
     'level31_storage_col',
+    'FLUXIT_FLUX_LIMITS',
+    'flag_flux_limits',
+    'level32_decision',
     'make_level32_detector',
     'nighttime_uncertainty',
     'run_level32',

@@ -20,6 +20,24 @@ from diive.core.funcs.funcs import validate_id_string
 from diive.core.plotting.heatmap_datetime import HeatmapDateTime
 from diive.core.utils.console import detail, info, rule, warn
 
+#: Plausible range of the storage term of each flux, for ``screen_storage_outliers``.
+#: SC (umol m-2 s-1) as RFlux cleanFlux and FluxIT. SLE and SH (W m-2) are diive's own: a
+#: 5 K change of the air temperature or a 2 g kg-1 change of the specific humidity in
+#: 30 min, below a sensor 30 m high, gives about 100 W m-2.
+STORAGE_LIMITS = {'FC': (-100.0, 70.0), 'LE': (-100.0, 100.0), 'H': (-100.0, 100.0)}
+
+
+def _hinges(x) -> tuple[float, float]:
+    """Lower and upper hinge of the values ``x`` (Tukey, as R ``fivenum`` and ``boxplot.stats``):
+    the medians of the lower and upper half, not quantiles."""
+    import numpy as np
+    x = np.sort(np.asarray(x, dtype=float))
+    n = x.size
+    n4 = np.floor((n + 3) / 2.0) / 2.0
+    d = np.array([n4, n + 1 - n4])
+    h = 0.5 * (x[np.floor(d).astype(int) - 1] + x[np.ceil(d).astype(int) - 1])
+    return float(h[0]), float(h[1])
+
 
 class FluxStorageCorrectionSinglePointEddyPro:
     """Add a storage correction term to eddy covariance flux measurements.
@@ -49,7 +67,9 @@ class FluxStorageCorrectionSinglePointEddyPro:
                  storage_screening: dict | None = None,
                  concentration_col: str | None = None,
                  restart_screening: dict | None = None,
-                 concentration_valid: str | pd.Series | None = None):
+                 concentration_valid: str | pd.Series | None = None,
+                 screen_storage_outliers: bool = False,
+                 storage_outlier_screening: dict | None = None):
         """Initialize the storage corrector.
 
         Args:
@@ -130,6 +150,24 @@ class FluxStorageCorrectionSinglePointEddyPro:
                 ppm too high and return to the real concentration only after the gap; the
                 return would count as a one-sided storage flux. Records without a value in
                 the mask count as valid. Needs ``concentration_col``. Default None.
+            screen_storage_outliers: If True, screen the storage term as RFlux cleanFlux and
+                FluxIT screen the CO2 storage term, before it is added to the flux. First,
+                values outside the plausible range of the storage term are removed
+                (``STORAGE_LIMITS``: SC -100 to 70 umol m-2 s-1, SLE and SH -100 to 100
+                W m-2). Second, values more than ``iqr_factor`` (3) interquartile ranges below
+                the lower or above the upper hinge of all values at the same time of day are
+                removed (the hinges as in R ``boxplot.stats``). Third, each removed value is
+                linearly interpolated from the nearest values before and after it, if these two
+                are at most ``interpolation_limit`` ('2h') apart (flag 4). The others are filled
+                with the rolling median (flag 5), or stay missing without
+                ``gapfill_storage_term``. Values missing in the input are not interpolated.
+                Unlike FluxIT, the interpolation has a limit and the screen also runs for SLE
+                and SH. Only for FC, LE and H, unless ``storage_outlier_screening`` gives
+                ``limits``. Runs after the restart screening and before the spike screening
+                (``screen_storage_term``). Default False.
+            storage_outlier_screening: Settings that replace the defaults above, e.g.
+                ``{'limits': (-50, 50)}``, ``{'iqr_factor': 4}`` or
+                ``{'interpolation_limit': None}`` (no limit, as FluxIT).
 
         Attributes:
             results: DataFrame with corrected flux and gap-filling info.
@@ -137,7 +175,13 @@ class FluxStorageCorrectionSinglePointEddyPro:
             gapfilled_strgcol: Name of the gap-filled storage column (if enabled).
             flag_isgapfilled: Flag column (0=original, 1=gap-filled because missing,
                 2=replaced by the screening with the mean of its block, 3=discarded after an
-                analyser restart and gap-filled).
+                analyser restart and gap-filled, 4=removed by the outlier screen and
+                interpolated, 5=removed by the outlier screen and gap-filled).
+            storage_out_of_range_: Timestamps of the storage values outside the plausible
+                range (``screen_storage_outliers``).
+            storage_iqr_outliers_: Timestamps of the storage values beyond the interquartile
+                range test.
+            storage_interpolated_: Timestamps of the removed values that were interpolated.
             storage_outliers_: Timestamps of the spikes the screening found.
             storage_replaced_: Timestamps of the values it replaced: the spikes and one
                 record on either side.
@@ -219,6 +263,24 @@ class FluxStorageCorrectionSinglePointEddyPro:
         self.storage_invalid_ = pd.DatetimeIndex([])
         self._bridged = pd.Series(dtype=float)
 
+        outlier_screening = {'iqr_factor': 3.0, 'interpolation_limit': '2h',
+                             **(storage_outlier_screening or {})}
+        if outlier_screening.get('limits') is None:
+            outlier_screening['limits'] = STORAGE_LIMITS.get(self.fluxcol)
+        if outlier_screening['limits'] is not None:
+            lo, hi = outlier_screening['limits']
+            outlier_screening['limits'] = (float(lo), float(hi))
+        self.storage_outlier_screening = outlier_screening
+        self.screen_storage_outliers = bool(screen_storage_outliers) and not set_storage_to_zero
+        if self.screen_storage_outliers and outlier_screening['limits'] is None:
+            info(f"No outlier screen of the storage term for {self.fluxcol}: it has no range "
+                 f"in STORAGE_LIMITS. Give 'limits' in storage_outlier_screening to screen it.")
+            self.screen_storage_outliers = False
+        self.storage_out_of_range_ = pd.DatetimeIndex([])
+        self.storage_iqr_outliers_ = pd.DatetimeIndex([])
+        self.storage_interpolated_ = pd.DatetimeIndex([])
+        self._outlier_screened = None
+
         # Name of gapfilled storage column and its flag
         self.gapfilled_strgcol = None
         # self.gapfilled_strgcol = f"{self.strgcol}_gfRF{self.idstr}"
@@ -265,6 +327,8 @@ class FluxStorageCorrectionSinglePointEddyPro:
         if not self.set_storage_to_zero:
             if self.concentration_col is not None:
                 self._screen_restarts()
+            if self.screen_storage_outliers:
+                self._screen_storage_outliers()
             if self.screen_storage_term:
                 self._screen_storage_term()
             # Gap-fill storage term
@@ -276,8 +340,12 @@ class FluxStorageCorrectionSinglePointEddyPro:
                 self._results[self.flux_corrected_col] = self._results[self.fluxcol].add(
                     self._results[self.gapfilled_strgcol])
             else:
-                # Add original (non-gapfilled) storage term to flux, this can result in NaNs
-                self._results[self.flux_corrected_col] = self._results[self.fluxcol].add(self._results[self.strgcol])
+                # Add original (non-gapfilled) storage term to flux, this can result in NaNs.
+                # After the outlier screen: the screened term, removed values that were not
+                # interpolated are missing.
+                strg = (self._outlier_screened if self._outlier_screened is not None
+                        else self._results[self.strgcol])
+                self._results[self.flux_corrected_col] = self._results[self.fluxcol].add(strg)
         else:
             # Add custom, constant storage value to all fluxes
             self._results[self.flux_corrected_col] = self._results[self.fluxcol].add(0)
@@ -331,6 +399,11 @@ class FluxStorageCorrectionSinglePointEddyPro:
                 n_spikes = int(fluxavailable.index.isin(self.storage_outliers_).sum())
                 info(f"Screening: {n_spikes:,} storage spike(s) at measured fluxes, {n_screened:,} "
                      f"value(s) replaced by the mean of their block")
+            if self.screen_storage_outliers:
+                n_interp = int((fluxavailable[self.flag_isgapfilled] == 4).sum())
+                n_filled = int((fluxavailable[self.flag_isgapfilled] == 5).sum())
+                info(f"Outlier screen: {n_interp + n_filled:,} value(s) removed at measured fluxes, "
+                     f"{n_interp:,} interpolated, {n_filled:,} filled with the rolling median")
             if self.concentration_col is not None:
                 n_discarded = int((fluxavailable[self.flag_isgapfilled] == 3).sum())
                 info(f"Restarts: {n_discarded:,} storage value(s) at measured fluxes discarded "
@@ -398,9 +471,75 @@ class FluxStorageCorrectionSinglePointEddyPro:
              f"measured storage values)")
 
     def _measured_storage(self) -> pd.Series:
-        """The measured storage term without the values discarded after analyser restarts."""
+        """The measured storage term without the values discarded after analyser restarts.
+
+        After the outlier screen: without the values it removed, with the interpolated ones.
+        """
+        if self._outlier_screened is not None:
+            return self._outlier_screened.copy()
         strg = self._results[self.strgcol]
         return strg.where(~strg.index.isin(self.storage_discarded_))
+
+    def _screen_storage_outliers(self) -> None:
+        """Remove storage values outside the plausible range and beyond the interquartile range
+        test of their time of day, and interpolate them where the valid neighbours are close.
+
+        RFlux cleanFlux and FluxIT (``screen_storage``) screen the CO2 storage term this way.
+        The hinges are computed from the values within the range. The result is the storage
+        term that the later steps use (``_measured_storage``). The original storage column in
+        the results keeps the measured values.
+        """
+        import numpy as np
+        s = self.storage_outlier_screening
+        self._outlier_screened = None  # a second run starts from the measured values
+        strg = self._measured_storage()
+        lo, hi = s['limits']
+        out_of_range = (strg < lo) | (strg > hi)
+        x = strg.where(~out_of_range)
+        # The time of day of each record: the groups of cleanFlux's per-half-hour boxplots.
+        valid = x.dropna()
+        tod = valid.index.hour * 60 + valid.index.minute
+        beyond = pd.Series(False, index=x.index)
+        f = float(s['iqr_factor'])
+        for _, g in valid.groupby(tod):
+            lower, upper = _hinges(g.to_numpy())
+            iqr = upper - lower
+            beyond.loc[g.index] = ((g < lower - f * iqr) | (g > upper + f * iqr)).to_numpy()
+        x = x.where(~beyond)
+        removed = (out_of_range | beyond).to_numpy()
+
+        # Linear interpolation in time between the nearest valid values before and after.
+        valid = x.dropna()
+        interpolated = np.zeros(len(x), dtype=bool)
+        if len(valid) >= 2 and removed.any():
+            vt = valid.index.to_numpy().astype('datetime64[ns]').astype(np.int64)
+            vv = valid.to_numpy(dtype=float)
+            pos = np.flatnonzero(removed)
+            rt = x.index.to_numpy()[pos].astype('datetime64[ns]').astype(np.int64)
+            nxt = np.searchsorted(vt, rt)
+            inside = (nxt > 0) & (nxt < len(vt))
+            pos, rt, nxt = pos[inside], rt[inside], nxt[inside]
+            t0, t1 = vt[nxt - 1], vt[nxt]
+            if s['interpolation_limit'] is not None:
+                close = (t1 - t0) <= pd.Timedelta(s['interpolation_limit']).value
+                pos, rt, t0, t1, nxt = pos[close], rt[close], t0[close], t1[close], nxt[close]
+            v0, v1 = vv[nxt - 1], vv[nxt]
+            values = x.to_numpy(dtype=float).copy()
+            values[pos] = v0 + (v1 - v0) * (rt - t0) / (t1 - t0)
+            x = pd.Series(values, index=x.index, name=x.name)
+            interpolated[pos] = True
+
+        self.storage_out_of_range_ = x.index[out_of_range.to_numpy()]
+        self.storage_iqr_outliers_ = x.index[beyond.to_numpy()]
+        self.storage_interpolated_ = x.index[interpolated]
+        self._outlier_screened = x
+        limit = s['interpolation_limit']
+        n_removed = int(removed.sum())
+        info(f"Storage term {self.strgcol}: {len(self.storage_out_of_range_):,} value(s) outside "
+             f"{lo:g} to {hi:g}, {len(self.storage_iqr_outliers_):,} beyond {f:g} interquartile "
+             f"ranges of their time of day removed; {int(interpolated.sum()):,} interpolated"
+             f"{f' (neighbours at most {limit} apart)' if limit is not None else ''}, "
+             f"{n_removed - int(interpolated.sum()):,} left to the gap-filling")
 
     def _screen_restarts(self) -> None:
         """Find the storage values after a gap in the concentration, until the analyser recovered,
@@ -536,6 +675,8 @@ class FluxStorageCorrectionSinglePointEddyPro:
         - ``replaced``: number of values replaced there (the spikes and their neighbours).
         - ``restarts``, ``discarded``: number of analyser restarts with a transient, and of
           storage values discarded after them at measured fluxes (with a ``concentration_col``).
+        - ``outliers``, ``interpolated``: number of values the outlier screen removed at measured
+          fluxes, and how many of them were interpolated (``screen_storage_outliers``).
         - ``spikes_negative``: share of the spikes below zero. Real storage spikes have both
           signs; a large negative share in the morning hints at the real morning release being
           cut.
@@ -546,8 +687,8 @@ class FluxStorageCorrectionSinglePointEddyPro:
         - ``daily_abs_median_unscreened``, ``daily_abs_median_used``: median of the absolute
           daily sums, times ``gain``. Lower means the daily balance improved.
 
-        Needs ``screen_storage_term=True`` or a ``concentration_col``, and a finished
-        ``storage_correction()``.
+        Needs ``screen_storage_term=True``, ``screen_storage_outliers=True`` or a
+        ``concentration_col``, and a finished ``storage_correction()``.
         """
         d = self._screening_frame()
         spikes = d['spike']
@@ -559,6 +700,8 @@ class FluxStorageCorrectionSinglePointEddyPro:
             'replaced': int(d['replaced'].sum()),
             'restarts': len(self.storage_restarts_),
             'discarded': int(d['discarded'].sum()),
+            'outliers': int(d['outlier'].sum()),
+            'interpolated': int(d['interpolated'].sum()),
             'spikes_negative': float((d.loc[spikes, 'unscreened'] < 0).mean()) if spikes.any() else float('nan'),
             'sum_unscreened': float(d['unscreened'].sum() * gain),
             'sum_used': float(d['used'].sum() * gain),
@@ -569,10 +712,11 @@ class FluxStorageCorrectionSinglePointEddyPro:
     def _screening_frame(self) -> DataFrame:
         """Storage term at the records with a measured flux: unscreened, used, replaced, discarded
         after a restart, spikes."""
-        screened = self.screen_storage_term or self.concentration_col is not None
+        screened = (self.screen_storage_term or self.screen_storage_outliers
+                    or self.concentration_col is not None)
         if not screened or self.gapfilled_strgcol is None:
-            raise RuntimeError("Needs screen_storage_term=True or a concentration_col, and "
-                               "storage_correction() first.")
+            raise RuntimeError("Needs screen_storage_term=True, screen_storage_outliers=True or a "
+                               "concentration_col, and storage_correction() first.")
         r = self.results
         r = r[r[self.fluxcol].notna()]
         flag = r[self.flag_isgapfilled]
@@ -580,7 +724,8 @@ class FluxStorageCorrectionSinglePointEddyPro:
         unscreened = r[self.gapfilled_strgcol].where(flag < 2, r[self.strgcol])
         return DataFrame({'unscreened': unscreened, 'used': r[self.gapfilled_strgcol],
                           'replaced': flag == 2, 'discarded': flag == 3,
-                          'spike': r.index.isin(self.storage_outliers_)})
+                          'spike': r.index.isin(self.storage_outliers_),
+                          'outlier': flag.isin([4, 5]), 'interpolated': flag == 4})
 
     def plot_screening(self, gain: float = 1.0, units: str = '', showplot: bool = True):
         """Check the screened and filled storage term in three panels.
@@ -767,6 +912,13 @@ class FluxStorageCorrectionSinglePointEddyPro:
                  f"gap-filled by rolling median (fewer than 3 valid storage values within "
                  f"reach); set to 0 so every flux value still carries a storage term.")
 
+        # Values the outlier screen removed: interpolated (4) or filled like missing values (5).
+        # A value the spike screening replaced afterwards keeps its flag 2.
+        flag = gapfilled_df[self.flag_isgapfilled]
+        removed = gapfilled_df.index.isin(self.storage_out_of_range_.union(self.storage_iqr_outliers_))
+        interpolated = gapfilled_df.index.isin(self.storage_interpolated_)
+        gapfilled_df.loc[interpolated & (flag == 0).to_numpy(), self.flag_isgapfilled] = 4
+        gapfilled_df.loc[removed & ~interpolated & (flag == 1).to_numpy(), self.flag_isgapfilled] = 5
         # Filled like missing values, but marked: a measured value was discarded after a restart.
         gapfilled_df.loc[gapfilled_df.index.isin(self.storage_discarded_), self.flag_isgapfilled] = 3
         gapfilled_df = gapfilled_df[[self.gapfilled_strgcol, self.flag_isgapfilled]].copy()

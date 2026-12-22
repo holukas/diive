@@ -62,6 +62,8 @@ def run_level31(
         concentration_col: str | None = None,
         restart_screening: dict | None = None,
         concentration_valid: str | pd.Series | None = None,
+        screen_storage_outliers: bool = True,
+        storage_interpolation_limit: str | None = '2h',
 ) -> FluxLevelData:
     """
     Level-3.1: Apply single-point storage correction and compute the L3.1 QCF.
@@ -88,7 +90,8 @@ def run_level31(
     ``gapfill_storage_term=True`` is **informational only** (0 = storage was
     measured, 1 = storage was gap-filled with a rolling median, 2 = the screening
     replaced a spike block by its mean, 3 = discarded after an analyser restart
-    and gap-filled); it does
+    and gap-filled, 4 = removed by the outlier screen and interpolated, 5 = removed
+    by the outlier screen and gap-filled); it does
     *not* end in ``_TEST`` and is therefore deliberately ignored by
     ``FlagQCF``. Whether a record's storage term was measured or filled is
     not a quality criterion — users who care about provenance read the
@@ -138,6 +141,17 @@ def run_level31(
             values that use them are discarded and filled (flag 3). For readings known to be
             wrong, e.g. an open-path analyser with a wet or blocked optical path. Needs
             ``concentration_col``. Default None.
+        screen_storage_outliers: Screen the storage term of FC, LE and H before it is
+            added, as RFlux cleanFlux and FluxIT screen the CO2 storage term. Values outside
+            the plausible range (SC -100 to 70 umol m-2 s-1, SLE and SH -100 to 100 W m-2)
+            and values more than 3 interquartile ranges beyond the hinges of their time of
+            day are removed. Each removed value is linearly interpolated where its valid
+            neighbours are at most ``storage_interpolation_limit`` apart, the others are
+            filled with the rolling median (or stay missing without
+            ``gapfill_storage_term``). Other fluxes are not screened. Default True.
+        storage_interpolation_limit: Largest time between the two valid neighbours of a
+            removed storage value for the linear interpolation, e.g. ``'2h'``. None gives no
+            limit, as FluxIT. Default ``'2h'``.
 
     Returns:
         Updated FluxLevelData; see the field list above for what is populated.
@@ -169,6 +183,8 @@ def run_level31(
         concentration_col=concentration_col,
         restart_screening=restart_screening,
         concentration_valid=concentration_valid,
+        screen_storage_outliers=screen_storage_outliers,
+        storage_outlier_screening={'interpolation_limit': storage_interpolation_limit},
     )
     level31.storage_correction()
 
