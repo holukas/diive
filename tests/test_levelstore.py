@@ -275,6 +275,52 @@ class TestLevelStore(_Compare):
         with self.assertRaises(FileNotFoundError):
             load_levels(folder, until='L3.3')
 
+    def test_start_data_from_shared_table(self):
+        """Without init.parquet the levels are the same, read from the table with the results."""
+        import shutil
+        from diive.flux.postprocessingchain.levelstore import keep_start, load_levels, share_start
+        folder, table = self.tmp / 'shared' / 'chain' / 'FC', self.tmp / 'shared' / 'data.parquet'
+        shutil.copytree(self.live_folder, folder)
+        init = folder / 'init.parquet'
+        live = self.live['L3.3']
+        before = load_levels(folder)
+
+        # A table without the same start data is not used
+        self.assertEqual(share_start([folder], table), [])  # no file
+        live.full_df.drop(columns='TA_1_1_1').to_parquet(table)
+        self.assertEqual(share_start([folder], table), [])
+        live.full_df.assign(TA_1_1_1=live.full_df['TA_1_1_1'] + 1).to_parquet(table)
+        self.assertEqual(share_start([folder], table), [])
+        live.full_df.rename_axis('OTHER').to_parquet(table)
+        self.assertEqual(share_start([folder], table), [])
+        self.assertTrue(init.is_file())
+
+        # Other columns and another column order do not matter
+        both = pd.concat([live.fpc_df[live.added_columns['L2']], live.full_df], axis=1)
+        both[both.columns[::-1]].to_parquet(table)
+        self.assertEqual(share_start([folder], table), [folder])
+        self.assertFalse(init.is_file())
+        self.assertEqual(share_start([folder], table), [folder])  # again: no change
+        loaded = load_levels(folder)
+        self.assert_same_data(loaded, before)
+        assert_frame_equal(loaded.full_df, before.full_df, check_exact=True, check_freq=True)
+        self.assertEqual(loaded.full_df.attrs, before.full_df.attrs)
+        # The result folder can move
+        shutil.move(self.tmp / 'shared', self.tmp / 'moved')
+        folder, table = self.tmp / 'moved' / 'chain' / 'FC', self.tmp / 'moved' / 'data.parquet'
+        self.assert_same_data(load_levels(folder), before)
+
+        # The table changed: a clear error, or the start data that the caller has
+        live.full_df.assign(TA_1_1_1=0.0).to_parquet(table)
+        with self.assertRaisesRegex(ValueError, 'no longer has the start data'):
+            load_levels(folder)
+        with self.assertRaisesRegex(ValueError, 'no longer has the start data'):
+            load_levels(folder, start=live.full_df.assign(TA_1_1_1=0.0))
+        self.assert_same_data(load_levels(folder, start=live.full_df), before)
+        keep_start(folder, live.full_df)
+        self.assertTrue((folder / 'init.parquet').is_file())
+        self.assert_same_data(load_levels(folder), before)
+
     def test_errors(self):
         from diive.flux.postprocessingchain.levelstore import save_level
         with self.assertRaisesRegex(ValueError, 'cannot be saved'):

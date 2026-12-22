@@ -10,7 +10,7 @@ The chain can then continue later, in another process, with the same numbers
 as one full run. Folder layout (one folder per flux)::
 
     <folder>/
-      init.parquet     # full_df after init_flux_data
+      init.parquet     # full_df after init_flux_data (not if share_start removed it)
       init.json        # FluxMeta, start columns of fpc_df, time step, data hash
       L2/   data.parquet  state.json
       L3.1/ data.parquet  state.json
@@ -28,6 +28,15 @@ than once is saved once. Hidden columns start with ``__`` and are not part of
 (``add_driver``) are saved as hidden columns of the level that is saved next:
 the rebuilt objects of that level see them, so add a driver before the level
 runs. Compression is zstd.
+
+The start data can also be in a table outside the folder. ``diive fluxchain
+run`` writes the input columns to ``data.parquet`` of the result folder, so
+:func:`share_start` removes ``init.parquet`` of each flux after it made sure
+that this table gives the same start data. ``init.json`` then holds the path
+of the table, relative to the folder of the flux. Move or copy the result
+folder as a whole. :func:`keep_start` writes ``init.parquet`` again, before
+the table is replaced. ``load_levels`` compares the start data from the table
+with the hash in ``init.json``, so other columns can be added to the table.
 
 ``state.json`` holds the level, the diive version, the time of the save, the
 column lists and the settings and small results of the level objects.
@@ -120,6 +129,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -145,7 +155,9 @@ _OPTIONAL = 'L4.1'
 
 #: Version 2 adds L4.1 and L4.2. Version 1 folders (L2 to L3.3) load as before.
 #: Version 3 adds the trained models of L4.1. Version 2 folders load without them.
-STORE_VERSION = 3
+#: Version 4 can have the start data in a table outside the folder (share_start).
+#: Older folders have init.parquet and load as before.
+STORE_VERSION = 4
 
 _DATA = 'data.parquet'
 _STATE = 'state.json'
@@ -153,6 +165,7 @@ _TABLES = 'tables'
 _MODELS = 'models'
 _INIT_DATA = 'init.parquet'
 _INIT_STATE = 'init.json'
+_START_TABLE = 'start_table'
 _HIDDEN = '__'
 
 # Storage column name that is not in the data, see _load_level31.
@@ -198,6 +211,61 @@ def save_start(data: FluxLevelData, folder) -> Path:
     }
     _write_json(state, folder / _INIT_STATE)
     return folder
+
+
+def share_start(folders, table) -> list[Path]:
+    """Remove ``init.parquet`` of the fluxes that find their start data in ``table``.
+
+    ``init.parquet`` is removed only if the table gives exactly the same start
+    data: values, dtypes, timestamps, index name and attributes. Else it stays.
+    Call :func:`keep_start` for each folder before the table is replaced.
+
+    Args:
+        folders: Folders of the fluxes, as written by :func:`save_start`.
+        table: Parquet file with the columns of the start data and any others.
+
+    Returns:
+        The folders without ``init.parquet`` after the call.
+    """
+    out, checked = [], {}
+    for folder in map(Path, folders):
+        path = folder / _INIT_DATA
+        init = _read_init(folder)
+        if path.is_file():
+            key = (init['data_hash'], init['index']['name'])
+            if key not in checked:
+                checked[key] = _read_table(table, init)
+            frame = checked[key]
+            if frame is None or not _same_frame_info(frame, pd.read_parquet(path, columns=[])):
+                continue
+            init[_START_TABLE] = Path(os.path.relpath(table, folder)).as_posix()
+            _write_json(init, folder / _INIT_STATE)
+            try:
+                path.unlink()
+            except OSError:  # open in another program: the file is still correct
+                continue
+        out.append(folder)
+    return out
+
+
+def keep_start(folder, start: pd.DataFrame | None = None) -> None:
+    """Write ``init.parquet`` again if :func:`share_start` removed it.
+
+    Args:
+        folder: Folder of the flux.
+        start: See :func:`load_levels`.
+
+    Raises:
+        ValueError: If neither the table nor ``start`` has the start data.
+    """
+    folder = Path(folder)
+    path = folder / _INIT_DATA
+    if path.is_file():
+        return
+    frame = _read_start(folder, _read_init(folder), start)
+    tmp = folder / f'{_INIT_DATA}.tmp'
+    _write_parquet(frame, tmp)
+    os.replace(tmp, path)
 
 
 def save_level(data: FluxLevelData, level: str, folder, models: bool = True) -> Path:
@@ -302,7 +370,8 @@ def saved_levels(folder) -> list[str]:
 
 
 def load_levels(folder, until: str | None = None,
-                verbose: int | bool | None = None) -> FluxLevelData:
+                verbose: int | bool | None = None,
+                start: pd.DataFrame | None = None) -> FluxLevelData:
     """Load the start data and the saved levels of a flux.
 
     Args:
@@ -313,6 +382,10 @@ def load_levels(folder, until: str | None = None,
             level. With no saved level the start data is returned, ready for
             ``run_level2``.
         verbose: Verbosity of the console output.
+        start: Frame with the columns of the start data, for example
+            ``full_df`` after ``init_flux_data``. Used only if the start data
+            is in a table outside the folder (:func:`share_start`) and the
+            table no longer has it. It must have the saved hash.
 
     Returns:
         A new ``FluxLevelData``, as after the live run of the last loaded level.
@@ -320,8 +393,9 @@ def load_levels(folder, until: str | None = None,
     Raises:
         FileNotFoundError: If the start or a level up to ``until`` is not saved.
         ValueError: If ``until`` is not a level that can be saved, a level
-            was saved for other start data or by a newer diive, or a model
-            file of a level is missing or changed.
+            was saved for other start data or by a newer diive, a model
+            file of a level is missing or changed, or the table with the
+            start data changed.
     """
     from diive.core.utils.console import info
     folder = Path(folder)
@@ -349,7 +423,7 @@ def load_levels(folder, until: str | None = None,
             raise FileNotFoundError(f"load_levels: level {missing[0]} is not saved in {folder}, "
                                     f"but level {levels[-1]} was saved after it.")
 
-    full_df = pd.read_parquet(folder / _INIT_DATA, engine='pyarrow')
+    full_df = _read_start(folder, init, start)
     _set_freq(full_df, init['index']['freq'])
     meta = _meta_from_state(init['meta'])
     fpc_df = full_df[init['fpc_columns']].copy()
@@ -496,6 +570,44 @@ def _read_init(folder: Path) -> dict:
     if not path.exists():
         raise FileNotFoundError(f"No start data in {folder}. Call save_start first.")
     return _read_json(path)
+
+
+def _read_table(table, init: dict) -> pd.DataFrame | None:
+    """The start data of ``init`` from ``table``, None if the table does not have it."""
+    import pyarrow.parquet as pq
+    table = Path(table)
+    columns = init['full_columns']
+    if not table.is_file() or not set(columns) <= set(pq.read_schema(table).names):
+        return None
+    frame = pd.read_parquet(table, engine='pyarrow', columns=columns)
+    return frame if frame_sha256(frame) == init['data_hash'] else None
+
+
+def _read_start(folder: Path, init: dict, start: pd.DataFrame | None = None) -> pd.DataFrame:
+    """``full_df`` of the start: from ``init.parquet``, else from the table of
+    :func:`share_start`, else from ``start``."""
+    if (folder / _INIT_DATA).is_file():
+        return pd.read_parquet(folder / _INIT_DATA, engine='pyarrow')
+    if _START_TABLE not in init:
+        raise FileNotFoundError(f"The start data {folder / _INIT_DATA} is missing. "
+                                f"Run the chain again from L2.")
+    table = Path(os.path.normpath(folder / init[_START_TABLE]))
+    frame = _read_table(table, init)
+    if frame is None and start is not None and set(init['full_columns']) <= set(start.columns):
+        start = start[init['full_columns']]
+        if frame_sha256(start) == init['data_hash']:
+            frame = start.copy()
+    if frame is None:
+        raise ValueError(f"{table} no longer has the start data of the levels in {folder}: the "
+                         f"file is missing, or its input columns changed after the run. Run the "
+                         f"chain again.")
+    return frame
+
+
+def _same_frame_info(a: pd.DataFrame, b: pd.DataFrame) -> bool:
+    """True if two frames have the same index, index name and attributes."""
+    return (a.index.equals(b.index) and a.index.dtype == b.index.dtype
+            and a.index.name == b.index.name and a.attrs == b.attrs)
 
 
 def _delete_levels(folder: Path, levels) -> None:

@@ -12,9 +12,14 @@ the chain of each flux in ``<result folder>/chain/<flux>/``. The level store
 one folder per level. This module writes ``steps.json`` next to them::
 
     chain/FC/
-      init.parquet, init.json    # start data (level store)
+      init.json                  # start data: columns, hash (level store)
+      init.parquet               # start data, only if data.parquet does not have it
       L2/, L3.1/, ...            # one folder per saved level (level store)
       steps.json                 # diive version, input hash, settings per level
+
+The input columns are in ``data.parquet`` of the result folder. The start data
+of the fluxes comes from there, so the folder holds the input once
+(:func:`write_table`).
 
 ``steps.json`` holds the diive version, the hash of the input data
 (:func:`input_hash`) and, for each saved level, the settings the level used
@@ -82,6 +87,36 @@ class LevelNotInSettingsError(ValueError):
 def chain_folder(outdir, flux: str) -> Path:
     """Folder of the saved chain of one flux in the result folder ``outdir``."""
     return Path(outdir) / CHAIN_DIR / flux
+
+
+def write_table(outdir, write, starts: dict) -> None:
+    """Write ``data.parquet`` of a result folder and take the start data of the
+    saved chains from it.
+
+    A chain that finds its start data in the old file gets its own copy first.
+    After ``write``, each chain that finds the same start data in the new file
+    loses its copy (:func:`~diive.flux.postprocessingchain.levelstore.share_start`).
+
+    Args:
+        outdir: Result folder.
+        write: Function that writes ``data.parquet``, without arguments.
+        starts: ``{flux: full_df}`` of the fluxes in memory, for the case that
+            the old file no longer has the start data.
+    """
+    from diive.core.io.project import DATA_FILE
+    from diive.core.utils.console import warn
+    from diive.flux.postprocessingchain.levelstore import keep_start, share_start
+    folders = []
+    for path in sorted((Path(outdir) / CHAIN_DIR).glob('*/init.json')):
+        folder = path.parent
+        try:
+            keep_start(folder, starts.get(folder.name))
+        except (ValueError, FileNotFoundError) as err:
+            warn(f"{folder.name}: the saved levels cannot be loaded any more. {err}")
+        else:
+            folders.append(folder)
+    write()
+    share_start(folders, Path(outdir) / DATA_FILE)
 
 
 def input_hash(df) -> str:
@@ -395,7 +430,7 @@ def open_flux(site, name: str, df, outdir, *, first: str = 'L2',
     steps = check_saved(folder, first, plan=plan, settings=settings, input_hash_now=h,
                         flux=name, site_file=site.path.name)
     before = plan[plan.index(first) - 1]
-    data = load_levels(folder, until=before)
+    data = load_levels(folder, until=before, start=start.full_df)
     ran = {lv: steps['levels'][lv]['settings'] for lv in data.level_ids}
     return FluxRun(name=name, spec=spec, folder=folder, data=data, levels=levels,
                    settings=settings, ran=ran, input_hash=h, save_models=site.save_models)

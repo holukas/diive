@@ -409,6 +409,75 @@ class TestStepwiseRun(unittest.TestCase):
         records = json.loads((out / 'record.json').read_text(encoding='utf-8'))
         self.assertEqual(list(records), ['FC'])
 
+    def test_input_is_stored_once(self):
+        """The start data of the fluxes is in data.parquet only, unless it is not the same there."""
+        import importlib
+        from unittest import mock
+        from diive.core.io.project import load_project, save_project
+        from diive.flux.postprocessingchain.levelstore import load_levels
+        module = importlib.import_module('diive.flux.postprocessingchain.stepwise')
+        data = self.tmp / 'data'
+        data.mkdir()
+        csv = data / self.csv.name
+        shutil.copyfile(self.csv, csv)
+        text = SITE.format(pattern=f'data/{self.csv.name}') + (
+            '\n[flux.H]\nustar_thresholds = [0]\n'
+            'ustar_labels = ["CUT_NONE"]\nset_storage_to_zero = true\n')
+
+        def copies(folder):
+            return [p.parent.name for p in sorted(folder.glob('chain/*/init.parquet'))]
+
+        def levels(folder, flux):
+            return load_levels(folder / 'chain' / flux)
+
+        def assert_same(a, b):
+            for frame in ('full_df', 'fpc_df'):
+                pd.testing.assert_frame_equal(getattr(a, frame), getattr(b, frame),
+                                              check_exact=True, check_freq=True)
+
+        with mock.patch.object(module, 'write_table', lambda outdir, write, starts: write()):
+            own = self._run('own.diive', text, until='L3.2')  # as before: one copy per flux
+        self.assertEqual(copies(own), ['FC', 'H'])
+        out = self._run('once.diive', text, until='L3.2')
+        self.assertEqual(copies(out), [])
+        for flux in ('FC', 'H'):
+            assert_same(levels(out, flux), levels(own, flux))
+        # A folder with the copies goes on, and loses them
+        for folder in (own, out):
+            self._run(folder, text, level='L3.2')
+            self.assertEqual(copies(folder), [])
+        assert_same(levels(own, 'FC'), levels(out, 'FC'))
+
+        # The desktop app saves the project with a new column, then without an input column
+        project = load_project(out)
+        project.data['NEW'] = 1.0
+        save_project(out, project)
+        assert_same(levels(out, 'H'), levels(own, 'H'))
+        project.data = project.data.drop(columns='TAU')
+        save_project(out, project)
+        with self.assertRaisesRegex(ValueError, 'no longer has the start data'):
+            levels(out, 'H')
+        self._run(out, text, level='L3.2')  # the input files are the same
+        for flux in ('FC', 'H'):
+            assert_same(levels(out, flux), levels(own, flux))
+
+        # New input for one flux only: the other flux keeps the input of its results
+        lines = csv.read_text(encoding='utf-8').splitlines(keepends=True)
+        row = lines[-1].rstrip('\r\n').split(',')
+        row[lines[0].strip().split(',').index('TAU')] = '-0.5'
+        lines[-1] = ','.join(row) + '\n'
+        csv.write_text(''.join(lines), encoding='utf-8')
+        self._run(out, text, fluxes=['FC'], until='L3.2')
+        self.assertEqual(copies(out), ['H'])
+        assert_same(levels(out, 'H'), levels(own, 'H'))
+        self.assertEqual(levels(out, 'FC').full_df['TAU'].iloc[-1], -0.5)
+        # A flux that is no longer in the site file still loads
+        self._run(own, text.split('\n[flux.H]')[0], until='L3.1')
+        self.assertEqual(copies(own), ['H'])
+        self.assertEqual(levels(own, 'H').level_ids, ['L2', 'L3.1', 'L3.2'])
+        self._run(out, text, until='L3.1')
+        self.assertEqual(copies(out), [])
+
 
 def re_escape(text: str) -> str:
     import re

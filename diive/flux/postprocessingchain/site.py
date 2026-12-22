@@ -69,9 +69,10 @@ shows the annual budget and the cumulative sums of each flux, saved as PNG
 files in ``figures/``: ``report.md`` links them, ``report.html`` embeds them,
 so the HTML file alone shows the run.
 
-The chain of each flux is saved level by level in ``chain/<flux>/`` (start
-data, one folder per level and ``steps.json`` with the diive version, the
-input hash and the settings per level, see ``stepwise.py``). A run with
+The chain of each flux is saved level by level in ``chain/<flux>/`` (one
+folder per level and ``steps.json`` with the diive version, the input hash and
+the settings per level, see ``stepwise.py``). Its start data are the input
+columns in ``data.parquet``. A run with
 ``level='L3.2'`` (``diive fluxchain run CH-LAE.toml --level L3.2``) loads the saved
 levels before L3.2 and runs from there. It stops if the saved results do not
 fit the site file, the input or the diive version. A run with ``ask``
@@ -832,6 +833,7 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
     from diive.core.io.project import DiiveProject, save_project
     from diive.flux.postprocessingchain.record import run_record
     from diive.flux.postprocessingchain.roles import config_with_roles
+    from diive.flux.postprocessingchain.stepwise import write_table
 
     combined = None
     blocks_runs = []
@@ -875,7 +877,10 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
         old, old_created, history = previous
         changes = (old_created, history, compare_records(old, records))
         extras['diive_run']['previous_record'] = history
-    save_project(outdir, DiiveProject(name=site.site_id, data=combined, extras=extras))
+    project = DiiveProject(name=site.site_id, data=combined, extras=extras)
+    write_table(outdir, lambda: save_project(outdir, project),
+                {**{name: run.data.full_df for name, run in runs.items()},
+                 **{name: data.full_df for name, (data, _) in (kept or {}).items()}})
     shutil.copyfile(site.path, outdir / 'site.toml')
     if site.decisions is not None:
         shutil.copyfile(site.decisions, outdir / 'decisions.toml')

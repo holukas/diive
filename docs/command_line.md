@@ -472,7 +472,7 @@ for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`, or into the folder of
 | `figures/` | The figures of the report (annual budget and cumulative sums of each flux), as PNG files. `report.md` links them, `report.html` contains them. Not written with `--no-figures`. |
 | `changes.txt` | Only after a run into an existing result folder: the changes since the earlier run |
 | `history/` | Only after a run into an existing result folder: the `record.json` and the report (`.md`, `.html`) of the earlier runs |
-| `chain/<flux>/` | The saved result of each level, for `--level` and `--step` |
+| `chain/<flux>/` | The saved result of each level, for `--level` and `--step`. The input data of the levels are in `data.parquet`. |
 | `data.csv`, `chain_<flux>_<level>.csv` | Only after `diive fluxchain export`: the data as CSV files |
 
 The file `report.html` contains its figures, so you can send this file alone.
@@ -481,6 +481,11 @@ A run into the result folder of an earlier run compares the new records with the
 The changes go into `changes.txt` and to the top of the report. The old `record.json` and the
 old report go into `history/`. The run writes `data.parquet` and the figures again, so copy the
 folder or use `--out` to keep the data of the earlier run.
+
+The saved levels read their input columns from `data.parquet`, so the folder stores them once. Copy
+or move the result folder as a whole. You can open the folder in the desktop app, add columns and
+save it. If you change or delete an input column, or delete `data.parquet`, the run viewer cannot
+load the levels. A run with `--level` still works if the input files are the same.
 
 ## Decision file
 
