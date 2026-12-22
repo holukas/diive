@@ -79,6 +79,7 @@ from scipy.optimize import leastsq
 
 from diive.core.utils.console import info, warn, success
 from diive.flux.partitioning._report import partitioning_report
+from diive.flux.partitioning._windows import add as add_window, new_counts
 from diive.gapfilling.similarity import mds_gapfill_cascade
 
 # Lloyd & Taylor reference/regression temperatures (degC), as in ONEFlux.
@@ -460,7 +461,8 @@ def _uncert_via_gapfill(nee, rg, ta, vpd, hr, nperday, longest_marginal_gap=60):
 # --------------------------------------------------------------------------- #
 # Stage B: per-window parameter estimation (port of daytime.estimate_parasets)
 # --------------------------------------------------------------------------- #
-def _estimate_parasets(D, nperday, verbose=1, reject_alpha_at_start=False):
+def _estimate_parasets(D, nperday, verbose=1, reject_alpha_at_start=False,
+                       window_counts=None):
     """Per-window LRC parameter estimation.
 
     ``D`` holds the year's arrays: nee_f, nee_fqc, tair_f, rg_f, vpd_f, rg_meas
@@ -471,7 +473,10 @@ def _estimate_parasets(D, nperday, verbose=1, reject_alpha_at_start=False):
     ``(day_begin, day_end)`` of windows that ONEFlux would fit from record 0
     but that could not be fitted without ``nee_f_first``.
     Raises ``_BrokenWindow`` (with ``day_range`` set) at the first fit that
-    returns no covariance matrix.
+    returns no covariance matrix. A ``window_counts`` dict
+    (:func:`~diive.flux.partitioning._windows.new_counts`) gets the outcome of
+    each window: skipped (too few night or day records), rejected (the
+    parameter check failed) or accepted.
     """
     nee_f = D['nee_f']
     nee_fqc = D['nee_fqc']
@@ -543,6 +548,7 @@ def _estimate_parasets(D, nperday, verbose=1, reject_alpha_at_start=False):
             E0set = 1
 
         if not ((n_night > 10 or E0set == 1) and subd_m.sum() > 10):
+            add_window(window_counts, 'skipped')
             continue
         if E0set == 1 and not subn_m.any() and not night_from_first:
             no_night_windows.append((day_begin, day_end))
@@ -725,6 +731,9 @@ def _estimate_parasets(D, nperday, verbose=1, reject_alpha_at_start=False):
                 jtj_ok.append(jtj[jmin].copy())
                 rescor_ok.append(float(rescor[jmin]))
                 i_ok += 1
+                add_window(window_counts, 'accepted')
+            else:
+                add_window(window_counts, 'rejected')
         except _BrokenWindow as e:
             # ONEFlux aborts the year here and reports the night range, not
             # the 4-day fitting window (daytime.py, ONEFluxPartitionBrokenOptError).
@@ -975,11 +984,13 @@ def _partition_one_year(nee, ta, sw_in, ta_f, sw_in_f, vpd, julday, hr, nperday,
 
     Raises ``_BrokenWindow`` at the first fit without covariance, with
     ``day_range`` as whole days; ``_partition_year_shared`` handles the rerun.
+    The window counts of the year are in ``out['_window_counts']``.
     """
     n = nee.size
     out = {c: np.full(n, np.nan) for c in
            ('RECO_DT_OF', 'GPP_DT_OF', 'SE_GPP_DT_OF', 'ALPHA_DT_OF',
             'BETA_DT_OF', 'K_DT_OF', 'RREF_DT_OF', 'E0_DT_OF')}
+    window_counts = out['_window_counts'] = new_counts()
 
     # Stage A: per-record NEE uncertainty (sigd). ONEFlux stores it as float32.
     nee_fs_unc = _uncert_via_gapfill(nee, sw_in, ta, vpd, hr, nperday).astype(np.float32)
@@ -995,7 +1006,7 @@ def _partition_one_year(nee, ta, sw_in, ta_f, sw_in_f, vpd, julday, hr, nperday,
     # Stage B: per-window parameters
     try:
         params_ok, ind_ok, whichmodel, jtj_ok, rescor, no_night = _estimate_parasets(
-            D, nperday, verbose, reject_alpha_at_start)
+            D, nperday, verbose, reject_alpha_at_start, window_counts=window_counts)
     except _BrokenWindow as e:
         # The error file stores the range as whole days ('{:.0f}', read
         # back as int).
@@ -1200,6 +1211,7 @@ class DaytimePartitioningOneFlux:
         self.verbose = verbose
         self._results: DataFrame | None = None
         self._removed_days: dict[int, list[tuple[int, int]]] | None = None
+        self._window_counts: dict[int, dict] | None = None
 
     @staticmethod
     def _validate(nee, ta, sw_in, ta_f, sw_in_f, vpd, nee_f=None) -> DataFrame:
@@ -1236,6 +1248,23 @@ class DaytimePartitioningOneFlux:
         if self._removed_days is None:
             raise RuntimeError("Call .run() before accessing .removed_days.")
         return self._removed_days
+
+    @property
+    def window_counts(self) -> dict[int, dict]:
+        """Light-response windows per year and their outcome.
+
+        ``{year: {'windows', 'skipped', 'rejected', 'accepted'}}``, from the
+        last pass over the year (after the days of a broken fit were
+        removed). Each year has 182 windows of 4 days, 2 days apart. A window
+        is skipped with 10 or fewer measured day records, or with 10 or fewer
+        measured night records before the first accepted window (later
+        windows take E0 from the last accepted one). It is rejected when its
+        best fit fails the parameter check, and accepted otherwise. A fit
+        that breaks is not counted: see :attr:`removed_days`.
+        """
+        if self._window_counts is None:
+            raise RuntimeError("Call .run() before accessing .window_counts.")
+        return self._window_counts
 
     @property
     def results(self) -> DataFrame:
@@ -1322,6 +1351,7 @@ def _run_shared(parts: dict) -> None:
     results = {label: pd.DataFrame(index=index, columns=cols, dtype=float)
                for label in parts}
     removed = {}
+    window_counts = {label: {} for label in parts}
 
     # records per day from the median timestamp spacing
     dt_min = np.median(np.diff(index.values).astype('timedelta64[m]').astype(float))
@@ -1395,6 +1425,7 @@ def _run_shared(parts: dict) -> None:
             zero_dark_gpp=first._ZERO_DARK_GPP)
         removed[int(year)] = ranges
         for label, out in outs.items():
+            window_counts[label][int(year)] = out.get('_window_counts', new_counts())
             for col in cols:
                 # Hourly: the first copy of each record, as ONEFlux's pipeline
                 # keeps it. Window parameters sit at even grid records
@@ -1406,6 +1437,7 @@ def _run_shared(parts: dict) -> None:
         tag = f'_DT_{p._TAG}'
         p._results = results[label].rename(columns=lambda c: c.replace('_DT_OF', tag))
         p._removed_days = {year: list(r) for year, r in removed.items()}
+        p._window_counts = window_counts[label]
         p.report()
     if verbose:
         success(f"Daytime partitioning ({first._NAME}) finished.", verbose=verbose)

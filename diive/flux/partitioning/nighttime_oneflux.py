@@ -60,6 +60,7 @@ from scipy.optimize import leastsq
 
 from diive.core.utils.console import info, warn, success
 from diive.flux.partitioning._report import partitioning_report
+from diive.flux.partitioning._windows import add as add_window, new_counts
 
 # Lloyd & Taylor reference/regression temperatures (degC), as used by ONEFlux.
 TREF = 15.0
@@ -327,10 +328,14 @@ def _reanalyse_rref(nee_night: np.ndarray, tair: np.ndarray, tair_f: np.ndarray,
 def _partition_one_year(nee: np.ndarray, tair: np.ndarray, sw_in: np.ndarray,
                         nee_f: np.ndarray, tair_f: np.ndarray,
                         doy: np.ndarray, hr: np.ndarray, lat: float,
-                        verbose: int = 1) -> dict:
+                        verbose: int = 1, window_counts: dict | None = None) -> dict:
     """Run the nighttime partitioning for a single year of arrays.
 
-    All arrays are 1D and aligned. Returns a dict of result arrays.
+    All arrays are 1D and aligned. Returns a dict of result arrays. A
+    ``window_counts`` dict (:func:`~diive.flux.partitioning._windows.new_counts`)
+    gets the outcome of each short-term E0 window: skipped (too few records
+    or too small a temperature range), rejected (no fit, or E0 outside 30 to
+    350 K) or accepted.
     """
     n = nee.size
     # ONEFlux stores every working array as float32 (FLOAT_PREC = 'f4',
@@ -398,15 +403,20 @@ def _partition_one_year(nee: np.ndarray, tair: np.ndarray, sw_in: np.ndarray,
         w_mask = (doy >= jday) & (doy < jday + WINDOW_SIZE) & valid
         w_len = int(w_mask.sum())
         if w_len <= MIN_ENTRIES:
+            add_window(window_counts, 'skipped')
             continue
         w_where = np.where(w_mask)[0]
         temp_range = np.max(tair[w_mask]) - np.min(tair[w_mask])
         if temp_range < MIN_TRANGE:
+            add_window(window_counts, 'skipped')
             continue
         fit = _fit_lloyd_taylor(nee_night[w_mask], tair[w_mask])
         if fit is None:
+            add_window(window_counts, 'rejected')
             continue
         rref, e0, _rref_se, e0_se = fit
+        # The E0 range test of step 3 below, on the float32 value it reads.
+        add_window(window_counts, 'accepted' if 30.0 < np.float32(e0) < 350.0 else 'rejected')
         win_rref.append(rref)
         win_e0.append(e0)
         win_e0_se.append(e0_se)
@@ -550,6 +560,7 @@ class NighttimePartitioningOneFlux:
         self.lat = float(lat)
         self.verbose = verbose
         self._results: DataFrame | None = None
+        self._window_counts: dict | None = None
 
     @staticmethod
     def _validate(nee, ta, sw_in, nee_f, ta_f) -> DataFrame:
@@ -582,6 +593,7 @@ class NighttimePartitioningOneFlux:
         cols = ['NEE_NIGHT_OF', 'RECO_NT_OF', 'RECO_NT_OF_ROB', 'GPP_NT_OF', 'GPP_NT_OF_ROB',
                 'RREF_NT_OF', 'E0_NT_OF']
         result = pd.DataFrame(index=index, columns=cols, dtype=float)
+        window_counts = {}
 
         if self.verbose:
             info("Nighttime partitioning (Reichstein et al. 2005) starting "
@@ -606,15 +618,32 @@ class NighttimePartitioningOneFlux:
                 hr=hr_all[ymask],
                 lat=self.lat,
                 verbose=self.verbose,
+                window_counts=window_counts.setdefault(int(year), new_counts()),
             )
             for col in cols:
                 result.loc[ymask, col] = year_out[col]
 
         self._results = result.rename(columns=lambda c: c.replace('_OF', f'_{self._TAG}'))
+        self._window_counts = window_counts
         self.report()
         if self.verbose:
             success("Nighttime partitioning finished.", verbose=self.verbose)
         return self
+
+    @property
+    def window_counts(self) -> dict[int, dict]:
+        """Short-term E0 windows per year and their outcome.
+
+        ``{year: {'windows', 'skipped', 'rejected', 'accepted'}}``. A window
+        is skipped with six or fewer nighttime records or a temperature range
+        below 5 degC, rejected when the fit gives no result or E0 is outside
+        30 to 350 K, and accepted otherwise. With two or more accepted
+        windows, E0 is the mean of up to three of them with the smallest
+        standard error.
+        """
+        if self._window_counts is None:
+            raise RuntimeError("Call .run() before accessing .window_counts.")
+        return self._window_counts
 
     @property
     def results(self) -> DataFrame:

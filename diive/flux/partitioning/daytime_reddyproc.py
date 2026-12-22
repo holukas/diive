@@ -140,6 +140,7 @@ from threadpoolctl import threadpool_limits
 
 from diive.core.utils.console import info, warn, success
 from diive.flux.partitioning._report import partitioning_report
+from diive.flux.partitioning._windows import counts_by_year
 # R's own arithmetic (LINPACK QR, R's sum/mean/quantile, lm), ported and checked
 # bitwise against R 4.5.3 for the nighttime REddyProc port; the daytime method
 # runs the same R functions.
@@ -1518,16 +1519,21 @@ def _interpolate_fluxes(i_mean, params, rg, vpd, temp, nrec):
 # Orchestrator
 # --------------------------------------------------------------------------- #
 def _fit_lrc_windows(nee, sd_nee, ta, vpd, rg, is_day, i_central, e0_sm, sde0_sm,
-                     rref_win, dts, n, neglect_vpd=False):
+                     rref_win, dts, n, neglect_vpd=False, outcomes=None):
     """Port of partGLFitLRCWindows / partGLFitLRCOneWindow.
 
     Returns the lists ``(i_mean, params, i_central)`` of the accepted windows.
-    ``neglect_vpd`` is ``controlGLPart$isNeglectVPDEffect``.
+    ``neglect_vpd`` is ``controlGLPart$isNeglectVPDEffect``. ``outcomes``, a
+    list with one item per window, gets the outcome of each window: skipped
+    (no E0 or too few day records), rejected (no fit, or its parameters were
+    rejected) or accepted.
     """
     rec_start, rec_end = _win_recs(i_central, WIN_REF_DAYS, dts, n)
     i_mean_list, params_list, central_list = [], [], []
     last_good = np.full(5, np.nan)
     for w in range(i_central.size):
+        if outcomes is not None:
+            outcomes[w] = 'skipped'
         if not np.isfinite(e0_sm[w]):
             continue
         lo, hi = rec_start[w] - 1, rec_end[w]
@@ -1548,6 +1554,8 @@ def _fit_lrc_windows(nee, sd_nee, ta, vpd, rg, is_day, i_central, e0_sm, sde0_sm
                vpd[sl][valid], ta[sl][valid])
         res = _fit_lrc(day, e0_sm[w], sde0_sm[w], rref_win[w], last_good,
                        neglect_vpd_w)
+        if outcomes is not None:
+            outcomes[w] = 'rejected' if res is None else 'accepted'
         if res is None:
             continue
         last_good = res['theta']
@@ -1571,6 +1579,10 @@ def _partition_daytime(nee, sd_nee, ta, vpd, rg, doy, hour, lat, lon,
 
     start_days, i_central = _window_grid(n, dts)
     nw = i_central.size
+    # Outcome of each light-response window. Without enough nighttime E0
+    # estimates no window is fitted.
+    outcomes = ['skipped'] * nw
+    out['_window_outcomes'] = (i_central, outcomes)
 
     # --- Stage 2: nighttime E0 (nls) + window extension ---
     e0, sde0, _, rref_fit = _fit_nighttime_pass(nee, ta, is_night, i_central,
@@ -1598,7 +1610,7 @@ def _partition_daytime(nee, sd_nee, ta, vpd, rg, doy, hour, lat, lon,
     # --- Stage 3: LRC fit per window ---
     i_mean_list, params_list, central_list = _fit_lrc_windows(
         nee, sd_nee, ta, vpd, rg, is_day, i_central, e0_sm, sde0_sm, rref_win,
-        dts, n)
+        dts, n, outcomes=outcomes)
     if not params_list:
         warn("Daytime partitioning (ReddyProc): no light-response curve could be "
              "fitted; record left unpartitioned.", verbose=verbose)
@@ -1708,6 +1720,7 @@ class DaytimePartitioningReddyProc:
         self.vpd_in_kpa = bool(vpd_in_kpa)
         self.verbose = verbose
         self._results: DataFrame | None = None
+        self._window_counts: dict | None = None
 
     @staticmethod
     def _validate(nee, ta, vpd, sw_in, nee_sd) -> DataFrame:
@@ -1756,12 +1769,30 @@ class DaytimePartitioningReddyProc:
         cols = ['RECO_DT_RP', 'GPP_DT_RP', 'K_DT_RP', 'BETA_DT_RP',
                 'ALPHA_DT_RP', 'RREF_DT_RP', 'E0_DT_RP']
         self._results = pd.DataFrame({c: out[c] for c in cols}, index=index)
+        i_central, outcomes = out['_window_outcomes']
+        self._window_counts = counts_by_year(index[i_central - 1].year, outcomes)
 
         self.report()
         if self.verbose:
             success("Daytime partitioning (ReddyProc) finished.",
                     verbose=self.verbose)
         return self
+
+    @property
+    def window_counts(self) -> dict[int, dict]:
+        """Light-response windows per year and their outcome.
+
+        ``{year: {'windows', 'skipped', 'rejected', 'accepted'}}``. The
+        windows are 4 days long, 2 days apart, over the whole record, and a
+        window belongs to the year of its central record. A window is skipped
+        without a nighttime E0 or with too few day records, rejected when the
+        fit gives no result or REddyProc rejects its parameters, and accepted
+        otherwise. Counts are from the fit with the VPD effect, not from the
+        refit without it for records with missing VPD.
+        """
+        if self._window_counts is None:
+            raise RuntimeError("Call .run() before accessing .window_counts.")
+        return self._window_counts
 
     @property
     def results(self) -> DataFrame:

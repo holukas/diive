@@ -259,6 +259,11 @@ class PartitioningNEE:
         """Gross primary production (umol m-2 s-1) of the chosen method/mode."""
         return self.backend.gpp
 
+    @property
+    def window_counts(self) -> dict[int, dict]:
+        """Fit windows per year and their outcome, see the backend's ``window_counts``."""
+        return self.backend.window_counts
+
     def report(self) -> None:
         """Print the backend's per-year summary of the partitioning result."""
         self.backend.report()

@@ -115,6 +115,7 @@ from pandas import DataFrame, Series
 
 from diive.core.utils.console import info, warn, success
 from diive.flux.partitioning._report import partitioning_report
+from diive.flux.partitioning._windows import counts_by_year
 
 # Lloyd & Taylor reference/regression temperatures in KELVIN, as used by
 # REddyProc (fLloydTaylor): TRef = 273.15 + 15 degC, T0 = 227.13 degK.
@@ -611,6 +612,30 @@ def _e0_short_term_windows(nee_night: np.ndarray, ta: np.ndarray,
     return {c: table[:, i] for i, c in enumerate(_E0_WINDOW_COLS)}
 
 
+def _e0_window_outcomes(windows: dict, day_counter: np.ndarray) -> tuple:
+    """Central record and outcome of each short-term E0 window.
+
+    A window without a row of the window table is skipped (six or fewer
+    nighttime records or a temperature range below 5 K). A row is accepted
+    when :func:`_e0_from_windows` would use its estimate, and rejected
+    otherwise (no fit, or the +/-1 SD interval not inside
+    (:data:`E0_MIN`, :data:`E0_MAX`)).
+
+    Returns:
+        ``(positions, outcomes)``: 0-based record of each window centre and
+        its outcome.
+    """
+    mids = np.arange(E0_WINDOW_HALF + 1, int(day_counter.max()) + 1, E0_STEP)
+    outcomes = dict.fromkeys(mids.tolist(), 'skipped')
+    with np.errstate(invalid='ignore'):
+        valid = ((windows['E_0_trim'] - windows['E_0_trim_SD'] > E0_MIN)
+                 & (windows['E_0_trim'] + windows['E_0_trim_SD'] < E0_MAX))
+    for start, ok in zip(windows['Start'], valid, strict=True):
+        outcomes[int(start) + E0_WINDOW_HALF] = 'accepted' if ok else 'rejected'
+    positions = np.minimum(np.searchsorted(day_counter, mids), day_counter.size - 1)
+    return positions, list(outcomes.values())
+
+
 def _e0_from_windows(windows: dict) -> float:
     """The E0 that ``fRegrE0fromShortTerm`` reports for a window table.
 
@@ -747,7 +772,10 @@ def _partition_record(nee: np.ndarray, ta: np.ndarray, sw_in: np.ndarray,
     day_counter = np.arange(1, n + 1) // dts
 
     # --- E0 from short-term windows (one value for the whole record) ---
-    e0 = _regr_e0_from_short_term(nee_night, ta, day_counter, TREF_K)
+    # _regr_e0_from_short_term in two steps, to keep the window table.
+    windows = _e0_short_term_windows(nee_night, ta, day_counter, TREF_K)
+    out['_window_outcomes'] = _e0_window_outcomes(windows, day_counter)
+    e0 = _e0_from_windows(windows)
     if not np.isfinite(e0):
         warn("Nighttime partitioning (ReddyProc): fewer than "
              f"{E0_NUM_BEST} well-constrained short-term E0 estimates; "
@@ -829,6 +857,7 @@ class NighttimePartitioningReddyProc:
         self.utc_offset = float(utc_offset)
         self.verbose = verbose
         self._results: DataFrame | None = None
+        self._window_counts: dict | None = None
 
     @staticmethod
     def _validate(nee, ta, sw_in, nee_f, ta_f) -> DataFrame:
@@ -865,12 +894,31 @@ class NighttimePartitioningReddyProc:
 
         cols = ['NEE_NIGHT_RP', 'RECO_NT_RP', 'GPP_NT_RP', 'RREF_NT_RP', 'E0_NT_RP']
         self._results = pd.DataFrame({c: out[c] for c in cols}, index=index)
+        positions, outcomes = out['_window_outcomes']
+        self._window_counts = counts_by_year(index[positions].year, outcomes)
 
         self.report()
         if self.verbose:
             success("Nighttime partitioning (ReddyProc) finished.",
                     verbose=self.verbose)
         return self
+
+    @property
+    def window_counts(self) -> dict[int, dict]:
+        """Short-term E0 windows per year and their outcome.
+
+        ``{year: {'windows', 'skipped', 'rejected', 'accepted'}}``. The
+        windows are 15 days long, 5 days apart, over the whole record, and a
+        window belongs to the year of its central record. A window is skipped
+        with six or fewer nighttime records or a temperature range below 5 K,
+        rejected when the fit gives no result or its E0 +/- 1 SD is not
+        inside 30 to 450 K, and accepted otherwise. E0 for the whole record
+        is the mean of the three accepted estimates with the smallest SD.
+        With fewer than three accepted windows, the record is not partitioned.
+        """
+        if self._window_counts is None:
+            raise RuntimeError("Call .run() before accessing .window_counts.")
+        return self._window_counts
 
     @property
     def results(self) -> DataFrame:
