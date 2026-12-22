@@ -347,8 +347,9 @@ class FluxRun:
         self.saving = True
 
     def run_level(self, level: str) -> None:
-        """Run ``level`` with ``run_chain_level`` and save it. The level and
-        all later levels are deleted first, also on disk. A level that the
+        """Run ``level`` with ``run_chain_level`` and save it. The saved results
+        of the level and of all later levels are deleted when the level is
+        finished, so an error in the calculation keeps them. A level that the
         level store cannot save yet stays in memory only."""
         from rich.markup import escape
         from diive.core.utils.console import warn

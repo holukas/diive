@@ -566,8 +566,9 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
             in the report.
         level: First level to run. ``None`` (default): ``'L2'``, from the
             input files. A later level loads the saved levels before it from
-            the result folder and runs from there. It first deletes the saved
-            result of ``level`` and of all later levels. The run stops with
+            the result folder and runs from there. When ``level`` is finished,
+            its result replaces the saved one, and the saved results of all
+            later levels are deleted. The run stops with
             ``StaleResultError`` (a ``ValueError``) if the saved results do
             not fit: the level before is not saved, or the diive version, the
             input data or the settings of an earlier level changed. A flux

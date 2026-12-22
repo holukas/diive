@@ -214,8 +214,9 @@ Options:
   what to do next: continue, run the level again after a change of the site file, or quit. With
   `--level`, the run starts at that level.
 
-A run with `--level` first deletes the saved results of that level and of all later levels. It
-stops with an error if the saved results do not agree with the current state:
+A run with `--level` replaces the saved result of that level and deletes the saved results of all
+later levels. To run the later levels again too, add `--until L4.2`. The run stops with an error
+if the saved results do not agree with the current state:
 
 - the level before is not saved,
 - the saved results come from a different diive version,
