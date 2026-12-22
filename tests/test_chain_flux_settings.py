@@ -1,5 +1,6 @@
 """Tests for settings of the flux chain that depend on the flux: partitioning only for
-CO2 (L493), the random forest limits (L494), decisions on converted drivers (L497)."""
+CO2 (L493), the random forest limits (L494), decisions on converted drivers (L497), the
+storage column (L498) and the u* filter of the energy fluxes (L499)."""
 import json
 import tempfile
 import unittest
@@ -146,6 +147,36 @@ class TestDecisionsOnCalculatedColumns(unittest.TestCase):
         for col in ('VPD_EP', 'VPD_kPa', 'VPD_kPa_kPa'):
             self.assertTrue(full.loc[day, col].isna().all(), col)
             self.assertGreater(full.loc[~day, col].notna().sum(), 0, col)
+
+
+class TestCheckedBeforeTheRun(unittest.TestCase):
+    """Problems that stopped the run only at Level 3.1 or 3.3."""
+
+    def test_storage_column(self):
+        from diive.flux.postprocessingchain.run_chain import prepare_chain
+        start = _start(df=_eddypro_input().drop(columns='SC_SINGLE'))
+        with self.assertRaisesRegex(KeyError, "storage_col='SC_SINGLE'.*set_storage_to_zero"):
+            prepare_chain(start, _config())
+        prepare_chain(start, _config(), until='L2')
+        prepare_chain(start, _config(set_storage_to_zero=True))
+        with self.assertRaisesRegex(KeyError, "storage_col='MY_SC'"):
+            prepare_chain(_start(), _config(storage_col='MY_SC'))
+        with self.assertRaisesRegex(KeyError, "storage_concentration_col='NO_CO2'"):
+            prepare_chain(_start(), _config(storage_concentration_col='NO_CO2'))
+
+    def test_ustar_filter_of_energy_fluxes(self):
+        from diive.flux.postprocessingchain.run_chain import prepare_chain
+        off = {'partition_method': None}
+        for flux in ('LE', 'H'):
+            start = _start(flux)
+            for kw in ({'ustar_thresholds': [0.1], 'ustar_labels': ['CUT_50']},
+                       {'ustar_thresholds': {50: 0.1}},
+                       {'ustar_thresholds': None, 'ustar_detection_mode': 'bootstrap'}):
+                with self.assertRaisesRegex(ValueError, r'ustar_thresholds = \[0\]'):
+                    prepare_chain(start, _config(fluxcol=flux, **kw, **off))
+                prepare_chain(start, _config(fluxcol=flux, **kw, **off), until='L3.2')
+            prepare_chain(start, _config(fluxcol=flux, ustar_thresholds=[0],
+                                         ustar_labels=['CUT_NONE'], **off))
 
 
 class TestRandomForestLimits(unittest.TestCase):

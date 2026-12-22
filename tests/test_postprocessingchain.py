@@ -2396,7 +2396,7 @@ class TestChainPresets(unittest.TestCase):
         bootstrap detection and partitioning ask for their driver columns."""
         from types import SimpleNamespace
         from diive.flux.postprocessingchain import FluxConfig, run_chain
-        data = SimpleNamespace(meta=SimpleNamespace(fluxcol='FC'))
+        data = SimpleNamespace(meta=SimpleNamespace(fluxcol='FC', fluxbasevar='CO2'))
         cfg = FluxConfig(fluxcol='FC', gapfill_rf=False, mds_swin='SW_IN',
                          mds_ta='TA', mds_vpd='VPD')
         with self.assertRaises(ValueError) as ctx:
@@ -2433,8 +2433,9 @@ class TestRunChainStorageOptions(unittest.TestCase):
         import pandas as pd
         # The input columns of the default Level-2 tests, checked before the run
         l2_cols = ['FC_SSITC_TEST', 'EXPECT_NR', 'CO2_NR', 'FC_SCF', 'CO2_VM97_TEST']
+        strg_cols = ['co2_strg', 'CO2_MOLAR_DENSITY', 'CO2_VALID']  # checked too
         data = SimpleNamespace(meta=SimpleNamespace(fluxcol='FC', fluxbasevar='CO2'),
-                               full_df=pd.DataFrame(columns=l2_cols))
+                               full_df=pd.DataFrame(columns=l2_cols + strg_cols))
         mod = 'diive.flux.postprocessingchain.run_chain'
         with mock.patch(f'{mod}.run_level2', side_effect=lambda d, **kw: d), \
                 mock.patch(f'{mod}.run_level31', side_effect=_fake_level31), \

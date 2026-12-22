@@ -34,6 +34,7 @@ from diive.flux.postprocessingchain.levels._rerun import (
     cascade_reset,
     record_added_columns,
 )
+from diive.flux.lowres.common import is_energy_flux
 from diive.flux.lowres.ustarthreshold import (
     FlagMultipleConstantUstarThresholds,
     FlagMultipleVariableUstarThresholds,
@@ -168,11 +169,7 @@ def run_level33_constant_ustar(
     # interpretation for those fluxes. The documented escape hatch for keeping
     # the chain's level ordering is to pass thresholds=[0], which flags nothing
     # (not even missing USTAR). We therefore only reject *positive* thresholds.
-    # Case-fold both sides because detect_fluxbasevar() returns uppercase for
-    # FluxNet-output files and lowercase for full-output files.
-    _energy_basevars_lower = {'h2o', 't_sonic', 'sonic_temperature'}
-    if (str(data.meta.fluxbasevar).lower() in _energy_basevars_lower
-            and any(t > 0 for t in thresholds)):
+    if is_energy_flux(data.meta.fluxbasevar) and any(t > 0 for t in thresholds):
         raise ValueError(
             f"USTAR filtering with a non-zero threshold is not valid for energy "
             f"fluxes (got fluxcol={data.meta.fluxcol!r}, basevar="
@@ -350,8 +347,7 @@ def run_level33_variable_ustar(
     swin = _swin_for_nighttime_only(data, nighttime_only, swin_col)
 
     # Energy fluxes (H/LE/...) have no physical USTAR threshold; reject positive ones.
-    _energy_basevars_lower = {'h2o', 't_sonic', 'sonic_temperature'}
-    if str(data.meta.fluxbasevar).lower() in _energy_basevars_lower:
+    if is_energy_flux(data.meta.fluxbasevar):
         if any((s.fillna(0) > 0).any() for s in threshold_series.values()):
             raise ValueError(
                 f"Variable USTAR filtering with positive thresholds is not valid for "

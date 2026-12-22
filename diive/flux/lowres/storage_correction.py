@@ -28,6 +28,12 @@ from diive.core.utils.console import detail, info, rule, warn
 STORAGE_LIMITS = {'FC': (-100.0, 70.0), 'LE': (-100.0, 100.0), 'H': (-100.0, 100.0)}
 
 
+#: Storage term of each flux in the EddyPro FLUXNET files.
+STORAGE_COLUMNS = {'FC': 'SC_SINGLE', 'FH2O': 'SH2O_SINGLE', 'LE': 'SLE_SINGLE',
+                   'ET': 'SET_SINGLE', 'FN2O': 'SN2O_SINGLE', 'FCH4': 'SCH4_SINGLE',
+                   'H': 'SH_SINGLE'}
+
+
 def screens_storage_by_default(fluxcol: str) -> bool:
     """True if the flux chain screens the storage term of ``fluxcol`` for outliers by default.
 
@@ -949,15 +955,6 @@ class FluxStorageCorrectionSinglePointEddyPro:
 
         flux_corrected_col = None
 
-        options = {
-            'FC': 'SC_SINGLE',
-            'FH2O': 'SH2O_SINGLE',
-            'LE': 'SLE_SINGLE',
-            'ET': 'SET_SINGLE',
-            'FN2O': 'SN2O_SINGLE',
-            'FCH4': 'SCH4_SINGLE',
-            'H': 'SH_SINGLE'
-        }
         if self.fluxcol == 'FC':
             flux_corrected_col = f'NEE{self.idstr}'
 
@@ -973,7 +970,7 @@ class FluxStorageCorrectionSinglePointEddyPro:
         #     if self.fluxcol == 'co2_flux':
         #         flux_corrected_col = f'NEE{self.idstr}'
 
-        strgcol = options[self.fluxcol]
+        strgcol = STORAGE_COLUMNS[self.fluxcol]
         if not flux_corrected_col:
             flux_corrected_col = f"{self.fluxcol}{self.idstr}"
         detail(f"Detected storage variable {strgcol} for {self.fluxcol}.")

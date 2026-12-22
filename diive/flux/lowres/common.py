@@ -39,6 +39,12 @@ def is_co2_flux(fluxcol: str) -> bool:
     return base is None or base.lower() == 'co2'
 
 
+def is_energy_flux(fluxbasevar: str) -> bool:
+    """True if ``fluxbasevar`` (see :func:`detect_fluxbasevar`) is the base variable of a flux
+    without a u* threshold: the water and heat fluxes (``LE``, ``ET``, ``FH2O``, ``H``)."""
+    return str(fluxbasevar).lower() in ('h2o', 't_sonic', 'sonic_temperature')
+
+
 def detect_fluxbasevar(fluxcol: str) -> str:
     """
     Detect name of base variable that was used to calculate the respective flux.

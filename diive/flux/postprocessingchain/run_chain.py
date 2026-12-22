@@ -141,6 +141,38 @@ def _level2_column_misses(level2_settings: dict, data: FluxLevelData) -> list[st
     return misses
 
 
+def _storage_column_misses(config: FluxConfig, data: FluxLevelData, stop: int) -> list[str]:
+    """Input columns of Level 3.1 that are not in the data."""
+    if stop < _level_index('L3.1') or config.set_storage_to_zero:
+        return []
+    from diive.flux.lowres.storage_correction import STORAGE_COLUMNS
+    columns = data.full_df.columns
+    storage = config.storage_col or STORAGE_COLUMNS.get(config.fluxcol)
+    misses = []
+    if storage is not None and storage not in columns:
+        misses.append(f"storage_col={storage!r} (the storage term of {config.fluxcol}. If the "
+                      f"data have none, use set_storage_to_zero = true)")
+    for fld in ('storage_concentration_col', 'storage_concentration_valid'):
+        value = getattr(config, fld)
+        if isinstance(value, str) and value not in columns:
+            misses.append(f"{fld}={value!r}")
+    return misses
+
+
+def _filters_ustar(config: FluxConfig) -> bool:
+    """True if Level 3.3 detects thresholds or has a threshold above 0."""
+    if config.ustar_detection_mode == 'bootstrap':
+        return True
+
+    def values(thr):
+        for v in (thr.values() if isinstance(thr, dict) else thr or ()):
+            if isinstance(v, dict):
+                yield from values(v)
+            else:
+                yield v
+    return any(v > 0 for v in values(config.ustar_thresholds))
+
+
 def _invalid_values(config: FluxConfig, stop: int) -> list[str]:
     """Settings with a value out of its valid range, for the levels up to
     ``stop`` (index in ``CHAIN_LEVELS``). Empty if all are valid."""
@@ -342,6 +374,14 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
             and config.ustar_detection_mode == 'constant' and not config.ustar_swin_col):
         _missing.append("ustar_swin_col (ustar_nighttime_only=True)")
     _invalid = _invalid_values(config, stop)
+    if _ustar_runs and _filters_ustar(config):
+        from diive.flux.lowres.common import is_energy_flux
+        if is_energy_flux(data.meta.fluxbasevar):
+            # Check here, not after L2 to L3.2 have run.
+            _invalid.append(
+                f"ustar_thresholds: the u* filter is not for {config.fluxcol}, only for CO2, CH4 "
+                f"and N2O fluxes. Set ustar_thresholds = [0] and ustar_labels = [\"CUT_NONE\"], "
+                f"and do not set ustar_detection_mode. All records are then kept.")
     if _invalid:
         raise ValueError("FluxConfig has invalid value(s):\n"
                          + "\n".join(f"  - {m}" for m in _invalid))
@@ -477,7 +517,7 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
     # data.full_df actually exists there. The per-level functions perform the
     # same check, but failing here lets the user fix all column-name typos
     # in one round instead of after each level runs.
-    _column_misses: list[str] = []
+    _column_misses: list[str] = _storage_column_misses(config, data, stop)
     if config.gapfill_mds:
         for _fld, _val in (('mds_swin', config.mds_swin),
                            ('mds_ta', config.mds_ta),
