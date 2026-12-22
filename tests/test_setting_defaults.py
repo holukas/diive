@@ -27,6 +27,11 @@ class TestSettingDefaults(unittest.TestCase):
         out = setting_defaults({'storage_col': None, 'ustar_bootstrap_n_iter': None})
         self.assertEqual(out, {})
 
+    def test_storage_outlier_screen(self):
+        for fluxcol, text in (('FC', 'true'), ('LE', 'false'), ('FCH4', 'false')):
+            out = setting_defaults({'fluxcol': fluxcol, 'screen_storage_outliers': None})
+            self.assertEqual(out, {'screen_storage_outliers': text})
+
     def test_column_without_default(self):
         self.assertEqual(setting_defaults({'ustar_swin_col': None}), {})
 

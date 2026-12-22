@@ -48,14 +48,30 @@ MDS gap-filling and the partitioning. Their docstrings give their thresholds.
 The chain adds the storage term to the measured flux (`FC + SC_SINGLE` gives `NEE`). A
 single-point storage term is the change of the concentration at the measurement height between
 two consecutive records, times the height of the air column below. Its quality is that of the
-concentration. Thus `run_level31` can screen it in two steps before it adds it. A rolling median
-fills the values that the two steps remove, as it fills missing values. Thus each measured flux
+concentration. Thus `run_level31` can screen it before it adds it. A rolling median fills the values
+that the screening removes, as it fills missing values. Thus each measured flux
 keeps a storage term. The flag column `FLAG_..._ISFILLED` tells what happened to each value:
 
 - 0: measured
 - 1: filled, because the value was missing
 - 2: replaced by the mean of a spike block
 - 3: removed next to a gap or at a concentration value that is not valid, then filled
+- 4: removed by the outlier screen, then interpolated
+- 5: removed by the outlier screen, then filled
+
+(storage-outliers)=
+### Outlier screen
+
+Option `screen_storage_outliers`. By default, it runs only for the storage term of the CO2 flux
+(`FC`), as in FluxIT and RFlux. It removes values outside -100 to 70 umol m-2 s-1. It also removes
+values more than 3 interquartile ranges from the box of all values at the same time of day. A
+removed value is interpolated if the valid values before and after it are at most 2 hours apart
+(`storage_interpolation_limit`).
+
+`screen_storage_outliers=True` also screens the storage terms of `LE` and `H` (range -100 to 100
+W m-2). There the screen can remove many real values, mostly in summer. A second humidity sensor
+confirmed at least 94 % of the removed values of `LE` at CH-LAE and CH-DAV. For `H` at CH-DAV, a
+second temperature sensor confirmed about 65 % of them, so the screen also finds wrong values there.
 
 (storage-restarts)=
 ### Next to gaps in the concentration

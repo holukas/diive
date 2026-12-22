@@ -394,13 +394,15 @@ class FluxConfig:
     is valid. Needs ``storage_concentration_col``. ``concentration_valid`` in
     :func:`run_level31`."""
 
-    screen_storage_outliers: bool = True
-    """Screen the storage term of FC, LE and H before it is added, as FluxIT and
-    RFlux cleanFlux screen the CO2 storage term: remove values outside the
+    screen_storage_outliers: bool | None = None
+    """Screen the storage term for outliers before it is added, as FluxIT and
+    RFlux cleanFlux screen the CO2 storage term. ``None`` (the default) screens
+    only the storage term of FC, as FluxIT. ``True`` also screens LE and H,
+    ``False`` screens nothing. The screen removes values outside the
     plausible range (SC -100 to 70 umol m-2 s-1, SLE and SH -100 to 100 W m-2) and
     values more than 3 interquartile ranges beyond the hinges of their time of day,
-    then interpolate them (see ``storage_interpolation_limit``). See
-    :func:`run_level31`."""
+    then interpolates them (see ``storage_interpolation_limit``). For LE and H it
+    can remove many real values, mostly in summer. See :func:`run_level31`."""
 
     storage_interpolation_limit: str | None = '2h'
     """Largest time between the two valid neighbours of a storage value that the

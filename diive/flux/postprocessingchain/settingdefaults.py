@@ -47,6 +47,10 @@ def setting_defaults(settings: dict) -> dict[str, str]:
         n = _DEFAULT_N_ITER.get(settings.get('ustar_bootstrap_detection_mode'))
         if n is not None:
             out['ustar_bootstrap_n_iter'] = f"{n} per year"
+    if 'screen_storage_outliers' in unset and settings.get('fluxcol'):
+        from diive.flux.lowres.storage_correction import screens_storage_by_default
+        out['screen_storage_outliers'] = ('true' if screens_storage_by_default(settings['fluxcol'])
+                                          else 'false')
     if 'storage_col' in unset and settings.get('fluxcol'):
         from diive.flux.postprocessingchain.levels.level31 import level31_storage_col
         col = level31_storage_col(settings['fluxcol'])

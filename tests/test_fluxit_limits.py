@@ -137,6 +137,22 @@ class TestFluxLimits(unittest.TestCase):
         data = run_level2(data)
         cls.data = run_level31(data)
 
+    def test_storage_screen_only_for_co2_by_default(self):
+        """L496: LE keeps its storage term, unless the screen is switched on."""
+        from diive.flux.postprocessingchain import init_flux_data, run_level2, run_level31
+        df = _chain_input()
+        spike = df['SLE_SINGLE'].dropna().index[200]
+        df.loc[spike, 'SLE_SINGLE'] = 150.0
+        data = init_flux_data(df=df, fluxcol='LE', site_lat=46.583056, site_lon=9.790639,
+                              utc_offset=1)
+        data = run_level2(data)
+        for kw, screened in (({}, False), ({'screen_storage_outliers': True}, True),
+                             ({'screen_storage_outliers': False}, False)):
+            lv = run_level31(data, **kw).levels.level31
+            self.assertEqual(lv.screen_storage_outliers, screened, kw)
+            self.assertEqual(spike in lv.storage_out_of_range_, screened, kw)
+        self.assertTrue(self.data.levels.level31.screen_storage_outliers)  # FC
+
     def test_flags_the_flux_without_storage(self):
         from diive.flux.postprocessingchain import flag_flux_limits, make_level32_detector
         data, sod = make_level32_detector(self.data)
@@ -204,6 +220,8 @@ class TestFluxLimits(unittest.TestCase):
         self.assertIn('outliers removed (-100 to 70, 3 interquartile ranges), gaps filled',
                       steps('FC')['L3.1'])
         self.assertEqual(steps('FC')['L3.2'], 'absolute limits (-100 to 70), Hampel filter')
+        self.assertNotIn('outliers removed', steps('LE')['L3.1'])
+        self.assertIn('outliers removed (-100 to 100', steps('LE', screen_storage_outliers=True)['L3.1'])
         self.assertEqual(steps('LE')['L3.2'], 'absolute limits (-300 to 1000), Hampel filter')
         for got in (steps('FCH4'), steps('FC', screen_storage_outliers=False,
                                          outlier_absolute_limits=False)):

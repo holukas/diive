@@ -24,6 +24,7 @@ from diive.flux.postprocessingchain.levels._rerun import (
 )
 from diive.flux.lowres.storage_correction import (
     FluxStorageCorrectionSinglePointEddyPro,
+    screens_storage_by_default,
 )
 
 #: Flux column -> the storage-term column L3.1 auto-detects for it (single-point
@@ -62,7 +63,7 @@ def run_level31(
         concentration_col: str | None = None,
         restart_screening: dict | None = None,
         concentration_valid: str | pd.Series | None = None,
-        screen_storage_outliers: bool = True,
+        screen_storage_outliers: bool | None = None,
         storage_interpolation_limit: str | None = '2h',
 ) -> FluxLevelData:
     """
@@ -141,14 +142,16 @@ def run_level31(
             values that use them are discarded and filled (flag 3). For readings known to be
             wrong, e.g. an open-path analyser with a wet or blocked optical path. Needs
             ``concentration_col``. Default None.
-        screen_storage_outliers: Screen the storage term of FC, LE and H before it is
-            added, as RFlux cleanFlux and FluxIT screen the CO2 storage term. Values outside
-            the plausible range (SC -100 to 70 umol m-2 s-1, SLE and SH -100 to 100 W m-2)
-            and values more than 3 interquartile ranges beyond the hinges of their time of
-            day are removed. Each removed value is linearly interpolated where its valid
+        screen_storage_outliers: Screen the storage term for outliers before it is added, as
+            RFlux cleanFlux and FluxIT screen the CO2 storage term. None (default) screens only
+            the storage term of FC. True also screens LE and H, False screens nothing. Values
+            outside the plausible range (SC -100 to 70 umol m-2 s-1, SLE and SH -100 to 100
+            W m-2) and values more than 3 interquartile ranges beyond the hinges of their time
+            of day are removed. Each removed value is linearly interpolated where its valid
             neighbours are at most ``storage_interpolation_limit`` apart, the others are
             filled with the rolling median (or stay missing without
-            ``gapfill_storage_term``). Other fluxes are not screened. Default True.
+            ``gapfill_storage_term``). Other fluxes are not screened. For LE and H the screen
+            can remove many real values, mostly in summer.
         storage_interpolation_limit: Largest time between the two valid neighbours of a
             removed storage value for the linear interpolation, e.g. ``'2h'``. None gives no
             limit, as FluxIT. Default ``'2h'``.
@@ -170,6 +173,8 @@ def run_level31(
     rule("Level 3.1: Storage Correction")
     meta = data.meta
 
+    if screen_storage_outliers is None:
+        screen_storage_outliers = screens_storage_by_default(meta.fluxcol)
     level31 = FluxStorageCorrectionSinglePointEddyPro(
         df=data.full_df,
         fluxcol=meta.fluxcol,

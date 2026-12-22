@@ -21,10 +21,21 @@ from diive.core.plotting.heatmap_datetime import HeatmapDateTime
 from diive.core.utils.console import detail, info, rule, warn
 
 #: Plausible range of the storage term of each flux, for ``screen_storage_outliers``.
+#: The flux chain screens only SC by default (``screens_storage_by_default``).
 #: SC (umol m-2 s-1) as RFlux cleanFlux and FluxIT. SLE and SH (W m-2) are diive's own: a
 #: 5 K change of the air temperature or a 2 g kg-1 change of the specific humidity in
 #: 30 min, below a sensor 30 m high, gives about 100 W m-2.
 STORAGE_LIMITS = {'FC': (-100.0, 70.0), 'LE': (-100.0, 100.0), 'H': (-100.0, 100.0)}
+
+
+def screens_storage_by_default(fluxcol: str) -> bool:
+    """True if the flux chain screens the storage term of ``fluxcol`` for outliers by default.
+
+    Only for the CO2 flux FC, as FluxIT and RFlux cleanFlux. For LE, nearly all values that the
+    screen removes are real changes of the humidity (CH-LAE and CH-DAV, checked against a second
+    sensor). For H, about two thirds of them are real at CH-DAV (L496).
+    """
+    return fluxcol == 'FC'
 
 
 def _hinges(x) -> tuple[float, float]:
@@ -161,8 +172,8 @@ class FluxStorageCorrectionSinglePointEddyPro:
                 are at most ``interpolation_limit`` ('2h') apart (flag 4). The others are filled
                 with the rolling median (flag 5), or stay missing without
                 ``gapfill_storage_term``. Values missing in the input are not interpolated.
-                Unlike FluxIT, the interpolation has a limit and the screen also runs for SLE
-                and SH. Only for FC, LE and H, unless ``storage_outlier_screening`` gives
+                Unlike FluxIT, the interpolation has a limit and the screen can also run for SLE
+                and SH, where most of the removed values can be real. Only for FC, LE and H, unless ``storage_outlier_screening`` gives
                 ``limits``. Runs after the restart screening and before the spike screening
                 (``screen_storage_term``). Default False.
             storage_outlier_screening: Settings that replace the defaults above, e.g.

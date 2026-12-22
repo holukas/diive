@@ -101,8 +101,9 @@ preset = "diive"
 # Do not remove the records outside the absolute flux limits of FluxIT
 # (FC -100 to 70 umol m-2 s-1, LE and H -300 to 1000 W m-2). Default true.
 # outlier_absolute_limits = false
-# Do not screen the storage term for outliers (range, 3 interquartile ranges
-# per time of day). Default true.
+# Screen the storage term for outliers (range, 3 interquartile ranges per time
+# of day). Default: only for FC, as FluxIT. Use true to screen LE or H also,
+# and false for no screen. For LE and H it can remove many real values.
 # screen_storage_outliers = false
 # Largest gap for the linear interpolation of removed storage values.
 # storage_interpolation_limit = "2h"

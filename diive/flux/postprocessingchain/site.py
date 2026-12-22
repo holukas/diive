@@ -970,7 +970,7 @@ _VARIANT_NAMES = {'partition_nighttime_oneflux': 'nighttime ONEFlux',
 
 
 def _steps(prep: dict, data) -> list:
-    from diive.flux.lowres.storage_correction import STORAGE_LIMITS
+    from diive.flux.lowres.storage_correction import STORAGE_LIMITS, screens_storage_by_default
     from diive.flux.postprocessingchain.levels.level32 import FLUXIT_FLUX_LIMITS
     c = prep['config']
     steps = []
@@ -979,7 +979,10 @@ def _steps(prep: dict, data) -> list:
             tests = [t for t, v in prep['level2'].items() if v.get('apply', True)]
             text = 'quality tests ' + (', '.join(tests) if tests else 'none (missing values only)')
         elif level == 'L3.1':
-            limits = STORAGE_LIMITS.get(c.fluxcol) if c.screen_storage_outliers else None
+            screen = c.screen_storage_outliers
+            if screen is None:
+                screen = screens_storage_by_default(c.fluxcol)
+            limits = STORAGE_LIMITS.get(c.fluxcol) if screen else None
             text = ('storage term set to zero' if c.set_storage_to_zero else
                     f"storage term {c.storage_col or 'detected from the flux name'}"
                     + (f", outliers removed ({limits[0]:g} to {limits[1]:g}, 3 interquartile "
