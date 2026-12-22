@@ -166,6 +166,8 @@ MENU_TABS: dict[str, dict[str, LazyTab]] = {
     # diive domain that will grow (gap-filling, USTAR, storage, ...).
     "Flux": {
         "Flux post-processing chain": _tab("fluxchain", "FluxChainTab"),
+        # Review queue of a diive fluxchain run result, writes the decision file.
+        "Review queue": _tab("review", "ReviewQueueTab"),
         "USTAR detection": _tab("ustar_detection", "UstarDetectionTab"),
         "Time lag analysis": _tab("timelag", "TimeLagAnalysisTab"),
         # Single footprint from typed-in conditions, or the climatology of the data.
@@ -232,4 +234,4 @@ MENU_TAB_CLASSES: dict[str, LazyTab] = {
 SINGLE_INSTANCE_TABS: set[str] = {
     "Appearance", "Project settings", "Metadata explorer",
     "Database connection", "Database explorer", "Meteo screening (database)",
-    "Driver explorer", "Gaps & coverage", "Spectrogram"}
+    "Driver explorer", "Gaps & coverage", "Spectrogram", "Review queue"}

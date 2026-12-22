@@ -101,6 +101,23 @@ class TestQcfCheck(unittest.TestCase):
         self.assertEqual((args['start'], args['end']), ('2024-06-03 18:00', '2024-06-04 06:00'))
 
 
+    def test_item_view_and_covering_decisions(self):
+        from diive.flux.postprocessingchain import DecisionLog, review_queue
+        from diive.flux.postprocessingchain.resultview import REMOVED
+        from diive.flux.postprocessingchain.review import covering_decisions, item_view
+        data = self._data()
+        item = review_queue(data, checks='qcf')[0]
+        view = item_view(data, item, margin_days=1)
+        self.assertEqual(view.marks, REMOVED)
+        # 3 and 4 June with one day before and after
+        self.assertEqual(view.values.index[0], pd.Timestamp('2024-06-02 00:15'))
+        self.assertEqual(view.values.index[-1], pd.Timestamp('2024-06-05 23:45'))
+        self.assertEqual(int((view.reference.notna() & view.values.isna()).sum()), 48)
+        log = (DecisionLog().add('FC', 'remove', '2024-06-04 12:00', '2024-06-06', 'a')
+               .add('LE', 'remove', '2024-06-03', '2024-06-03', 'other variable')
+               .add('FC', 'remove', '2024-06-05', '2024-06-06', 'after the item'))
+        self.assertEqual([d.reason for d in covering_decisions(item, log)], ['a'])
+
 class TestGapCheck(unittest.TestCase):
 
     def test_long_gap_in_middle_scenario(self):
@@ -242,6 +259,25 @@ class TestReviewQueueChain(unittest.TestCase):
         self.assertEqual(len(log.decisions), len(items))
         self.assertTrue(all(d.variable == 'FC' for d in log.decisions))
 
+
+    def test_item_views(self):
+        from diive.flux.postprocessingchain import review_queue
+        from diive.flux.postprocessingchain.resultview import FILLED
+        from diive.flux.postprocessingchain.review import item_view
+        items = review_queue(self.data, qcf_max_rejected=0.3, gap_min_days=1,
+                             budget_max_spread=0.0)
+        for item in items:
+            view = item_view(self.data, item)
+            self.assertIsNotNone(view, item.kind)
+            self.assertGreater(view.values.count(), 0, item.kind)
+        gap = next(i for i in items if i.kind == 'long_gap')
+        view = item_view(self.data, gap, margin_days=0)
+        self.assertEqual(view.marks, FILLED)
+        self.assertEqual(str(view.values.index[0]), gap.start)
+        self.assertEqual(str(view.values.index[-1]), gap.end)
+        # The gap is filled, the measured flux has no value in it
+        self.assertEqual(view.reference.count(), 0)
+        self.assertEqual(view.values.count(), len(view.values))
 
 if __name__ == '__main__':
     unittest.main()

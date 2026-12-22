@@ -590,6 +590,7 @@ _LINE_RULES = [
     ("time lag", _ln_lag),
     ("lag", _ln_lag),
     ("chain", _ln_wave),
+    ("review", _ln_checklist),     # "Review queue" of a chain result
     ("footprint", _ln_footprint),   # "Flux footprint" -- before "flux"
     ("flux", _ln_wave),
     # Date-range reset (before corrections' "set to": "Reset to full range").

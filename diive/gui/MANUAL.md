@@ -1243,6 +1243,54 @@ of each product per time resolution, the report panel the full selection.
 > flags). The bundled CH-DAV example is a processed product and won't run the chain,
 > so load a level-1 EC dataset.
 
+### Review queue
+
+Work through the periods and results of a `diive fluxchain run` result that need a
+decision, and write each decision into the decision file of the site. Open it from
+**Flux ▸ Review queue**, then click **Open result folder…** and select the result
+folder (for example `CH-LAE_fluxchain.diive`).
+
+The list shows the review items of the selected flux. The items with the most
+affected records come first. There are four types of items:
+
+- **QCF rejection**: a period in which the quality flag rejects a large share of the
+  measured daytime or nighttime records.
+- **Long gap**: a long gap in the flux before gap-filling.
+- **Budget spread**: a year in which the annual sums of the u\* scenarios and
+  gap-filling methods are far apart.
+- **No u\* threshold**: a year in which the u\* detection found no threshold.
+
+The thresholds above the list control which items the queue lists. Change them and
+click **Find items** to make the queue again. Select an item to see its period in
+the plot (shaded) and the suggestion of the queue below the list.
+
+To decide an item:
+
+1. Select **remove** (set the records of the period to missing) or **set_value**
+   (set them to the value in **Value**).
+2. Change **Start** and **End** if the decision must cover another period. A bare
+   date includes the whole day.
+3. Type a **Reason**. The reason is required. Type your initials in **Author**.
+4. Click **Accept decision**. The decision goes to the end of the decision file,
+   and the item shows **decided**.
+
+Click **Skip** to keep an item as it is. The tab does not save skipped items. The
+table at the bottom shows the decisions in the file. To remove one, select it and
+click **Remove decision**. The tab keeps the comments and the other lines of the
+file.
+
+The decision file is the file that the site file names (`decisions` in the
+`[input]` table). If the site file names no decision file, click **Choose decision
+file…** to select or make one, next to the site file by default. Then click **Name in
+site file**: the tab writes `decisions = "..."` into the `[input]` table of the site
+file and keeps the other lines. Else the run does not apply the decisions.
+The tab does not write the copy of the decision file in the result folder.
+
+The decisions apply on the next run. Click **Re-run from L2** to open the run
+viewer and run the chain again. When the run is done, the tab reads the result
+folder again and shows the new review items. **Reload** does the same by hand, for
+example after a run from the command line.
+
 ### Site setup (run viewer)
 
 Make a new site, fill in its site file, check it and run it, without a text editor.

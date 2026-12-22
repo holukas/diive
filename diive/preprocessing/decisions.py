@@ -95,6 +95,14 @@ class Decision:
         mid = _middle(index)
         return np.asarray((mid >= lo) & (mid <= hi))
 
+    def overlaps(self, start: str, end: str) -> bool:
+        """True if the period of the decision and the period ``start`` to
+        ``end`` have a moment in common. A bare date as ``end`` includes the
+        whole day, as in a decision."""
+        lo, hi = _bounds(self.start, self.end)
+        other_lo, other_hi = _bounds(str(start), str(end))
+        return bool(lo <= other_hi and other_lo <= hi)
+
 
 @dataclass(frozen=True)
 class AppliedDecision:
@@ -121,26 +129,31 @@ class DecisionLog:
         """Read a decision file (see the module docstring). An empty or
         missing ``[[decision]]`` list gives an empty log."""
         path = Path(path)
-        with open(path, 'rb') as f:
-            raw = tomllib.load(f)
+        return cls.from_toml(path.read_bytes().decode('utf-8'), where=str(path))
+
+    @classmethod
+    def from_toml(cls, text: str, where: str = 'decision file') -> DecisionLog:
+        """Read a decision log from TOML text, as :meth:`to_toml` writes it.
+        ``where`` names the source in the error messages."""
+        raw = tomllib.loads(text)
         unknown = sorted(set(raw) - {'utc_offset', 'decision'})
         if unknown:
-            raise ValueError(f"{path}: unknown key(s) {unknown}. Valid: ['utc_offset', 'decision'].")
+            raise ValueError(f"{where}: unknown key(s) {unknown}. Valid: ['utc_offset', 'decision'].")
         decisions = []
         for i, d in enumerate(raw.get('decision', []), start=1):
-            where = f"{path} decision {i}"
+            at = f"{where} decision {i}"
             unknown = sorted(set(d) - set(_KEYS))
             if unknown:
-                raise ValueError(f"{where}: unknown key(s) {unknown}. Valid: {list(_KEYS)}.")
+                raise ValueError(f"{at}: unknown key(s) {unknown}. Valid: {list(_KEYS)}.")
             missing = [k for k in ('variable', 'action', 'start', 'end', 'reason') if k not in d]
             if missing:
-                raise ValueError(f"{where}: missing key(s) {missing}.")
+                raise ValueError(f"{at}: missing key(s) {missing}.")
             d = {k: (v.isoformat() if isinstance(v, (dt.date, dt.datetime)) else v)
                  for k, v in d.items()}
             try:
                 decisions.append(Decision(**d))
             except ValueError as e:
-                raise ValueError(f"{where}: {e}") from None
+                raise ValueError(f"{at}: {e}") from None
         return cls(decisions=tuple(decisions), utc_offset=raw.get('utc_offset'))
 
     def to_toml(self) -> str:
@@ -149,13 +162,7 @@ class DecisionLog:
         if self.utc_offset is not None:
             lines += [f"utc_offset = {int(self.utc_offset)}", ""]
         for d in self.decisions:
-            lines.append("[[decision]]")
-            for key in _KEYS:
-                value = getattr(d, key)
-                if value is None or value == '':
-                    continue
-                lines.append(f"{key} = {_toml(value)}")
-            lines.append("")
+            lines += _decision_lines(d) + [""]
         return '\n'.join(lines)
 
     def write(self, path) -> None:
@@ -171,6 +178,19 @@ class DecisionLog:
                             reason=reason, author=author,
                             decided=decided or dt.date.today().isoformat(), value=value)
         return dataclasses.replace(self, decisions=self.decisions + (decision,))
+
+    def remove(self, index: int) -> DecisionLog:
+        """Return a new log without the decision at position ``index`` (0 is
+        the first decision).
+
+        Raises:
+            IndexError: The log has no decision at ``index``.
+        """
+        if not 0 <= index < len(self.decisions):
+            raise IndexError(f"The decision log has no decision {index} "
+                             f"({len(self.decisions)} decisions).")
+        return dataclasses.replace(
+            self, decisions=self.decisions[:index] + self.decisions[index + 1:])
 
     def for_variable(self, variable: str) -> tuple:
         """The decisions on ``variable``, in order."""
@@ -240,6 +260,89 @@ class DecisionLog:
         timestamps, as in the flux chain."""
         return [list(_bounds(d.start, d.end)) for d in self.for_variable(variable)
                 if d.action == 'remove']
+
+
+def add_decision(path, variable: str, action: str, start: str, end: str, reason: str,
+                 author: str = '', decided: str | None = None, value: float | None = None
+                 ) -> DecisionLog:
+    """Add one decision at the end of a decision file and return the new log.
+
+    The text of the file stays as it is, comments included: the decision is
+    added as a new ``[[decision]]`` table at the end of the file. A missing
+    file is made. The arguments are those of :meth:`DecisionLog.add`.
+
+    Raises:
+        ValueError: The decision is not valid, or the file is not a valid
+            decision file. The file is then not changed.
+    """
+    path = Path(path)
+    text = path.read_bytes().decode('utf-8') if path.is_file() else ''
+    log = DecisionLog.from_toml(text, where=str(path))
+    new = log.add(variable=variable, action=action, start=start, end=end, reason=reason,
+                  author=author, decided=decided, value=value)
+    if text and not text.endswith('\n'):
+        text += '\n'
+    if text.strip() and not text.endswith('\n\n'):
+        text += '\n'
+    _write_checked(path, text + '\n'.join(_decision_lines(new.decisions[-1])) + '\n', new)
+    return new
+
+
+def remove_decision(path, index: int) -> DecisionLog:
+    """Remove the decision at position ``index`` (0 is the first decision)
+    from a decision file and return the new log.
+
+    Only the lines of that ``[[decision]]`` table go. The other lines of the
+    file stay as they are. Comment lines directly above the next table belong
+    to the next table and stay.
+
+    Raises:
+        IndexError: The file has no decision at ``index``.
+        ValueError: The file is not a valid decision file, or the table of the
+            decision cannot be found in the text. The file is then not changed.
+    """
+    path = Path(path)
+    text = path.read_bytes().decode('utf-8')
+    new = DecisionLog.from_toml(text, where=str(path)).remove(index)
+    lines = text.splitlines(keepends=True)
+    headers = [i for i, line in enumerate(lines) if line.lstrip().startswith('[')]
+    tables = [i for i in headers if _is_decision_header(lines[i])]
+    if len(tables) != len(new.decisions) + 1:
+        raise ValueError(f"{path}: the [[decision]] tables cannot be found in the text. "
+                         f"Edit the file in a text editor.")
+    first = tables[index]
+    end = next((i for i in headers if i > first), len(lines))
+    # Comment and empty lines above the next table belong to it
+    while end - 1 > first and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith('#')):
+        end -= 1
+    # The empty lines after the table go with it
+    while end < len(lines) and not lines[end].strip():
+        end += 1
+    _write_checked(path, ''.join(lines[:first] + lines[end:]), new)
+    return new
+
+
+def _is_decision_header(line: str) -> bool:
+    """True if ``line`` is the header of a ``[[decision]]`` table."""
+    return line.strip().replace(' ', '').startswith('[[decision]]')
+
+
+def _decision_lines(d: Decision) -> list:
+    lines = ["[[decision]]"]
+    for key in _KEYS:
+        value = getattr(d, key)
+        if value is None or value == '':
+            continue
+        lines.append(f"{key} = {_toml(value)}")
+    return lines
+
+
+def _write_checked(path: Path, text: str, expected: DecisionLog) -> None:
+    """Write ``text`` only if it reads as ``expected``."""
+    if DecisionLog.from_toml(text, where=str(path)) != expected:
+        raise ValueError(f"{path}: the changed text does not give the expected decisions. "
+                         f"The file is not changed. Edit it in a text editor.")
+    path.write_bytes(text.encode('utf-8'))
 
 
 def _toml(value) -> str:

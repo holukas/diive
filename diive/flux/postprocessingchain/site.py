@@ -40,6 +40,9 @@ Site file::
     mds_ta = "TA_1_1_1"
     mds_vpd = "VPD_kPa"
 
+    [output]                                   # optional: what the result folder keeps
+    save_models = false                        # no trained L4.1 models in chain/ (default true)
+
 The keys of ``[init]`` are the optional arguments of ``init_flux_data``
 (except ``roles``), the keys of a ``[flux.*]`` table are the ``FluxConfig``
 fields (as written by ``FluxConfig.to_toml``) plus ``preset``. ``[roles]`` is
@@ -48,6 +51,10 @@ read with ``Roles.from_dict`` and passed to ``init_flux_data(roles=...)``:
 Units are converted only where ``[roles]`` or ``[input.derived]`` declare it.
 ``decisions`` names a decision file (see ``diive.preprocessing.decisions``),
 passed to ``init_flux_data(decisions=...)`` for every flux.
+``[output]`` ``save_models = false`` leaves the trained models of the L4.1
+machine-learning gap-fillers out of the saved levels in ``chain/`` (see
+``levelstore.py``). Random forest models are large. The results do not
+change, but code that needs a model after a load says to run L4.1 again.
 
 Result folder ``<site file name>_fluxchain.diive`` (next to the site file by
 default, see :func:`result_folder`): the diive
@@ -110,7 +117,8 @@ PARQUET = 'PARQUET'
 _SITE_KEYS = ('id', 'lat', 'lon', 'utc_offset')
 _INPUT_KEYS = ('files', 'filetype', 'derived', 'decisions')
 _DERIVED_KEYS = ('from', 'factor', 'offset')
-_TOP_KEYS = ('workflow', 'site', 'input', 'init', 'roles', 'flux')
+_OUTPUT_KEYS = ('save_models',)
+_TOP_KEYS = ('workflow', 'site', 'input', 'init', 'roles', 'flux', 'output')
 
 #: Workflow of a site file for the flux post-processing chain (``diive fluxchain``).
 WORKFLOW = 'fluxchain'
@@ -143,6 +151,7 @@ class SiteFile:
     fluxes: Mapping
     roles: Roles | None = None
     decisions: Path | None = None
+    save_models: bool = True
 
     def input_paths(self) -> list[Path]:
         """Files that match the ``files`` patterns, sorted. A pattern without a
@@ -271,6 +280,12 @@ def read_site_file(path) -> SiteFile:
         except ValueError as e:
             raise ValueError(f"{where} [roles]: {e}") from None
 
+    output = _table(raw, 'output', where)
+    _check_keys(output, _OUTPUT_KEYS, f"{where} [output]")
+    save_models = output.get('save_models', True)
+    if not isinstance(save_models, bool):
+        raise ValueError(f"{where} [output]: save_models must be true or false.")
+
     fluxes = {}
     for name, table in _table(raw, 'flux', where).items():
         w = f"{where} [flux.{name}]"
@@ -294,7 +309,8 @@ def read_site_file(path) -> SiteFile:
                     lon=float(site['lon']), utc_offset=int(site['utc_offset']),
                     files=files, filetype=inp['filetype'],
                     derived=MappingProxyType(derived), init=MappingProxyType(dict(init)),
-                    fluxes=MappingProxyType(fluxes), roles=roles, decisions=decisions)
+                    fluxes=MappingProxyType(fluxes), roles=roles, decisions=decisions,
+                    save_models=save_models)
 
 
 def format_setting(value) -> str:
@@ -405,6 +421,75 @@ def set_flux_settings(path, flux: str, values: Mapping) -> None:
     except (ValueError, KeyError, TypeError, tomllib.TOMLDecodeError) as err:
         path.write_bytes(old)
         raise ValueError(f"{where}: the change was not saved: {err}") from None
+
+
+def set_decision_file(path, decision_file) -> str | None:
+    """Write the decision file into the ``[input]`` table of a site file.
+
+    Sets ``decisions = "<path>"``, with the path relative to the folder of the
+    site file. Only this line changes, so comments and the order of the
+    other lines stay. A missing key is added after the last key of the
+    ``[input]`` table. ``None`` removes the key, so the run applies no
+    decisions.
+
+    The file is read again with :func:`read_site_file` after the change. If
+    that fails, the old file is written back.
+
+    Args:
+        path: Path of the site file.
+        decision_file: Path of the decision file, absolute or relative to the
+            current folder. It must exist. ``None`` removes the key.
+
+    Returns:
+        The value written (relative path with ``/``), or None.
+
+    Raises:
+        ValueError: If the file has no ``[input]`` table, ``decisions`` is on
+            more than one line, or the file cannot be read after the change
+            (for example because the decision file does not exist). The file
+            is then unchanged.
+    """
+    import os
+    path = Path(path)
+    old = path.read_bytes()
+    newline = '\r\n' if b'\r\n' in old else '\n'  # keep the line ends of the file
+    lines = old.decode('utf-8').splitlines()
+    where = f"{path.name} [input]"
+    start = next((i for i, line in enumerate(lines)
+                  if re.match(r'\s*\[\s*input\s*\]', line)), None)
+    if start is None:
+        raise ValueError(f"{path.name}: no [input] table.")
+    # The table ends at the next table header, also an [input.derived] table.
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].lstrip().startswith('[')), len(lines))
+    found = [i for i in range(start + 1, end) if re.match(r'\s*decisions\s*=', lines[i])]
+    if len(found) > 1:
+        raise ValueError(f"{where}: decisions is on more than one line.")
+    value = None
+    if decision_file is not None:
+        value = Path(os.path.relpath(Path(decision_file).resolve(),
+                                     path.resolve().parent)).as_posix()
+    new = None if value is None else f"decisions = {format_setting(value)}"
+    if found:
+        i = found[0]
+        indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+        if new is None:
+            del lines[i]
+        else:
+            lines[i] = indent + new
+    elif new is not None:
+        last = max((i for i in range(start, end)
+                    if lines[i].strip() and not lines[i].lstrip().startswith('#')),
+                   default=start)
+        lines.insert(last + 1, new)
+    text = newline.join(lines) + (newline if old.endswith((b'\n', b'\r')) else '')
+    path.write_bytes(text.encode('utf-8'))
+    try:
+        read_site_file(path)
+    except (ValueError, KeyError, TypeError, tomllib.TOMLDecodeError) as err:
+        path.write_bytes(old)
+        raise ValueError(f"{where}: the change was not saved: {err}") from None
+    return value
 
 
 def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:

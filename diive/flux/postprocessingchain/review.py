@@ -30,6 +30,10 @@ year (``'budget'``) or the records with a measured flux in the year
 (``'ustar'``). It is a cheap proxy for the effect on the results, not the
 effect itself.
 
+:func:`item_view` gives the series to show for an item, cut to its period.
+:func:`covering_decisions` gives the decisions of a log that already cover
+an item.
+
 Example::
 
     from diive.flux.postprocessingchain import DecisionLog, review_queue, review_table
@@ -120,6 +124,95 @@ class ReviewItem:
     def to_dict(self) -> dict:
         """The item as a ``dict``."""
         return asdict(self)
+
+
+def covering_decisions(item: ReviewItem, log) -> tuple:
+    """The decisions of ``log`` on the item's ``decision_variable`` whose
+    period overlaps the period of the item.
+
+    Args:
+        item: A :class:`ReviewItem`.
+        log: A :class:`~diive.preprocessing.decisions.DecisionLog`.
+
+    Returns:
+        ``tuple`` of :class:`~diive.preprocessing.decisions.Decision`, in the
+        order of the log.
+    """
+    return tuple(d for d in log.for_variable(item.decision_variable)
+                 if d.overlaps(item.start, item.end))
+
+
+def item_view(data, item: ReviewItem, margin_days: float = 3.0):
+    """The series to show for a review item, cut to its period.
+
+    - ``'qcf_rejection'``: the flux after the QCF of the last QCF level that
+      ran, the flux before it as reference (the rejected records are marked).
+    - ``'long_gap'`` and ``'budget_spread'`` of NEE: the gap-filled flux of
+      the main method in the u* scenario nearest the 50th percentile, the
+      measured flux as reference. Before Level 4.1: the measured flux only.
+    - ``'budget_spread'`` of GPP or RECO: the first partitioning variant in
+      that u* scenario.
+    - ``'ustar_failed'``: the flux after the last QCF level that ran.
+
+    Args:
+        data: Chain result (``FluxLevelData``), the one the queue came from.
+        item: A :class:`ReviewItem` of :func:`review_queue`.
+        margin_days: Days before and after the period, for the items that
+            are not whole years. Default 3.
+
+    Returns:
+        :class:`~diive.flux.postprocessingchain.resultview.LevelView`, None
+        if the run has no series for the item.
+    """
+    from diive.flux.postprocessingchain.resultview import FILLED, REMOVED, LevelView
+    whole_year = item.kind in ('budget_spread', 'ustar_failed')
+    lo, hi = pd.Timestamp(item.start), pd.Timestamp(item.end)
+    if len(item.end) == 10:  # a bare date includes the whole day
+        hi = hi + pd.Timedelta(days=1) - pd.Timedelta(1, 'ns')
+    if not whole_year:
+        lo, hi = lo - pd.Timedelta(days=margin_days), hi + pd.Timedelta(days=margin_days)
+
+    def cut(series):
+        return None if series is None else series.loc[lo:hi]
+
+    if item.kind == 'qcf_rejection':
+        qcf = _last_qcf(data)
+        if qcf is None:
+            return None
+        return LevelView(f"{item.variable} after the QCF, day and night (the item is about "
+                         f"the {item.part} records)",
+                         cut(qcf.filteredseries), reference=cut(qcf.series), marks=REMOVED)
+    if item.kind == 'ustar_failed':
+        qcf = _last_qcf(data)
+        series = qcf.filteredseries if qcf is not None else data.fpc_df[data.meta.fluxcol]
+        return LevelView(f"{data.meta.fluxcol} in {item.start[:4]}", cut(series))
+    found = _scenario_series(data)
+    if found is None:
+        return None
+    scen, measured = found
+    if item.kind == 'budget_spread' and item.variable != data.meta.outname:
+        for variant, by_scen in data.partitioned_cols().items():
+            col = next((c for c in by_scen.get(scen, ()) if c.startswith(f'{item.variable}_')),
+                       None)
+            if col is not None:
+                return LevelView(f"{item.variable}, {variant}, {scen}", cut(data.fpc_df[col]))
+        return None
+    cols = data.gapfilled_cols() if data.levels.has_level41() else {}
+    method = data.main_gapfill_method() if cols else None
+    col = cols.get(method, {}).get(scen) if method else None
+    if col is None:
+        return LevelView(f"{measured.name}, measured ({scen})", cut(measured))
+    return LevelView(f"Gap-filled flux, {method.upper()}, {scen}", cut(data.fpc_df[col]),
+                     reference=cut(measured.rename('measured')), marks=FILLED)
+
+
+def _last_qcf(data):
+    """The QCF result of the last QCF level that ran, None if none ran."""
+    for level in ('L3.2', 'L3.1', 'L2'):
+        qcf = getattr(data.levels, _QCF_LEVELS[level])
+        if qcf is not None:
+            return qcf
+    return None
 
 
 def review_table(items) -> pd.DataFrame:
