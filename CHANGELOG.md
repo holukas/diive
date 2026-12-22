@@ -115,6 +115,11 @@ site, with source-area contour lines.*
 - **Summary per level:** `diive fluxchain run` prints a short summary of each level (records kept, u*
   thresholds, gaps to fill, annual sums), the report shows it as a table, and
   `diive fluxchain summary RESULT` shows it again for an earlier run (`level_summary()`, `format_summary()`).
+- **Diagnostics in the run record:** the run record, the summary per level and `diive fluxchain diff`
+  now include the records each Level 2 test flagged and the QCF rejected (by day and night), the
+  test scores of the ML gap-filling models per u\* scenario and year, and the fit windows of the
+  partitioning. The four partitioning ports count their fit windows per year (skipped, rejected,
+  accepted) in `window_counts`.
 - **One level at a time:** `run_chain_level(data, config, level)` runs one level of the chain with
   the settings `run_chain` would use. A level that ran before runs again, and its results and those
   of the later levels are removed first. The results are the same as with `run_chain`.
@@ -124,6 +129,11 @@ site, with source-area contour lines.*
   summary to continue, to run the level again after a change of the site file, or to stop. diive
   stops with a message when the input, the settings of an earlier level or the diive version
   changed since the saved run. A continued run gives the same results as a full run.
+- **Saved gap-filling models:** the saved Level 4.1 results also hold the trained random forest and
+  XGBoost models, so a loaded model gives the same predictions as before. diive stops with a
+  message when a model file is missing or changed. `save_models = false` in the `[output]` table
+  of the site file (or `save_level(..., models=False)`) leaves the models out, because random
+  forest models are large.
 - **Run viewer:** `diive fluxchain view RESULT` (also **File > Open run result** in the GUI) opens the
   result folder of a run in a small window. It shows the levels of each flux, the summary and the
   settings of each level, and its series as a time series and a heatmap, with the records that the
@@ -144,10 +154,20 @@ site, with source-area contour lines.*
 - **Site setup in the run viewer:** `diive fluxchain view` without a result folder makes a new site,
   fills in its site file (site, input files, roles, fluxes and their settings by level), checks it
   with each problem next to its value, saves it with its comments and runs it (`siteedit`).
+- **How the outlier test decided:** for Level 3.2 the run viewer first shows the Hampel test of
+  the run: the series with the rejected records, the double differences of day and night with
+  the band that each setting gives, and how far each record is from the median. Use it to adjust
+  the window and `n_sigma` (`HampelDecision`, `level32_decision()`).
+- **Defaults in the run viewer:** a setting that the site file does not set shows, in grey, the
+  value that the run uses, for example the Hampel window of 624 records (`setting_defaults()`).
 - **Review queue:** `review_queue()` lists the periods and results of a chain run that need a
   decision (high QCF rejection, long gaps, a wide spread of the annual sums, years without a u*
   threshold), ranked by the number of records they affect. Each item gives the arguments for a
   decision log entry ([#465](https://github.com/holukas/diive/issues/465)).
+- **GUI, review queue:** the new tab Flux ▸ Review queue lists the review items of a result
+  folder, shows the period of each item and writes a decision with its reason into the decision
+  file of the site. `add_decision()` and `remove_decision()` change a decision file and keep its
+  comments ([#465](https://github.com/holukas/diive/issues/465)).
 - **Figures in the run report:** `diive fluxchain run` and `run_site` add the annual budget and the
   cumulative sums of each flux to the report, as PNG files linked in `report.md` and embedded in
   `report.html`. `--no-figures` (`figures=False`) leaves them out.
@@ -164,6 +184,9 @@ site, with source-area contour lines.*
   changed against the earlier record (settings, inputs, thresholds, record counts, annual sums) in
   `changes.txt` and at the top of the report, and keeps the earlier `record.json` in `history/`
   ([#469](https://github.com/holukas/diive/issues/469)).
+- **CSV export of a run:** `diive fluxchain export RESULT` (`export_csv()`) writes the data of a
+  result folder to `data.csv`, and with `--levels` one file per flux and level with the other
+  values of the level objects, for example the quality of the MDS gap-filling.
 - **Short output names:** `short_name_mapping()` and `short_name_df()` export the main results with
   short FLUXNET-style names (`NEE_CUT_50`, `NEE_F_CUT_50`, `NEE_F_CUT_50_QC`, `GPP_NT_CUT_REF`,
   ...) through a fixed mapping, from the main gap-filling method by default. The long names that
@@ -177,11 +200,13 @@ site, with source-area contour lines.*
   copy of the Level 3.2 input. It runs the Hampel filter of the chain on the copy. Then it gives the
   share of the spikes found, per size and for day and night. It also gives the number of real
   records that the settings remove. A spike can remove good records next to it, and the result
-  counts these records apart. The data do not change
+  counts these records apart. The data do not change. The run record and the Level 3.2 summary
+  line of a chain run now state the share of the spikes found
   ([#462](https://github.com/holukas/diive/issues/462)).
 - **Agent interface:** `diive-mcp` (extra `mcp`) is a local MCP server for AI assistants. Its
-  tools inspect a data file, list the valid settings, check and run a site file, read the results
-  and compare two runs. The docs page "AI assistants" explains the setup for Claude Code and Claude
+  tools write the templates of a new site, inspect a data file, list the valid settings, check and
+  run a site file, run one level or a range of levels from the saved levels, show the summary per
+  level, read the results and compare two runs. The docs page "AI assistants" explains the setup for Claude Code and Claude
   Desktop. The docs also get an `llms.txt` file
   ([#470](https://github.com/holukas/diive/issues/470)).
 - **Storage options in `FluxConfig`:** `run_chain` now also takes the storage column, the spike
@@ -203,6 +228,13 @@ site, with source-area contour lines.*
 
 ### Changed
 
+- **FluxIT limits in the flux chain (changes results):** Level 3.2 now removes the records whose
+  flux without storage term is outside the absolute limits of FluxIT and RFlux (FC -100 to 70
+  umol m-2 s-1, LE and H -300 to 1000 W m-2) before the Hampel filter. Level 3.1 screens the
+  storage term of FC, LE and H as FluxIT screens SC: values outside a range (SC -100 to 70, SLE
+  and SH -100 to 100 W m-2) or more than 3 interquartile ranges from the hinges of their time of
+  day are interpolated if their neighbours are at most 2 h apart, else gap-filled.
+  `FluxConfig(outlier_absolute_limits=False, screen_storage_outliers=False)` turns them off.
 - **Lag range of `TimeLagAnalysis` (changes results):** the suggested EddyPro lag range is now
   the part of the histogram peak that stands above the background of the histogram. Before, the
   range stopped at the flat top of the peak and was often only 0.2 s wide, so many good periods

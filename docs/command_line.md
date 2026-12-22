@@ -58,6 +58,7 @@ You can also install diive into a Python environment with `python -m pip install
 4. Run the chain with `diive fluxchain run`.
 5. Look at the results with `diive fluxchain summary` and in the report.
 6. After a change, run again, and compare the two runs with `diive fluxchain diff`.
+7. To use the data in other tools, write them to CSV files with `diive fluxchain export`.
 
 The run viewer can also do steps 1 to 4 in a window. See "Set up a site in the run viewer"
 below.
@@ -131,6 +132,10 @@ The tables of the site file:
   converts the unit.
 - `[flux.<column>]`: one table per flux, with the name of the flux column, for example
   `[flux.FC]` or `[flux.LE]`. The keys are `preset` and the fields of `FluxConfig`.
+- `[output]` (optional): what the result folder keeps. `save_models = false` does not save the
+  trained random forest and XGBoost models of Level 4.1 in `chain/<flux>/`. Random forest models
+  are large (about 27 MB per model and year). The results do not change. Code that needs a
+  model after a load then says to run L4.1 again. Default: `true`.
 
 diive changes units only where `[roles]` or `[input.derived]` tell it to.
 
@@ -325,6 +330,46 @@ Click **Stop comparing** to show this run alone. The viewer keeps only the level
 loaded before a re-run. For a flux that you did not open before the re-run, it compares only the
 run record.
 
+### 7. Write the data to CSV
+
+```bash
+diive fluxchain export CH-LAE/CH-LAE_fluxchain.diive
+```
+
+`diive fluxchain export` writes `data.parquet` of the result folder to `data.csv`: the input
+columns and the results of all fluxes and all levels in one table. This includes the flags, the
+u* scenarios, the gap-filled fluxes, the partitioning results and the REF. The command shows the
+path and the size of each file that it writes.
+
+- The first column is the timestamp of the data, with its name, as `YYYY-MM-DD hh:mm:ss`. For
+  data from EddyPro files, the timestamp is the middle of the averaging period
+  (`TIMESTAMP_MIDDLE`).
+- The values keep their full precision. In pandas, read the file with
+  `float_precision='round_trip'` to get the same numbers. The default parser of pandas can
+  change the last digit.
+- A missing value is an empty field. `--na -9999` writes `-9999`, as in FLUXNET files.
+- The files go into the result folder. `--out FOLDER` writes them into a different folder.
+- If one of the files is already there, the command writes nothing. `--force` replaces the
+  files.
+
+The saved levels in `chain/<flux>/` also hold values that are not in `data.parquet`: the other
+values of the level objects on the timestamps of the data. Examples are the predictions, the
+method, the time window and the quality of each record of the MDS gap-filling, the long-gap
+mask, the features of the machine-learning gap-filling and the inputs of the partitioning.
+`--levels` also writes one file per flux and saved level, `chain_<flux>_<level>.csv`, for
+example `chain_FC_L4.1.csv`. Such a file has the columns that the level added to the data,
+then the values of the level objects. The name of such a value is its place in the level
+object, for example `level41_mds/CUT_50/_gapfilling_df/.PREDICTIONS_QUALITY`.
+
+```bash
+diive fluxchain export CH-LAE/CH-LAE_fluxchain.diive --levels
+diive fluxchain export CH-LAE/CH-LAE_fluxchain.diive --flux FC --level L4.1
+```
+
+`--flux NAME` and `--level LEVEL` write only the level files of this flux or level, and set
+`--levels`. `data.csv` is always written. The command does not write the tables of the levels
+that are not on the timestamps of the data (for example the scores) and the trained models.
+
 (cli-settings-order)=
 ## Set up a site in the run viewer
 
@@ -425,6 +470,7 @@ for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`, or into the folder of
 | `changes.txt` | Only after a run into an existing result folder: the changes since the earlier run |
 | `history/` | Only after a run into an existing result folder: the `record.json` and the report (`.md`, `.html`) of the earlier runs |
 | `chain/<flux>/` | The saved result of each level, for `--level` and `--step` |
+| `data.csv`, `chain_<flux>_<level>.csv` | Only after `diive fluxchain export`: the data as CSV files |
 
 The file `report.html` contains its figures, so you can send this file alone.
 
@@ -462,6 +508,7 @@ The commands use functions of `diive.flux.postprocessingchain` that you can also
 | `diive fluxchain summary` | `summary.format_summary` with `record.read_records` |
 | `diive fluxchain diff` | `record.compare_records` with `record.format_changes` |
 | `diive fluxchain view` | `resultview.read_result`, `resultview.level_views`, `resultview.check_site`, `site.set_flux_settings`, `resultview.compare_views`, `resultview.pair_stats` and `resultview.level_frame` |
+| `diive fluxchain export` | `export.export_csv` and `export.level_data` |
 | `diive fluxchain view` (site setup) | `siteedit.set_values`, `siteedit.read_input`, `siteedit.role_rows`, `siteedit.flux_rows` and `siteedit.check_setup` |
 
 `site.read_site_file` reads and checks a site file. `presets.apply_preset` gives the `FluxConfig`
