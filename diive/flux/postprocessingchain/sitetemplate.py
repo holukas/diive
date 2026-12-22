@@ -111,9 +111,8 @@ preset = "diive"
 # Column of the analyser signal strength, for the signal strength test.
 # signal_strength_col = "CUSTOM_SIGNAL_STRENGTH_IRGA72_MEAN"
 
-# Example for an energy flux: no u* filter and no storage term.
+# Example for an energy flux: no u* filter. The chain adds the storage term.
 # [flux.LE]
-# set_storage_to_zero = true
 # ustar_thresholds = [0]
 # ustar_labels = ["CUT_NONE"]
 '''

@@ -139,11 +139,11 @@ The tables of the site file:
 
 diive changes units only where `[roles]` or `[input.derived]` tell it to.
 
-For an energy flux, switch off the u* filter and the storage term:
+For an energy flux, switch off the u* filter. The chain adds the storage term to LE and H, as it
+does for FC. If the input has no storage term for the flux, add `set_storage_to_zero = true`.
 
 ```toml
 [flux.LE]
-set_storage_to_zero = true
 ustar_thresholds = [0]
 ustar_labels = ["CUT_NONE"]
 ```

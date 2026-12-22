@@ -99,7 +99,7 @@ L2 → L3.1 → L3.2 → L3.3 → L4.1 → L4.2 (optional). `run_chain(data, Flu
 - L4.1 features and MDS drivers must be in `data.full_df`, not `fpc_df` — use `add_driver()`.
 - `FLAG_*_ISFILLED` is informational only, not consumed by `FlagQCF`.
 - **One night for diive's own steps (#460):** `init_flux_data` writes `NIGHTTIME` (`SW_IN_POT` < `nighttime_threshold`, `container.NIGHTTIME_COL`; `DAYTIME` is its complement). An input `NIGHT` (EddyPro) is left alone. The QCF (`FlagQCF(night_col=)`), the L3.2 tests (`StepwiseOutlierDetection(night=)`), the wet-night fill and the reports read it; never compute another night there. Published methods (USTAR detection, MDS, partitioning) keep their own thresholds. `swin_col` was removed from `init_flux_data`.
-- USTAR filtering applies only to CO2/CH4/N2O; for H/LE use `thresholds=[0], threshold_labels=['CUT_NONE']` and `run_level31(data, set_storage_to_zero=True)`.
+- USTAR filtering applies only to CO2/CH4/N2O; for H/LE use `thresholds=[0], threshold_labels=['CUT_NONE']`. The storage term is added to H and LE as to FC. Use `run_level31(data, set_storage_to_zero=True)` only where the data have no storage term for the flux.
 - **[DELIBERATE DEVIATION from ONEFlux — do not "fix"]** u\* filtering is `ustar >= threshold` only. ONEFlux also drops the first record above the threshold after a period below it; diive keeps it (L74). Missing u\* is rejected, as in ONEFlux.
 - Auto-generated threshold labels `CUT_0`, `CUT_1`, … (constant thresholds without labels) are positional, not percentiles.
 - Default `daytime_accept_qcf_below`/`nighttime_accept_qcf_below` is `2` (QCF 0 and 1 kept), as in `FlagQCF`, the notebook and FLUXNET (#457).
