@@ -48,7 +48,8 @@ saved columns and settings:
 - ``FluxStorageCorrectionSinglePointEddyPro`` (``level31``): settings,
   ``results``, the names of the filled storage column and its flag, and the
   timestamps of the screening (``storage_outliers_`` and the others). Not
-  restored: the internal ``_bridged`` series, which only the run itself uses.
+  restored: the internal ``_bridged`` and ``_outlier_screened`` series, which
+  only the run itself uses.
 - ``StepwiseOutlierDetection`` (``level32``): settings, input frame, flags,
   cleaned series and last flag. Not restored: ``last_bounds`` (the band of
   the last test, for plots), which is ``(None, None)`` after a load.
@@ -869,7 +870,8 @@ def _load_level2(ctx: _LoadContext, levels: LevelResults) -> LevelResults:
 # ------------------------------------------------------------------ Level 3.1
 
 _STORAGE_INDEXES = ('storage_outliers_', 'storage_replaced_', 'storage_restarts_',
-                    'storage_discarded_', 'storage_invalid_')
+                    'storage_discarded_', 'storage_invalid_', 'storage_out_of_range_',
+                    'storage_iqr_outliers_', 'storage_interpolated_')
 
 
 def _save_level31(data: FluxLevelData, store: _Store) -> dict:
@@ -888,6 +890,8 @@ def _save_level31(data: FluxLevelData, store: _Store) -> dict:
             'screen_storage_term': obj.screen_storage_term,
             'storage_screening': _enc({**obj.storage_screening, 'repeat': obj._screening_repeat,
                                        'max_run': obj._screening_max_run}),
+            'screen_storage_outliers': obj.screen_storage_outliers,
+            'storage_outlier_screening': _enc(obj.storage_outlier_screening),
             'concentration_col': obj.concentration_col,
             'restart_screening': _enc(obj.restart_screening),
             'concentration_valid': (valid if valid is None or isinstance(valid, str)
@@ -926,14 +930,17 @@ def _load_level31(ctx: _LoadContext, levels: LevelResults) -> LevelResults:
             screen_storage_term=o['screen_storage_term'],
             storage_screening=_dec(o['storage_screening']),
             concentration_col=o['concentration_col'],
-            restart_screening=_dec(o['restart_screening']), concentration_valid=valid)
+            restart_screening=_dec(o['restart_screening']), concentration_valid=valid,
+            # Folders saved before these settings were kept do not have them.
+            screen_storage_outliers=o.get('screen_storage_outliers', False),
+            storage_outlier_screening=_dec(o.get('storage_outlier_screening')))
         obj.strgcol = o['strgcol']
         obj.flux_corrected_col = o['flux_corrected_col']
         obj.gapfilled_strgcol = o['gapfilled_strgcol']
         obj.flag_isgapfilled = o['flag_isgapfilled']
         obj._results = None if o['results'] is None else ctx.frame(o['results'])
         for k in _STORAGE_INDEXES:
-            setattr(obj, k, ctx.index(o['indexes'][k], getattr(obj, k)))
+            setattr(obj, k, ctx.index(o['indexes'].get(k), getattr(obj, k)))
     return dataclasses.replace(
         levels, level31=obj, level31_qcf=_qcf_load(s['level31_qcf'], ctx),
         flux_corrected_col=s['flux_corrected_col'],

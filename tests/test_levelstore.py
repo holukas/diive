@@ -143,10 +143,12 @@ class _Compare(unittest.TestCase):
             for k in ('strgcol', 'flux_corrected_col', 'gapfilled_strgcol', 'flag_isgapfilled',
                       'set_storage_to_zero', 'gapfill_storage_term', 'screen_storage_term',
                       'storage_screening', '_screening_repeat', '_screening_max_run',
+                      'screen_storage_outliers', 'storage_outlier_screening',
                       'concentration_col', 'restart_screening', 'concentration_valid'):
                 self.assertEqual(getattr(a, k), getattr(b, k), k)
             for k in ('storage_outliers_', 'storage_replaced_', 'storage_restarts_',
-                      'storage_discarded_', 'storage_invalid_'):
+                      'storage_discarded_', 'storage_invalid_', 'storage_out_of_range_',
+                      'storage_iqr_outliers_', 'storage_interpolated_'):
                 self.assertTrue(getattr(a, k).equals(getattr(b, k)), k)
         if la.level32 is not None:
             a, b = la.level32, lb.level32
@@ -231,6 +233,23 @@ class TestLevelStore(_Compare):
         from diive.flux.postprocessingchain.levelstore import load_levels
         loaded = load_levels(self.live_folder)
         self.assert_same_record(loaded, self.live['L3.3'], _config())
+
+    def test_storage_outlier_screen_settings(self):
+        """Settings and results of the storage outlier screen come back, also an off switch (L492)."""
+        from diive.flux.postprocessingchain.levels import run_level31
+        from diive.flux.postprocessingchain.levelstore import load_levels, save_level, save_start
+        for kw in ({'storage_interpolation_limit': '1h'}, {'storage_interpolation_limit': None},
+                   {'screen_storage_outliers': False}):
+            with self.subTest(**kw), tempfile.TemporaryDirectory() as folder:
+                save_start(self.live['L2'], folder)
+                save_level(self.live['L2'], 'L2', folder)
+                live = run_level31(self.live['L2'], **kw)
+                save_level(live, 'L3.1', folder)
+                loaded = load_levels(folder)
+                self.assertEqual(loaded.levels.level31.screen_storage_outliers,
+                                 kw.get('screen_storage_outliers', True))
+                self._assert_objects(live.levels, loaded.levels)
+                self.assert_same_record(live, loaded, None)
 
     def test_until_l31(self):
         from diive.flux.postprocessingchain.levelstore import load_levels
