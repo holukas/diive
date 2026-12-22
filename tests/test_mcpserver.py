@@ -97,13 +97,31 @@ class TestTools(unittest.TestCase):
         self.assertIn('oneflux-1.3.7', cf['presets'])
         self.assertIn('[flux.FC]', cf['site_file_format'])
 
+    def test_setup_site(self):
+        from diive.mcpserver import check_site_file, setup_site
+        out = setup_site(str(self.tmp / 'new'), site_id='CH-XYZ')
+        self.assertEqual(out['site_file'], str(self.tmp / 'new' / 'CH-XYZ.toml'))
+        self.assertEqual([Path(f).name for f in out['files']],
+                         ['CH-XYZ.toml', 'decisions.toml', 'README.md'])
+        self.assertTrue(all(Path(f).is_file() for f in out['files']))
+        self.assertIn('check_site_file', out['next_steps'])
+        with self.assertRaisesRegex(ValueError, r'fill in or correct(.|\n)*\[site\] lat = nan'):
+            check_site_file(out['site_file'])  # the check names the empty placeholders
+        with self.assertRaises(FileExistsError):
+            setup_site(str(self.tmp / 'new'), site_id='CH-XYZ')
+        self.assertEqual(len(setup_site(str(self.tmp / 'new'), site_id='CH-XYZ',
+                                        force=True)['files']), 3)
+        with self.assertRaisesRegex(ValueError, 'full path'):
+            setup_site('relative/folder')
+
     def test_plan_run_read_diff(self):
-        from diive.mcpserver import diff_runs, plan_site_file, read_results, run_site_file
+        from diive.mcpserver import diff_runs, check_site_file, read_results, run_site_file
         site = self._site('\n[input.derived]\nVPD_kPa = { from = "VPD_EP", factor = 0.1 }\n')
-        plan = plan_site_file(site)
+        plan = check_site_file(site)
         self.assertTrue(plan['ok'], plan['plan'])
         self.assertIn('L4.1: gap-filling MDS (diive) (main)', plan['plan'])
-        bad = plan_site_file(self._site())  # no VPD_kPa column
+        self.assertTrue(check_site_file(site, fluxes=['FC'], until='L3.3')['ok'])
+        bad = check_site_file(self._site())  # no VPD_kPa column
         self.assertFalse(bad['ok'])
         self.assertIn('VPD_kPa', bad['plan'])
         site = self._site('\n[input.derived]\nVPD_kPa = { from = "VPD_EP", factor = 0.1 }\n')
@@ -117,6 +135,32 @@ class TestTools(unittest.TestCase):
         self.assertEqual(diff_runs(folder, folder), 'No changes.')
         with self.assertRaisesRegex(FileNotFoundError, 'No record.json'):
             read_results(str(self.tmp))
+
+    def test_levels_and_summary(self):
+        from diive.flux.postprocessingchain.stepwise import StaleResultError
+        from diive.mcpserver import run_site_file, run_site_levels, summarize_levels
+        site = self._site('\n[input.derived]\nVPD_kPa = { from = "VPD_EP", factor = 0.1 }\n')
+        with self.assertRaisesRegex(StaleResultError, 'no saved result of L3.1.*run_site_levels'):
+            run_site_levels(site, 'L3.2')  # nothing saved yet
+        folder = run_site_file(site, until='L3.1')['folder']
+        summary = summarize_levels(folder)
+        self.assertEqual(list(summary['fluxes']['FC']), ['L2', 'L3.1'])
+        self.assertIn('Summary per level: FC', summary['text'])
+        self.assertEqual(summarize_levels(folder, fluxes=['FC']), summary)
+        with self.assertRaisesRegex(ValueError, "No record for flux \\['LE'\\]"):
+            summarize_levels(folder, fluxes=['LE'])
+        out = run_site_levels(site, 'L3.2', until='L3.3')
+        self.assertEqual(out['folder'], folder)
+        self.assertEqual(list(out['levels']['FC']), ['L3.2', 'L3.3'])
+        self.assertIn('L3.3', out['text'])
+        self.assertNotIn('L2 ', out['text'])
+        self.assertEqual(list(summarize_levels(folder)['fluxes']['FC']),
+                         ['L2', 'L3.1', 'L3.2', 'L3.3'])
+        self.assertEqual(list(run_site_levels(site, 'L3.3')['levels']['FC']), ['L3.3'])
+        Path(site).write_text(Path(site).read_text(encoding='utf-8').replace(
+            'ustar_thresholds = [0.1]', 'ustar_thresholds = [0.2]'), encoding='utf-8')
+        with self.assertRaisesRegex(StaleResultError, 'L3.3'):
+            run_site_levels(site, 'L4.1')  # the u* threshold of L3.3 changed
 
     def test_import_stays_light(self):
         code = "import sys, diive.mcpserver; print('mcp' in sys.modules)"
@@ -140,6 +184,8 @@ class TestServer(unittest.TestCase):
         self.assertEqual(result.content[0].text, 'PARQUET')
         with self.assertRaisesRegex(ToolError, "FileNotFoundError: No record.json in 'nope'"):
             asyncio.run(server.call_tool('read_results', {'folder': 'nope'}))
+        with self.assertRaisesRegex(ToolError, "ValueError: folder must be a full path"):
+            asyncio.run(server.call_tool('setup_site', {'folder': 'x'}))
 
 
 if __name__ == '__main__':

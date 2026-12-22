@@ -15,11 +15,14 @@ The server gives the assistant these tools:
 
 | Tool | What it does | Command line |
 |---|---|---|
+| `setup_site` | Writes the templates for a new site into a folder: a site file to fill in, an empty decision file and a README. Gives the paths and the next steps | `diive fluxchain setup` |
 | `inspect_file` | Reads a data file. Gives the number of records, the period, the time resolution, the column names, the flux columns and the driver columns with FLUXNET names | |
 | `list_filetypes` | Lists the file types that diive can read, for `filetype` in the site file | |
 | `config_fields` | Lists each valid setting of a `[flux.<column>]` table with its default and description. Also lists the presets and the format of the site file | |
-| `plan_site_file` | Checks a site file and its input without a run. Gives the levels that will run and each problem that would stop the run | `diive fluxchain check` |
+| `check_site_file` | Checks a site file and its input without a run. Gives the levels that will run and each problem that would stop the run | `diive fluxchain check` |
 | `run_site_file` | Runs the chain from a site file, optionally up to a given level. Gives a summary of the results | `diive fluxchain run` |
+| `run_site_levels` | Runs one level or a range of levels from the saved levels of an earlier run. Gives the summary of the levels that ran. Stops with a message if a saved level does not fit the site file, the input or the diive version | `diive fluxchain run --level`, `--until` |
+| `summarize_levels` | Gives the short summary per level of a run, for example the records removed, the USTAR thresholds and the annual sums | `diive fluxchain summary` |
 | `read_results` | Gives the results per flux: the levels that ran, the USTAR thresholds, the record counts, the annual sums with their range, and the methods text with references | |
 | `diff_runs` | Lists the changes between two runs: settings, versions, input files, thresholds, record counts and annual sums | `diive fluxchain diff` |
 
@@ -27,12 +30,20 @@ Examples of requests:
 
 - "Look at `F:/data/eddypro_2024.csv` (EddyPro FLUXNET output). Which flux columns and drivers
   are in it, and at what time resolution?"
+- "Set up a new site CH-LAE in `F:/sites/CH-LAE`." The assistant writes the templates there.
 - "Write a site file for CH-LAE for 2024: FC with XGBoost gap-filling, USTAR thresholds detected
   as in ONEFlux and nighttime partitioning. Check it until no problem is left."
 - "Run the site file up to Level 3.3." Then: "Run all levels."
+- "Run the levels one by one and show me the summary after each level." After a change of the
+  outlier settings: "Run Level 3.2 again."
 - "What is the annual NEE, and what is its range over the USTAR scenarios? Give me the methods
   text with the references."
 - "What changed compared with the run of last month in `F:/results/CH-LAE_2026-11.diive`?"
+
+`diive fluxchain run --step` asks you after each level. The server has no such step mode. To go
+level by level, ask the assistant for it. The assistant runs one level with `run_site_levels`,
+shows you its summary and asks you: continue with the next level, change the site file and run
+the level again, or stop.
 
 The assistant gets the valid settings from `config_fields`, so it does not guess setting names.
 The site file of the assistant is a normal TOML file. You can read it, change it and run it
@@ -113,7 +124,8 @@ with the arguments `-m diive.mcpserver`.
   the chat.
 - **Long runs.** A full run can take minutes to hours. The time depends on the data and the
   settings. For a first check, tell the assistant to run up to a level (`until`), for example up
-  to Level 3.3.
+  to Level 3.3. After a change of the settings of a later level, the assistant can run from that
+  level with `run_site_levels`. The earlier levels are then not run again.
 
 ## Problems
 
@@ -123,7 +135,7 @@ with the arguments `-m diive.mcpserver`.
 - **The message "The diive MCP server needs the mcp package".** Install the extra with
   `python -m pip install "diive[mcp]"`.
 - **A tool gives an error**, for example for a missing file or an unknown setting. The assistant
-  receives the message from diive and can correct the site file. `plan_site_file` gives all the
+  receives the message from diive and can correct the site file. `check_site_file` gives all the
   problems of a site file at one time.
 
 ## Assistants without MCP
@@ -133,4 +145,4 @@ the format of [llmstxt.org](https://llmstxt.org/). This file is a short overview
 links to the important pages. It is for assistants that read web pages.
 
 The tool functions are Python functions in `diive.mcpserver`, for example `inspect_file`,
-`config_fields` and `plan_site_file`. You can also call them in your own code.
+`config_fields` and `check_site_file`. You can also call them in your own code.
