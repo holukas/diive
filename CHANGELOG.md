@@ -174,6 +174,8 @@ Flux chain setup and runs:
   - the records that each Level 2 test flagged and that the QCF rejected, by day and night
   - the test scores of the ML gap-filling models per u\* scenario and year
   - the fit windows of the partitioning
+  - the FluxIT limits and the number of flux and storage records that they remove (also in the
+    methods text)
 
 - **Comparison of two runs:** `compare_records()` and `diive fluxchain diff OLD NEW` list what
   changed between two runs: settings, preset, versions, input files, thresholds, seeds and record
