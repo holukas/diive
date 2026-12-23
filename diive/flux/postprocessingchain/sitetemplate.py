@@ -310,8 +310,8 @@ def write_site_from_data(folder, data, site_id: str | None = None,
       best hour is not clearly worse.
     - Site ID: ``site_id``, else the ID in the file names (form ``CH-LAE``),
       if they have only one.
-    - ``FCH4`` and ``FN2O`` get a table in comments, because their u*
-      thresholds come from the CO2 flux.
+    - ``FCH4`` and ``FN2O`` use the u* thresholds of ``FC``. Without values of
+      ``FC`` in the files, they get a table in comments.
 
     Args:
         folder: Folder for the files. It is created if needed.
@@ -414,9 +414,9 @@ def write_site_from_data(folder, data, site_id: str | None = None,
     if counts:
         found.append('fluxes with values: ' + ', '.join(f"{f} ({c})" for f, c in counts.items()))
         gases = [f for f in ('FCH4', 'FN2O') if f in counts]
-        if gases:
+        if gases and 'FC' not in counts:
             notes.append(f"[flux.{'], [flux.'.join(gases)}]: in comments, because the u* "
-                         f"thresholds come from the FC run. See the site file.")
+                         f"thresholds come from the CO2 flux. See the site file.")
     else:
         missing.append(f"fluxes: no column {', '.join(SETUP_FLUXES)} with values. The chain "
                        f"reads the column names of the EddyPro FLUXNET output (*_fluxnet_*).")
@@ -655,8 +655,11 @@ def _flux_tables(df, fc_table: str) -> tuple[str, dict]:
         elif flux in ('LE', 'H'):
             tables.append(f"[flux.{flux}]\n# Energy flux: no u* filter, all records stay.\n"
                           f'ustar_thresholds = [0]\nustar_labels = ["CUT_NONE"]\n{no_storage}')
+        elif 'FC' in counts:
+            tables.append(f"[flux.{flux}]\n# The run takes the u* thresholds from FC.\n"
+                          f'preset = "diive"\n{no_storage}')
         else:
-            lines = ("Take the u* thresholds from the report of the FC run. Then remove the "
+            lines = ("Write the u* thresholds of the CO2 flux of the site. Then remove the "
                      "first \"#\" of the lines below.\n"
                      f'[flux.{flux}]\nustar_thresholds = [0.1]\nustar_labels = ["CUT_50"]\n'
                      f"{no_storage}")

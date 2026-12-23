@@ -457,7 +457,8 @@ def _gapfilling_scores(levels) -> dict:
     return _jsonable(out)
 
 
-def run_record(data, config=None, preset: str | None = None, inputs=None) -> dict:
+def run_record(data, config=None, preset: str | None = None, inputs=None,
+               ustar_from: str | None = None) -> dict:
     """Record of how a chain result was made, as a JSON-safe dict.
 
     The record reads the settings from the level objects of ``data``, so it
@@ -471,6 +472,8 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         preset: Name of the preset the run used, if any.
         inputs: Paths of the input files. Their size and SHA-256 go into the
             record.
+        ustar_from: The flux that gave the u* thresholds, for example ``'FC'``
+            for a CH4 flux. It goes into ``ustar`` as ``flux``.
 
     Returns:
         Dict with the keys ``record_version``, ``created``, ``software``,
@@ -508,6 +511,9 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         'L3.2': _count(levels.filteredseries_level32_qcf),
         'L3.3': {k: _count(s) for k, s in levels.filteredseries_level33_qcf.items()},
     }
+    ustar = _ustar(levels)
+    if ustar is not None and ustar_from:
+        ustar['flux'] = ustar_from
     return {
         'record_version': RECORD_VERSION,
         'created': datetime.now().isoformat(timespec='seconds'),
@@ -534,7 +540,7 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         'quality_rejections': _quality_rejections(levels),
         'storage': _storage(levels),
         'outliers': _outliers(data, config),
-        'ustar': _ustar(levels),
+        'ustar': ustar,
         'gapfilling': _gapfilling(data),
         'gapfilling_scores': _gapfilling_scores(levels),
         'gapfill_main': data.main_gapfill_method(),
@@ -726,6 +732,8 @@ def _sentences_outliers(o: dict, minutes) -> list[tuple[str, tuple]]:
 
 def _sentences_ustar(u: dict) -> list[tuple[str, tuple]]:
     out = []
+    if u.get('flux'):
+        out.append((f"The u* thresholds are those of the CO2 flux ({u['flux']}) of the site.", ()))
     det = u.get('detection')
     if det is not None:
         mode, n = det['mode'], det['n_iter']

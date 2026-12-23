@@ -545,6 +545,7 @@ def flux_rows(name: str, table: Mapping | None) -> list[FieldRow]:
     from diive.flux.postprocessingchain.presets import (PRESETS, apply_preset, preset_fields,
                                                          with_ustar_lines)
     from diive.flux.postprocessingchain.run_chain import config_fields_by_level
+    from diive.flux.postprocessingchain.ustarshare import uses_co2_thresholds
     table = dict(table or {})
     preset = table.pop('preset', None)
     defaults = _config_defaults()
@@ -555,6 +556,9 @@ def flux_rows(name: str, table: Mapping | None) -> list[FieldRow]:
         if preset in PRESETS:
             config = apply_preset(config, preset, keep=given)
         effective = {f.name: getattr(config, f.name) for f in dataclasses.fields(config)}
+        if uses_co2_thresholds(name, table):  # they come from [flux.FC]
+            effective.update({f: defaults[f] for f in ('ustar_detection_mode', 'ustar_thresholds',
+                                                       'ustar_labels', 'ustar_threshold_type')})
     except (ValueError, TypeError, KeyError):
         # The table has a value that is not valid: the simple rule
         effective = {k: given.get(k, from_preset.get(k, d)) for k, d in defaults.items()}
@@ -590,6 +594,7 @@ def settings_text(site_file=None, what: str | None = None, fluxes=None) -> str:
     from diive.flux.postprocessingchain.run_chain import config_fields_by_level
     from diive.flux.postprocessingchain.settingdefaults import setting_defaults
     from diive.flux.postprocessingchain.site import select_fluxes
+    from diive.flux.postprocessingchain.ustarshare import CO2_FLUX, uses_co2_thresholds
     tables = {'FC': {}}
     if site_file is not None:
         if not Path(site_file).is_file():
@@ -625,6 +630,8 @@ def settings_text(site_file=None, what: str | None = None, fluxes=None) -> str:
         if site_file is not None and table.get('preset'):
             title += f", preset {table['preset']}"
         lines += ([''] if lines else []) + [title]
+        if uses_co2_thresholds(name, table):
+            lines.append(f"The u* thresholds are those of [flux.{CO2_FLUX}] in the site file.")
         shown = None
         for row in rows:
             if what not in (None, row.level, row.name):

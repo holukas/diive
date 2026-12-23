@@ -176,6 +176,8 @@ def _level33(r: dict) -> str:
     det = u.get('detection')
     if det is not None:
         out.append(f"Thresholds detected (mode {det.get('mode')}, {det.get('n_iter')} draws).")
+    elif u.get('flux'):
+        out.append(f"Thresholds of {u['flux']}.")
     elif u.get('source') == 'given':
         out.append("Thresholds given.")
     ttype = u.get('threshold_type')

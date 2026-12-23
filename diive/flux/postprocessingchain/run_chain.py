@@ -399,7 +399,9 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
             _invalid.append(
                 f"ustar_thresholds: diive detects u* thresholds only for a CO2 flux, not for "
                 f"{config.fluxcol}. Use the thresholds of the CO2 flux of the site. Set "
-                f"ustar_thresholds and ustar_labels to the values in the report of the CO2 flux.")
+                f"ustar_thresholds and ustar_labels to the values in the report of the CO2 flux. "
+                f"In a site file with a [flux.FC] table, remove the ustar_ lines instead: the "
+                f"run then takes the thresholds of FC.")
     if _invalid:
         raise ValueError("FluxConfig has invalid value(s):\n"
                          + "\n".join(f"  - {m}" for m in _invalid))

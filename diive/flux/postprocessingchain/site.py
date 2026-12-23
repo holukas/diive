@@ -45,7 +45,8 @@ Site file::
 
 A water or heat flux (``LE``, ``ET``, ``FH2O``, ``H``) without a ``ustar_*``
 key gets no u* filter, as with ``ustar_thresholds = [0]`` and ``ustar_labels =
-["CUT_NONE"]``. The u* filter is only for CO2, CH4 and N2O fluxes.
+["CUT_NONE"]``. The u* filter is only for CO2, CH4 and N2O fluxes. ``FCH4``
+and ``FN2O`` without u* thresholds use those of ``FC`` (see ``ustarshare.py``).
 
 The keys of ``[init]`` are the optional arguments of ``init_flux_data``
 (except ``roles``), the keys of a ``[flux.*]`` table are the ``FluxConfig``
@@ -147,9 +148,15 @@ class FluxSpec:
     ``config`` is the config after the preset: the preset sets every field
     that the table does not give. A key in the table keeps its value, also
     the default value. Run the chain with ``config`` and without ``preset``.
+
+    ``ustar_from`` is the flux that gives the u* thresholds, None if the table
+    sets them. For a CH4 or N2O flux it is ``'FC'``. If FC detects its
+    thresholds, ``config`` has NaN as thresholds until Level 3.3 of FC ran (see
+    :mod:`~diive.flux.postprocessingchain.ustarshare`).
     """
     config: FluxConfig
     preset: str | None = None
+    ustar_from: str | None = None
 
 
 @dataclass(frozen=True)
@@ -272,6 +279,8 @@ def read_site_file(path) -> SiteFile:
     from diive.flux.postprocessingchain.codegen import _config_from_dict, _init_defaults
     from diive.flux.postprocessingchain.presets import (apply_preset, get_preset,
                                                          with_ustar_lines)
+    from diive.flux.postprocessingchain.ustarshare import (CO2_FLUX, uses_co2_thresholds,
+                                                           with_co2_thresholds)
 
     path = Path(path).resolve()
     if path.is_dir():
@@ -385,12 +394,18 @@ def read_site_file(path) -> SiteFile:
             if config is not None:
                 # A key in the table wins over the preset, also with its default value
                 config = apply_preset(config, preset, keep=table)
-        fluxes[name] = FluxSpec(config=config, preset=preset)
+        shares = name != CO2_FLUX and CO2_FLUX in tables and uses_co2_thresholds(name, table)
+        fluxes[name] = FluxSpec(config=config, preset=preset,
+                                ustar_from=CO2_FLUX if shares else None)
     if not tables:
         problems.append("needs at least one [flux.<column>] table.")
     if problems:
         raise ValueError(f"{where}: fill in or correct:\n"
                          + '\n'.join(f"  - {p}" for p in problems))
+    for name, spec in fluxes.items():
+        if spec.ustar_from:
+            fluxes[name] = dataclasses.replace(spec, config=with_co2_thresholds(
+                spec.config, fluxes[spec.ustar_from].config))
 
     return SiteFile(path=path, site_id=str(site['id']), lat=float(site['lat']),
                     lon=float(site['lon']), utc_offset=int(site['utc_offset']),
@@ -805,9 +820,11 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log) -> P
          + (f", {df.index.min():%Y-%m-%d} to {df.index.max():%Y-%m-%d}" if len(df) else ''))
     # Check every flux before anything runs or is written.
     runs, skipped = {}, {}
-    for name in names:
+    # The flux that gives the u* thresholds first
+    for name in sorted(names, key=lambda n: site.fluxes[n].ustar_from is not None):
         try:
-            runs[name] = open_flux(site, name, df, outdir, first=first, stop=stop)
+            runs[name] = open_flux(site, name, df, outdir, first=first, stop=stop,
+                                   scenarios=_co2_scenarios(site, name, runs, df, outdir, stop))
         except LevelNotInSettingsError as err:
             skipped[name] = err  # for example L4.2 of an energy flux
         except ValueError as err:
@@ -817,6 +834,7 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log) -> P
             raise ValueError(hinted) from None
     if not runs:
         raise next(iter(skipped.values()))
+    runs = {name: runs[name] for name in names if name in runs}
     if skipped:
         show(f"{', '.join(skipped)}: the settings do not run {first}. The saved levels stay "
              f"as they are.")
@@ -867,7 +885,8 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log) -> P
     ran_last = None
     while pos <= last:
         lv = CHAIN_LEVELS[pos]
-        todo = [r for r in runs.values() if lv in r.levels]
+        todo = sorted((r for r in runs.values() if lv in r.levels),
+                      key=lambda r: lv == 'L3.3' and r.spec.ustar_from is not None)
         if not todo:
             pos += 1
             continue
@@ -888,6 +907,9 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log) -> P
             tic_level = time.time()
             log.start(line)
             try:
+                source = runs.get(r.spec.ustar_from) if lv == 'L3.3' else None
+                if source is not None and lv in source.levels:
+                    r.take_thresholds(site.fluxes[r.name], source.data.levels.ustar_scenarios, stop)
                 r.run_level(lv)
             except Exception as err:
                 mark_unfinished(outdir, **state, error=str(err) or type(err).__name__)
@@ -937,11 +959,53 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log) -> P
         from diive.flux.postprocessingchain.summary import format_summary
         _console.console.print(format_summary(out.records), markup=False, highlight=False,
                                soft_wrap=True)
+    for name in kept:
+        if _other_thresholds(out.records, name, runs):
+            warn(escape(f"{name} did not run and has other u* thresholds than its flux "
+                        f"{site.fluxes[name].ustar_from} now. Run it again: "
+                        f"{run_command(site, outdir, [name])}"))
     # After 'q' the command to continue is already on the console
     hinted = ask is not None and answer == 'q' and following
     _print_results({name: r for name, r in out.records.items() if name in selected}, outdir,
                    None if hinted else next_command(site, runs, outdir, fluxes))
     return outdir
+
+
+def _co2_scenarios(site: SiteFile, name: str, runs: dict, df, outdir: Path, stop: str | None):
+    """The detected u* scenarios of the CO2 flux for the flux ``name``. None if it
+    needs none, or if the CO2 flux detects them later in this run.
+
+    Raises:
+        ValueError: The CO2 flux does not run now, and its saved Level 3.3 is
+            missing or out of date.
+    """
+    from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS
+    from diive.flux.postprocessingchain.stepwise import open_flux, run_command
+    from diive.flux.postprocessingchain.ustarshare import is_open
+    spec = site.fluxes[name]
+    if (spec.ustar_from is None or not is_open(spec.config)
+            or CHAIN_LEVELS.index(stop or CHAIN_LEVELS[-1]) < CHAIN_LEVELS.index('L3.3')):
+        return None
+    source = runs.get(spec.ustar_from)
+    if source is None:
+        source = open_flux(site, spec.ustar_from, df, outdir, first=None, stop='L3.3')
+        if source.levels:
+            raise ValueError(
+                f"{name} uses the u* thresholds of {spec.ustar_from}, and Level 3.3 of "
+                f"{spec.ustar_from} is not saved or not up to date. Run both: "
+                f"{run_command(site, outdir, [spec.ustar_from, name])}")
+    return None if 'L3.3' in source.levels else source.data.levels.ustar_scenarios
+
+
+def _other_thresholds(records: dict, name: str, runs: dict) -> bool:
+    """True if the flux ``name``, which did not run, has other u* thresholds
+    than the flux that gives them and that ran now."""
+    own = records.get(name, {}).get('ustar') or {}
+    if own.get('flux') not in runs:
+        return False
+    source = records[own['flux']].get('ustar') or {}
+    now = source.get('thresholds') or {}
+    return bool(source) and any(now.get(k) != v for k, v in (own.get('thresholds') or {}).items())
 
 
 def _print_results(records: dict, outdir: Path, command: str | None, log: bool = True) -> None:
@@ -1159,12 +1223,17 @@ def _reread(site: SiteFile, runs: dict, level: str, stop: str | None, rerun: boo
         after the problem is shown on the console. Nothing changes then.
     """
     from diive.core.utils.console import error
+    from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS
     from diive.flux.postprocessingchain.stepwise import apply_reopen, reopen_flux
     try:
         new_site = read_site_file(site.path)
         df, removed = load_site_input(new_site)
+        # The CO2 flux detects its thresholds again if Level 3.3 runs again
+        again = CHAIN_LEVELS.index(level) <= CHAIN_LEVELS.index('L3.3')
         updates = {name: reopen_flux(run, new_site, df, level, stop=stop,
-                                     rerun=rerun and level in run.levels)
+                                     rerun=rerun and level in run.levels,
+                                     scenarios=None if again and run.spec.ustar_from in runs
+                                     else run.scenarios)
                    for name, run in runs.items()}
     except (ValueError, KeyError, FileNotFoundError) as err:
         error(escape(str(err.args[0] if isinstance(err, KeyError) and err.args else err)))
@@ -1247,7 +1316,8 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
                             'levels': list(data.level_ids), 'columns': new,
                             'seconds': run.seconds, 'figures': images,
                             'record': run_record(data, config=config, preset=spec.preset,
-                                                 inputs=site.input_paths())})
+                                                 inputs=site.input_paths(),
+                                                 ustar_from=spec.ustar_from)})
     for name, (data, record) in (kept or {}).items():
         if combined is None:
             combined = data.full_df.copy()
@@ -1422,7 +1492,7 @@ _VARIANT_NAMES = {'partition_nighttime_oneflux': 'nighttime ONEFlux',
                   'partition_daytime_diive': 'daytime diive'}
 
 
-def _steps(prep: dict, data) -> list:
+def _steps(prep: dict, data, ustar_from: str | None = None) -> list:
     from diive.flux.lowres.storage_correction import STORAGE_LIMITS, screens_storage_by_default
     from diive.flux.postprocessingchain.levels.level32 import FLUXIT_FLUX_LIMITS
     from diive.flux.postprocessingchain.presets import no_ustar_filter
@@ -1450,7 +1520,9 @@ def _steps(prep: dict, data) -> list:
                     + (f"absolute limits ({limits[0]:g} to {limits[1]:g}), " if limits else '')
                     + 'Hampel filter')
         elif level == 'L3.3':
-            if c.ustar_detection_mode == 'bootstrap':
+            if ustar_from:
+                text = f"u* thresholds of {ustar_from}"
+            elif c.ustar_detection_mode == 'bootstrap':
                 text = (f"u* detection {c.ustar_bootstrap_detection_mode}, "
                         f"{c.ustar_threshold_type.upper()}, percentiles "
                         f"{', '.join(map(str, c.ustar_bootstrap_percentiles))}")
@@ -1537,7 +1609,8 @@ def _preset_notes(spec: FluxSpec) -> tuple:
     if spec.preset is None:
         return ()
     from diive.flux.postprocessingchain.presets import no_ustar_filter, preset_fields
-    no_filter = no_ustar_filter(spec.config)  # the preset then sets no u* field
+    # The preset then sets no u* field, or the u* fields come from the CO2 flux
+    no_filter = no_ustar_filter(spec.config) or spec.ustar_from is not None
     own = [f"{name} = {format_setting(getattr(spec.config, name)) or 'none'} "
            f"(preset: {format_setting(value) or 'none'})"
            for name, value in preset_fields(spec.preset, spec.config.fluxcol).items()
@@ -1621,6 +1694,7 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
     from diive.flux.postprocessingchain.levels import init_flux_data
     from diive.flux.postprocessingchain.run_chain import prepare_chain
     from diive.flux.postprocessingchain.stepwise import data_problems, site_message
+    from diive.flux.postprocessingchain.ustarshare import for_checks
 
     if not isinstance(site, SiteFile):
         site = read_site_file(site)
@@ -1664,9 +1738,10 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
                     located = True
                     role_values = _role_values(data)
                     found_warnings = found_warnings + _location_warnings(site, df, data)
-                prep = prepare_chain(data, spec.config, until=until)
+                prep = prepare_chain(data, for_checks(spec.config), until=until)
                 flux_problems += data_problems(data, prep, spec.config)
-                levels, steps = tuple(prep['levels']), tuple(_steps(prep, data))
+                levels, steps = tuple(prep['levels']), tuple(
+                    _steps(prep, data, spec.ustar_from))
                 notes = (_preset_notes(spec) + _unit_notes(prep, data.meta.roles)
                          + _ustar_notes(prep, data))
             except (ValueError, KeyError) as err:

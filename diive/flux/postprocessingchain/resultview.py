@@ -225,6 +225,20 @@ def _table_of(raw: dict, key: str):
     return raw.get(key) if isinstance(raw, dict) else None
 
 
+def _with_co2_flux(result: ResultFolder, site, spec) -> tuple:
+    """``spec`` with the u* thresholds that the CO2 flux detected in the run, and
+    a text if a new run of the CO2 flux can give other ones, else ``''``."""
+    from diive.flux.postprocessingchain.stepwise import _with_scenarios
+    from diive.flux.postprocessingchain.ustarshare import is_open
+    source = result.fluxes.get(spec.ustar_from) if spec.ustar_from else None
+    if source is None or 'L3.3' not in source.saved or not is_open(spec.config):
+        return spec, ''
+    data = load_flux(source, until='L3.3')
+    out = check_site(result, source, data).out_of_date
+    text = f"u* thresholds of {spec.ustar_from}" if {'L2', 'L3.1', 'L3.2', 'L3.3'} & set(out) else ''
+    return _with_scenarios(spec, data.levels.ustar_scenarios), text
+
+
 def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
     """Compare the saved levels of a flux with the site file as it is now.
 
@@ -247,7 +261,7 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
     """
     from diive.core.io.tomlfile import TomlError, decode_toml, parse_toml
     from diive.flux.postprocessingchain.site import read_site_file
-    from diive.flux.postprocessingchain.stepwise import _changed, level_settings, site_message
+    from diive.flux.postprocessingchain.stepwise import _changed, _settings, site_message
     if not result.site_file or not Path(result.site_file).is_file():
         return SiteCheck({}, [], f"The site file of the run is not found: {result.site_file}")
     try:
@@ -256,7 +270,8 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
         if spec is None:
             return SiteCheck({}, [], f"The site file has no [flux.{flux.name}] table now.")
         last = flux.saved[-1] if flux.saved else None
-        now = level_settings(data, spec.config, until=last)
+        spec, source = _with_co2_flux(result, site, spec)
+        now = _settings(data, spec.config, last)
     except (ValueError, KeyError, TypeError, OSError) as err:
         return SiteCheck({}, [], f"The site file cannot be checked: "
                                  f"{site_message(err, flux.name, data)}")
@@ -265,6 +280,8 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
         fields = _changed(flux.settings.get(level) or {}, now.get(level) or {})
         if fields:
             changed[level] = fields
+    if source and 'L3.3' in flux.saved:
+        changed['L3.3'] = sorted({*changed.get('L3.3', []), source})
     # The tables that change the start data, against the copies of the run
     copy = Path(result.folder) / 'site.toml'
     if copy.is_file() and 'L2' in flux.saved:

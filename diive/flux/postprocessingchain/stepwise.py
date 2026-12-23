@@ -209,11 +209,15 @@ def _role_example(role: str, data) -> str:
 def _missing_message(err, flux: str, data) -> str:
     """The missing settings of a ``MissingFieldsError`` as lines to add to the
     site file."""
+    from diive.flux.lowres.common import is_co2_flux
     from diive.flux.postprocessingchain.roles import FIELD_ROLES
     values = {'ustar_thresholds': '[0.1]', 'ustar_labels': '["CUT_16", "CUT_50", "CUT_84"]'}
     notes = {'ustar_thresholds': 'in m s-1, with ustar_labels = ["CUT_50"]. For a u* detection, '
                                  'write preset = "diive" and not this line.',
              'ustar_labels': 'one label for each threshold'}
+    if not is_co2_flux(flux):  # an energy flux gets its lines from with_ustar_lines
+        notes['ustar_thresholds'] = ('in m s-1, the thresholds of the CO2 flux. With a [flux.FC] '
+                                     'table, remove the ustar_ lines: the run takes them from FC.')
     roles, lines, other = {}, [], []
     for text in err.missing:
         head, _, reason = text.partition(' (')
@@ -267,8 +271,9 @@ def site_message(err: Exception, flux: str, data=None) -> str:
 
 def _site_prepare(name: str, data, config, until) -> dict:
     """``prepare_chain`` for a flux of a site file, see :func:`site_message`."""
+    from diive.flux.postprocessingchain.ustarshare import for_checks
     try:
-        return _quiet_prepare(data, config, None, until)
+        return _quiet_prepare(data, for_checks(config), None, until)
     except (ValueError, KeyError) as err:
         raise (KeyError if isinstance(err, KeyError) else ValueError)(
             f"{name}: {site_message(err, name, data)}") from None
@@ -451,6 +456,24 @@ def level_settings(data, config, *, preset: str | None = None,
     return out
 
 
+def _settings(data, config, until: str | None) -> dict[str, dict]:
+    """:func:`level_settings`, also for a flux whose u* thresholds are not known
+    yet. The text for them then differs from the settings of each saved level."""
+    from diive.flux.postprocessingchain.ustarshare import for_checks, is_open
+    settings = level_settings(data, for_checks(config), until=until)
+    if is_open(config) and 'L3.3' in settings:
+        settings['L3.3']['ustar_thresholds'] = 'not known yet'
+    return settings
+
+
+def _with_scenarios(spec, scenarios):
+    """``spec`` with the detected u* thresholds of the CO2 flux, if it uses them."""
+    from diive.flux.postprocessingchain.ustarshare import detected_thresholds, is_open
+    if scenarios is None or not spec.ustar_from or not is_open(spec.config):
+        return spec
+    return dataclasses.replace(spec, config=detected_thresholds(spec.config, scenarios))
+
+
 def settings_hashes(settings: dict) -> dict[str, str]:
     """One hash per level, of the settings of the level and of all earlier levels.
 
@@ -624,6 +647,19 @@ class FluxRun:
     reason: str = ''
     #: Saved levels that the settings do not run any more.
     dropped: list = dataclasses.field(default_factory=list)
+    #: The u* scenarios of the CO2 flux that ``spec`` uses, if it detected them.
+    scenarios: object = None
+
+    def take_thresholds(self, spec, scenarios, stop: str | None = None) -> None:
+        """Use the u* thresholds that the CO2 flux has now.
+
+        Args:
+            spec: The ``FluxSpec`` of this flux in the site file.
+            scenarios: ``levels.ustar_scenarios`` of the CO2 flux.
+            stop: Last level of the run.
+        """
+        self.spec, self.scenarios = _with_scenarios(spec, scenarios), scenarios
+        self.settings = _settings(self.data, self.spec.config, stop)
 
     def drop_levels(self) -> None:
         """Delete the saved levels that the settings do not run any more."""
@@ -704,7 +740,7 @@ class FluxRun:
 
 
 def open_flux(site, name: str, df, outdir, *, first: str | None = 'L2',
-              stop: str | None = None) -> FluxRun:
+              stop: str | None = None, scenarios=None) -> FluxRun:
     """Get one flux ready to run from ``first`` to ``stop``. No level runs here
     and nothing is written (see :meth:`FluxRun.begin`).
 
@@ -721,6 +757,9 @@ def open_flux(site, name: str, df, outdir, *, first: str | None = 'L2',
         outdir: Result folder.
         first: First level to run. ``None``: the first level that must run.
         stop: Last level to run. ``None``: the last level of the settings.
+        scenarios: For a flux with the u* thresholds of the CO2 flux, the
+            detected ones (``levels.ustar_scenarios``). ``None``: not known
+            yet, so Level 3.3 must run (see :meth:`FluxRun.take_thresholds`).
 
     Returns:
         A :class:`FluxRun`.
@@ -733,7 +772,8 @@ def open_flux(site, name: str, df, outdir, *, first: str | None = 'L2',
     """
     from diive.flux.postprocessingchain.levelstore import load_levels, saved_levels
     from diive.flux.postprocessingchain.levels import init_flux_data
-    spec = site.fluxes[name]
+    from diive.flux.postprocessingchain.ustarshare import is_open
+    spec = _with_scenarios(site.fluxes[name], scenarios)
     folder = chain_folder(outdir, name)
     start = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
                            utc_offset=site.utc_offset, roles=site.roles,
@@ -745,11 +785,13 @@ def open_flux(site, name: str, df, outdir, *, first: str | None = 'L2',
             f"{name}: the settings do not run {first}. Levels with these settings: "
             f"{', '.join(plan)}.")
     _raise_data_problems(name, start, prep, spec.config)
-    settings = level_settings(start, spec.config, until=stop)
+    settings = _settings(start, spec.config, stop)
     h = input_hash(df)
     find, reason = first is None, ''
     if find:
         first, reason = first_level_to_run(folder, plan=plan, settings=settings, input_hash_now=h)
+        if first == 'L3.3' and reason and is_open(spec.config):
+            reason = f"L3.3 of {spec.ustar_from} runs, which gives the u* thresholds"
     if first != 'L2':
         steps = read_steps(folder) if find else check_saved(
             folder, first, plan=plan, settings=settings, input_hash_now=h, flux=name,
@@ -770,10 +812,10 @@ def open_flux(site, name: str, df, outdir, *, first: str | None = 'L2',
                        if lv not in plan and CHAIN_LEVELS.index(lv) <= last] if find else []
             return FluxRun(name=name, spec=spec, folder=folder, data=data, levels=levels,
                            settings=settings, ran=ran, input_hash=h, save_models=site.save_models,
-                           reason=reason, dropped=dropped)
+                           reason=reason, dropped=dropped, scenarios=scenarios)
     return FluxRun(name=name, spec=spec, folder=folder, data=start, levels=plan,
                    settings=settings, ran={}, input_hash=h, fresh=True,
-                   save_models=site.save_models, reason=reason)
+                   save_models=site.save_models, reason=reason, scenarios=scenarios)
 
 
 def _raise_data_problems(name: str, start, prep: dict, config) -> None:
@@ -783,7 +825,7 @@ def _raise_data_problems(name: str, start, prep: dict, config) -> None:
 
 
 def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
-                rerun: bool = True) -> dict:
+                rerun: bool = True, scenarios=None) -> dict:
     """Check the settings of a site file that was read again, before ``level``
     runs. Nothing changes here: pass the result to :func:`apply_reopen`.
 
@@ -800,6 +842,7 @@ def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
         rerun: ``level`` ran already and runs again, so the settings must
             still run it. With False, a flux whose settings do not run
             ``level`` goes on with its next level.
+        scenarios: As in :func:`open_flux`.
 
     Returns:
         The new values of the :class:`FluxRun`.
@@ -813,7 +856,7 @@ def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
     from diive.flux.postprocessingchain.levels import init_flux_data
     if run.name not in site.fluxes:
         raise ValueError(f"{site.path}: no [flux.{run.name}] table any more.")
-    spec = site.fluxes[run.name]
+    spec = _with_scenarios(site.fluxes[run.name], scenarios)
     h = input_hash(df)
     if level != 'L2' and h != run.input_hash:
         raise StaleResultError(f"{run.name}: The input changed since the saved run. "
@@ -827,7 +870,7 @@ def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
     if rerun and level not in plan:
         raise ValueError(f"{run.name}: the settings do not run {level}. Levels with these "
                          f"settings: {', '.join(plan)}.")
-    settings = level_settings(start, spec.config, until=stop)
+    settings = _settings(start, spec.config, stop)
     if level != 'L2':
         earlier = [lv for lv in run.data.level_ids
                    if CHAIN_LEVELS.index(lv) < CHAIN_LEVELS.index(level)]
@@ -835,7 +878,7 @@ def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
         if message:
             raise StaleResultError(message)
     pos = CHAIN_LEVELS.index(level)
-    new = {'spec': spec, 'settings': settings, 'input_hash': h,
+    new = {'spec': spec, 'settings': settings, 'scenarios': scenarios, 'input_hash': h,
            'save_models': site.save_models,
            'levels': [lv for lv in plan if CHAIN_LEVELS.index(lv) >= pos]}
     if level == 'L2':

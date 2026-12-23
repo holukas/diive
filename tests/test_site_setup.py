@@ -193,10 +193,11 @@ class TestSetupFromData(unittest.TestCase):
         self.assertNotIn('sw_in', raw['roles'])
         self.assertIn('# MISSING: incoming shortwave radiation', text)
         self.assertNotIn('SW_IN_POT', text)  # not a measured column
-        self.assertEqual(list(raw['flux']), ['FC', 'LE'])
+        self.assertEqual(list(raw['flux']), ['FC', 'LE', 'FCH4'])
+        self.assertEqual(raw['flux']['FCH4'],  # the u* thresholds come from FC
+                         {'preset': 'diive', 'set_storage_to_zero': True})
         self.assertTrue(raw['flux']['LE']['set_storage_to_zero'])
         self.assertNotIn('set_storage_to_zero', raw['flux']['FC'])
-        self.assertIn('# [flux.FCH4]', text)
         missing = ' '.join(setup.missing)
         for word in ('site ID', 'UTC offset', 'SW_IN'):
             self.assertIn(word, missing)
