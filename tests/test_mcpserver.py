@@ -110,7 +110,7 @@ class TestTools(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             setup_site(str(self.tmp / 'new'), site_id='CH-XYZ')
         self.assertEqual(len(setup_site(str(self.tmp / 'new'), site_id='CH-XYZ',
-                                        force=True)['files']), 3)
+                                        force=True)['files']), 2)  # keeps decisions.toml
         with self.assertRaisesRegex(ValueError, 'full path'):
             setup_site('relative/folder')
 

@@ -178,8 +178,10 @@ def write_site_template(folder, site_id: str | None = None, force: bool = False)
         folder: Folder for the files. It is created if needed.
         site_id: Site ID, for example ``'CH-LAE'``. ``None``: the site file is
             ``site.toml`` and the ID stays empty.
-        force: Overwrite existing files. If ``False`` (default) and one of the
-            three files exists, nothing is written.
+        force: Overwrite an existing site file and ``README.md``. An existing
+            ``decisions.toml`` always stays as it is, because it can hold
+            manual decisions. If ``False`` (default) and one of the three
+            files exists, nothing is written.
 
     Returns:
         The paths of the written files, the site file first.
@@ -205,8 +207,12 @@ def write_site_template(folder, site_id: str | None = None, force: bool = False)
     existing = [p for p in paths if p.exists()]
     if existing and not force:
         raise FileExistsError(
-            f"{folder}: file(s) exist: {[p.name for p in existing]}. "
-            f"Use force=True (diive fluxchain setup --force) to overwrite them.")
+            f"{folder}: file(s) exist: {[p.name for p in existing]}. Nothing was written. "
+            f"Use another folder for a new site. diive fluxchain setup --force (force=True) "
+            f"overwrites the site file and README.md, and keeps {DECISIONS_FILE}.")
+    texts = {name: text for name, text in texts.items()
+             if name != DECISIONS_FILE or folder / name not in existing}
+    paths = [folder / name for name in texts]
     folder.mkdir(parents=True, exist_ok=True)
     for path, text in zip(paths, texts.values()):
         path.write_text(text, encoding='utf-8')

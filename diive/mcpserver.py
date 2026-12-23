@@ -138,7 +138,8 @@ def setup_site(folder: str, site_id: str | None = None, force: bool = False) -> 
             needed.
         site_id: Site ID, for example ``'CH-LAE'``. The site file is then
             ``<site_id>.toml``. ``None``: ``site.toml`` with an empty ID.
-        force: Overwrite existing template files. If ``False`` (default) and a
+        force: Overwrite an existing site file and README. An existing
+            ``decisions.toml`` always stays. If ``False`` (default) and a
             template file exists, nothing is written.
 
     Returns:
@@ -203,9 +204,9 @@ def run_site_levels(site_file: str, level: str, until: str | None = None,
     from the saved levels of an earlier run, as ``diive fluxchain run
     --level LEVEL --until UNTIL``.
 
-    The run loads the saved levels before ``level`` from the result folder. It
-    first deletes the saved result of ``level`` and of all later levels. It
-    stops with a ``StaleResultError`` if the saved results do not fit: the
+    The run loads the saved levels before ``level`` from the result folder. When
+    ``level`` is finished, its result replaces the saved one, and the saved
+    results of all later levels are deleted. It stops with a ``StaleResultError`` if the saved results do not fit: the
     level before is not saved, or the diive version, the input data or the
     settings of an earlier level changed. The message names the level to run
     first.

@@ -76,7 +76,8 @@ def _parser() -> argparse.ArgumentParser:
     setup.add_argument('--site-id', metavar='ID',
                        help='Site ID, for example CH-LAE. The site file is then ID.toml.')
     setup.add_argument('--force', action='store_true',
-                       help='Overwrite existing template files.')
+                       help='Overwrite an existing site file and README.md. An existing '
+                            'decisions.toml stays as it is.')
     run = sub.add_parser('run', help='Run the flux post-processing chain from a site file.')
     run.add_argument('site_file', help='TOML site file.')
     run.add_argument('--flux', action='append', metavar='NAME',
@@ -170,6 +171,9 @@ def main(argv=None) -> int:
             return 1
         _console.console.print('\n'.join(f"Written: {p}" for p in paths), markup=False,
                                highlight=False, soft_wrap=True)
+        kept = [p for p in (paths[0].parent / 'decisions.toml',) if p not in paths]
+        if kept:
+            success(f"Kept, not changed: {kept[0]}")
         success(f"Fill in {paths[0].name}, then run: diive fluxchain check {paths[0]}")
     elif args.command == 'run':
         import matplotlib
