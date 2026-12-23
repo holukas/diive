@@ -28,7 +28,7 @@ Overview:
     10.5 optimum range, 10.6 causal discovery
 11. Flux chain CLI, next steps: 11.5 findings of the full-year trial, 11.6 parity runs (done),
     11.7 small CLI and GUI follow-ups, 11.9 docs build, 11.10 keep despite flag (parked),
-    11.11 easier command line
+    11.11 easier command line (next, start here)
 
 Bundles 6 to 10 are one line per GitHub issue. The detail is in the issue.
 
@@ -284,35 +284,106 @@ RECO and GPP identical, daytime at most 2.9e-6, 146 of 146 daytime windows.
 Run the docs build with the gallery before the release.
 
 ### 11.11 Easier command line
-Five reviewers used the commands as different users on 2026-12-23. The bugs are fixed (L500 to L509).
-A new user needed 7 commands and 9 edited lines for the first FC result. Ideas, by benefit:
+**Start here.** Five reviewers used the commands as different users on 2026-12-23: first-time user
+(CH-AWS, one month), raw EddyPro files (CH-HON 2024-2025), step-by-step expert (CH-LAE 2024), wrong
+input and scripts, and a user of the results. The calculations were correct, except for the bugs. The ten
+bugs are fixed (L500 to L509, commits `dbe57afd` to `88846c63`, tests in `tests/test_chain_safety.py`).
+A new user needed 7 commands and 9 edited lines for the first FC result. The goal is 2 commands and
+almost no edited lines. All paths below are in `diive/flux/postprocessingchain/`, except `diive/cli.py`.
+The order is a recommendation. Each step can be one session.
 
-1. `setup --data "data/*.csv"` fills in the site file. EddyPro FLUXNET files have the coordinates
-   (`BADM_LOCATION_LAT`, `BADM_LOCATION_LONG`), the file type, the fluxes and the columns. The UTC offset
-   follows from `SW_IN_POT`.
-2. `run` finds the levels that must run again and uses the other saved levels. `--fresh` runs all.
-3. `run` ends with the annual sums, the file to open and the next command.
-4. `results.csv` with short names (`shortnames.py`) and units. The final NEE is column 407 of 470.
-5. Messages in the words of the site file: file, line, lines to paste, "Did you mean ...?", hints for
-   `\\` in paths and for decimal commas. Python terms such as `FluxConfig` and `init_flux_data` go.
-6. `check`: number of records and gaps per input file, all problems at once.
-7. Quiet output with one line per level and progress. The full log goes to a file.
-8. Report: results on the first page.
-9. Meteo files in another format next to EddyPro files.
-10. `diive fluxchain settings`: all settings with default and meaning.
-11. Accept `l3.3`, `--flux fc` and a site file where a result folder is needed. LE and H without u* lines.
-12. `diff`: changed settings first, then the annual sums. `--all` for the rest.
+**Step A: small changes, no decision needed**
 
-Reported by one reviewer, not checked yet:
+- [ ] A1. `run` ends with the results: the annual sum of each flux with its unit and its range over the
+  u* scenarios, the share of measured records, the file to open first and the next command. Today the
+  sums are inside long lines of `format_summary` (`summary.py`). `run_site` prints them (`site.py`).
+- [ ] A2. Messages in the words of the site file. `prepare_chain` (`run_chain.py`) says "FluxConfig is
+  missing field(s)" and names `init_flux_data`. Name the `[roles]` lines to add, as `data_problems`
+  (`stepwise.py`) does. Keep the Python text for calls from Python.
+- [ ] A3. TOML errors: name the file, show the line and give a hint for `\` in paths, decimal commas,
+  missing quotes and `[decision]` in place of `[[decision]]`. Read files with a byte order mark (saved
+  by PowerShell 5). Places: `read_site_file` (`site.py`), `DecisionLog.from_toml`
+  (`diive/preprocessing/decisions.py`).
+- [ ] A4. "Did you mean ...?" for settings, columns, presets, fluxes and file types (`difflib`), in place
+  of the list of all names.
+- [ ] A5. `check`: number of records and gaps per input file. Show all problems of the site file at once,
+  not only those of the first wrong table.
+- [ ] A6. Accept `l3.3`, `3.3`, `--flux fc`, `--flux FC,LE`, and a site file where a result folder is
+  needed (`summary`, `diff`, `export`). A `[flux.LE]` table without u* lines means no u* filter. With
+  the preset `oneflux-1.3.7` the documented LE lines fail, because the preset needs thresholds per year.
+- [ ] A7. `diive fluxchain settings [SITE] [LEVEL or NAME]`: all settings with value, default and
+  meaning. `flux_rows` (`siteedit.py`) already returns them.
 
-- Methods text: "the data of that year and its neighbouring years" for input of one year. "25% of the
-  records" in the test set is wrong for CUT_16 (18.4 %).
-- The spike test line gives another number of removed records than the Hampel filter in the run.
-- A decision on FC makes L2 of LE out of date, so `--step` with both fluxes cannot take it over.
-- An old `data.csv` stays next to a newer `data.parquet`.
-- Tracebacks for wrong value types in the site file, for example `files = 5`, and for a console that
+**Step B: the two largest gains**
+
+- [ ] B1. `setup --data "data/*.csv"` fills in the site file. EddyPro FLUXNET files have the coordinates
+  (`BADM_LOCATION_LAT`, `BADM_LOCATION_LONG`), the file type, the fluxes with values and the columns
+  (`TA_EP`, `VPD_EP` in hPa). The UTC offset follows from `SW_IN_POT`: compare it with `potrad` for each
+  whole hour. CH-HON 2025 gave a mean difference of 15 W m-2 for +1 h, 60 for 0 h and 88 for +2 h.
+  Write the source of each value as a comment and say what is missing, for example measured radiation.
+  Start: `sitetemplate.py`, `read_input` and `set_values` (`siteedit.py`).
+- [ ] B2. `run` finds the levels that must run again, per flux, and uses the other saved levels.
+  `--fresh` runs all levels. Then nobody needs `--level` (keep it for scripts). `check_saved`,
+  `level_settings` and the hashes exist (`stepwise.py`). Test: a run from each level is the same as a
+  full run, also with decisions.
+
+**Step C: output**
+
+- [ ] C1. `results.csv` in the result folder with short names and units. The final NEE is column 407 of
+  470 in `data.csv`. `short_name_df` (`shortnames.py`) already makes the columns.
+- [ ] C2. Quiet output: one line per level and flux, with progress in L4.1. The full log goes to a file,
+  and `--verbose` shows it. A run with two fluxes prints about 170 lines today. Also remove the pandas
+  `PerformanceWarning` of `_parse_timestamp_index` (`diive/core/io/filereader.py`).
+- [ ] C3. Report: annual sums, cumulative figure and record counts on the first page, then the details.
+- [ ] C4. `diff`: changed settings first, then the annual sums. `--all` for the rest.
+
+**Step D: larger**
+
+- [ ] D1. Meteo files in another format next to EddyPro files, for example one `[[input.source]]` table
+  per format. Today only a CSV file in the EddyPro FLUXNET format works next to EddyPro files
+  (`TIMESTAMP_END` as YYYYMMDDhhmm, FLUXNET names). First step: put this in the docs.
+- [ ] D2. Variants of a run: `run SITE --variant NAME --set FC.outlier_sigma_daytime=4`.
+
+**Decide first (user)**
+
+- B2: does a plain `run` use the saved levels by default? Today it runs all levels.
+- C1: is the main result the `CUT_50` scenario?
+- D1: format of the site file for more than one input format.
+- The commands keep `plan` as a second name of `check`. Drop it?
+
+**Reported by a reviewer, not checked yet.** Reproduce first, then add a finding:
+
+- [ ] Methods text (`record.py`, `_sentences_ml`): "the data of that year and its neighbouring years" for
+  input of one year. "25% of the records" in the test set is wrong for `CUT_16` (18.4 %).
+- [ ] The spike test line gives another number of removed records than the Hampel filter in the run
+  (CH-LAE 2024 FC: 378 and 339).
+- [ ] A decision on FC makes L2 of LE out of date, so `--step` with both fluxes cannot take it over.
+- [ ] An old `data.csv` stays next to a newer `data.parquet`. `export --level` also writes `data.csv`.
+- [ ] Tracebacks for wrong value types in the site file, for example `files = 5`, and for a console that
   cannot show a character of a path.
-- The report and `project.json` hold full local paths, with the user name of the computer.
+- [ ] The report, `record.json` and `project.json` hold full local paths, with the user name of the
+  computer.
+- [ ] The last records of an EddyPro year file make a false extra year (CH-HON: 2 records in 2026) with
+  a u* note and a partitioning warning.
+- [ ] `changes.txt` compares with the last partial run, so a changed setting can be missing in it.
+- [ ] The figure titles say "Cumulative NEE_L3.1" for the gap-filled NEE of L4.1.
+
+**Loose ends**
+
+- [ ] "A full run takes minutes to hours" in `docs/command_line.md`, `docs/ai_assistants.md` and
+  `diive/mcpserver.py`. One year of CH-LAE (FC and LE, XGBoost) takes about half a minute, FC with random
+  forest about 6 minutes.
+- [ ] The flowchart `diive-data/reports/cli_fluxchain_flowchart.html` is from 2026-12-22. It does not
+  show the changes of L500 to L509: `WARNING` lines of `check`, folder protection, `unfinished.json`.
+- [ ] `tests/test_gui.py` ran only in part after L500 to L509 (98 tests for chain, site, files and
+  projects).
+
+**Test data:** the example CSV of CH-AWS in `diive/configs/exampledata` (needs
+`ustar_thresholds = [0.1]`, one month is too short for the u* detection). CH-HON: the EddyPro files in
+`dataset_ch-hon_flux_product-data/data/OPENLAG-IRGA-Level-0_fluxnet_2024-2026.03`. CH-LAE: the year 2024
+of `00_FPPC_IRGA72_INPUT_2016-2026.09.parquet` in
+`dataset_ch-lae_flux_product-data/workflow/30_FLUX_POST-PROCESSING_CHAIN/IRGA72`. Use copies in a
+temporary folder.
 
 ### 11.10 Keep despite flag (parked)
 A decision type that keeps records a quality test would reject. Parked on 2026-12-22.
