@@ -239,6 +239,23 @@ def _with_co2_flux(result: ResultFolder, site, spec) -> tuple:
     return _with_scenarios(spec, data.levels.ustar_scenarios), text
 
 
+def _changed_decisions(result: ResultFolder, site, name: str) -> tuple[bool, bool]:
+    """Compare the decision file with its copy in the result folder: True if the
+    decisions on the flux ``name`` changed (Level 3.2), and True if the ones on
+    other variables that this flux uses changed (Level 2)."""
+    from diive.flux.postprocessingchain.site import flux_decisions
+    from diive.flux.postprocessingchain.stepwise import _DECISION_KEYS
+    from diive.preprocessing.decisions import DecisionLog
+    parts = []
+    for path in (Path(result.folder) / 'decisions.toml', site.decisions):
+        log = DecisionLog.read(path) if path is not None and path.is_file() else DecisionLog()
+        found = [(d.variable == name, [getattr(d, k) for k in _DECISION_KEYS])
+                 for d in flux_decisions(site, name, log).decisions]
+        parts.append(([d for own, d in found if own], [d for own, d in found if not own]))
+    (own_old, other_old), (own_now, other_now) = parts
+    return own_old != own_now, other_old != other_now
+
+
 def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
     """Compare the saved levels of a flux with the site file as it is now.
 
@@ -292,11 +309,11 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
             old = new = {}
         parts = [f'[{key}]' for key in ('site', 'input', 'init', 'roles')
                  if _table_of(old, key) != _table_of(new, key)]
-        old_dec = Path(result.folder) / 'decisions.toml'
-        now_dec = site.decisions
-        if (old_dec.is_file() != (now_dec is not None and now_dec.is_file())
-                or (old_dec.is_file() and old_dec.read_bytes() != now_dec.read_bytes())):
+        own, other = _changed_decisions(result, site, flux.name)
+        if other:
             parts.append('decisions')
+        if own and 'L3.2' in flux.saved:
+            changed['L3.2'] = sorted({*changed.get('L3.2', []), 'decisions'})
         if parts:
             changed['L2'] = sorted(set(changed.get('L2', [])) | set(parts))
     first = next((lv for lv in flux.saved if lv in changed), None)

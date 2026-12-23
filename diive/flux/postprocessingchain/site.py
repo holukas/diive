@@ -634,6 +634,49 @@ def _load_input(site: SiteFile) -> tuple[pd.DataFrame, list[str], list[str], lis
     return df.drop(columns=removed), removed, messages, records
 
 
+def flux_decisions(site: SiteFile, name: str, log=None):
+    """The manual decisions for the run of the flux ``name``.
+
+    A decision on a flux with its own ``[flux.*]`` table applies only to the run
+    of that flux, at Level 3.2. The other fluxes do not need it, so their saved
+    levels stay valid. It applies to another flux only if that flux uses the
+    column, for example as a driver.
+
+    Args:
+        site: The site file.
+        name: Name of the ``[flux.*]`` table.
+        log: The ``DecisionLog``. ``None``: the decision file of ``site``.
+
+    Returns:
+        A ``DecisionLog``, or None without a decision file.
+    """
+    from diive.preprocessing.decisions import DecisionLog
+    if log is None:
+        if site.decisions is None:
+            return None
+        log = DecisionLog.read(site.decisions)
+    used = {spec['from'] for spec in site.derived.values()}
+    if site.roles is not None:
+        used |= {entry.name for entry in site.roles.entries.values()}
+    spec = site.fluxes.get(name)
+    if spec is not None:
+        used |= _texts({k: v for k, v in dataclasses.asdict(spec.config).items() if k != 'fluxcol'})
+    other = set(site.fluxes) - {name} - used
+    return dataclasses.replace(
+        log, decisions=tuple(d for d in log.decisions if d.variable not in other))
+
+
+def _texts(value) -> set:
+    """All texts in nested dicts and lists."""
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, Mapping):
+        return set().union(*(_texts(v) for v in (*value.keys(), *value.values())))
+    if isinstance(value, (list, tuple, set)):
+        return set().union(*(_texts(v) for v in value))
+    return set()
+
+
 #: Columns of the EddyPro FLUXNET files with the coordinates of the site.
 _LOCATION_COLUMNS = {'lat': 'BADM_LOCATION_LAT', 'lon': 'BADM_LOCATION_LONG'}
 
@@ -1256,7 +1299,7 @@ class _Output:
     figures: bool
     kept: dict = dataclasses.field(default_factory=dict)
     records: dict = dataclasses.field(default_factory=dict)
-    _previous: tuple | None = None
+    _previous: list | None = None
     _read_previous: bool = False
 
     def write(self, site: SiteFile, df: pd.DataFrame, removed: list, runs: dict,
@@ -1281,7 +1324,11 @@ class _Output:
                         shutil.copyfile(report, self.outdir / HISTORY_DIR / f'report_{stamp}.{ext}')
                 info(f"The record and the report of the run of {old_created} are kept "
                      f"in {HISTORY_DIR}/")
-                self._previous = (previous, old_created, history)
+                # The newest first. A run with fewer levels cannot tell what changed in the
+                # later ones, see _compare_with
+                paths = sorted((self.outdir / HISTORY_DIR).glob('record_*.json'),
+                               key=lambda p: (p.name != Path(history).name, -p.stat().st_mtime))
+                self._previous = paths
         _write_results(site, self.outdir, df, removed, runs, self.started,
                        time.time() - self.tic, until, self.figures, self._previous, self.records,
                        kept=self.kept)
@@ -1289,9 +1336,70 @@ class _Output:
         clear_unfinished(self.outdir, self.names)
 
 
+def _compare_with(paths: list, records: dict) -> tuple:
+    """What changed since the last run that has all levels of this run.
+
+    A run with ``until`` or ``level`` can have fewer levels. Compared with it,
+    each value of the later levels is new, and a setting that changed before
+    that run does not show.
+
+    Args:
+        paths: Records of the earlier runs, the previous run first.
+        records: Records of this run by flux.
+
+    Returns:
+        ``(created, path in the result folder, changes, name of the run)``. Without a
+        run with all levels it is the previous run, and the values of the
+        levels that only one of the two runs has are left out.
+    """
+    from diive.flux.postprocessingchain.record import compare_records, read_records
+    base = None
+    for path in paths:
+        try:
+            old = {n: r for n, r in read_records(path).items() if n in records}
+        except (OSError, ValueError, KeyError):
+            continue
+        if base is None:
+            base = (path, old)
+        if old and all(set(records[n].get('levels') or ()) <= set(r.get('levels') or ())
+                       for n, r in old.items()):
+            base = (path, old)
+            break
+    path, old = base or (paths[0], {})
+    other = {n for n, r in old.items() if r.get('levels') != records[n].get('levels')}
+    found = [c for c in compare_records(old, records)
+             if c.flux not in other or c.key == 'record' or c.key.startswith('config.')
+             or (c.old is not None and c.new is not None)]
+    created = next(iter(old.values()), {}).get('created', 'unknown')
+    name = 'the previous run' if path == paths[0] else 'the last run with these levels'
+    return created, f"{HISTORY_DIR}/{path.name}", found, name
+
+
+def _set_aside_csv(outdir: Path) -> None:
+    """Rename the CSV files of ``diive fluxchain export`` in the result folder,
+    because they have the data of an earlier run: ``data.csv`` to
+    ``data_old.csv``."""
+    from diive.flux.postprocessingchain.export import DATA_CSV
+    names = [p for p in (outdir / DATA_CSV, *sorted(outdir.glob('chain_*_L*.csv')))
+             if p.is_file() and not p.stem.endswith('_old')]
+    done = []
+    for path in names:
+        try:
+            os.replace(path, path.with_name(f"{path.stem}_old.csv"))
+        except OSError:
+            warn(f"{path.name} has the data of an earlier run. Another program has it open. "
+                 f"Close it and run diive fluxchain export --force.")
+        else:
+            done.append(path.name)
+    if done:
+        show(f"Renamed the CSV files of an earlier run: "
+             + ', '.join(f"{n} to {n.removesuffix('.csv')}_old.csv" for n in done)
+             + ". For new files run diive fluxchain export.")
+
+
 def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list, runs: dict,
                    started: datetime, seconds: float, until: str | None, figures: bool,
-                   previous: tuple | None, records: dict, kept: dict | None = None) -> None:
+                   previous: list | None, records: dict, kept: dict | None = None) -> None:
     """Write the project, the records, the change report and the report.
     ``records`` gets the record of each flux. ``kept`` (``{name: (data,
     record)}``) are fluxes of the earlier run that did not run now: their
@@ -1341,10 +1449,8 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
     records.update({run['name']: run['record'] for run in blocks_runs})
     changes = None
     if previous is not None:
-        from diive.flux.postprocessingchain.record import compare_records
-        old, old_created, history = previous
-        changes = (old_created, history, compare_records(old, records))
-        extras['diive_run']['previous_record'] = history
+        changes = _compare_with(previous, records)
+        extras['diive_run']['previous_record'] = f"{HISTORY_DIR}/{previous[0].name}"
     project = DiiveProject(name=site.site_id, data=combined, extras=extras)
     write_table(outdir, lambda: save_project(outdir, project),
                 {**{name: run.data.full_df for name, run in runs.items()},
@@ -1359,11 +1465,12 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
                                         encoding='utf-8')
     if changes is not None:
         from diive.flux.postprocessingchain.record import format_changes
-        old_created, history, found = changes
+        old_created, history, found, run_text = changes
         (outdir / 'changes.txt').write_text(
-            f"Changes since the previous run ({old_created}, {history}):\n"
+            f"Changes since {run_text} ({old_created}, {history}):\n"
             f"{format_changes(found)}\n", encoding='utf-8')
-        show(f"{len(found)} change(s) since the previous run of {old_created} (changes.txt)")
+        show(f"{len(found)} change(s) since {run_text} of {old_created} (changes.txt)")
+    _set_aside_csv(outdir)
     blocks = _report_blocks(site, df, removed, blocks_runs, started, seconds, until,
                             changes=changes)
     (outdir / 'report.md').write_text(_to_markdown(blocks), encoding='utf-8')
@@ -1628,6 +1735,7 @@ _USTAR_MIN_NIGHT = 4000
 def _ustar_notes(prep: dict, data) -> tuple:
     """A note for each year with few nighttime records of the flux when the
     chain detects the u* thresholds. The detection can then fail."""
+    from diive.flux.postprocessingchain.budget import short_years
     c = prep['config']
     if 'L3.3' not in prep['levels'] or c.ustar_detection_mode != 'bootstrap':
         return ()
@@ -1636,7 +1744,9 @@ def _ustar_notes(prep: dict, data) -> tuple:
         return ()
     flux = data.full_df[data.meta.fluxcol]
     counts = (flux.notna() & (night == 1)).groupby(flux.index.year).sum()
-    few = {int(y): int(n) for y, n in counts.items() if n < _USTAR_MIN_NIGHT}
+    short = short_years(flux.index)
+    few = {int(y): int(n) for y, n in counts.items()
+           if n < _USTAR_MIN_NIGHT and int(y) not in short}
     if not few:
         return ()
     years = ', '.join(f"{y}: {n}" for y, n in few.items())
@@ -1721,7 +1831,7 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
         except (ValueError, KeyError, FileNotFoundError) as err:
             problems.append(str(err.args[0] if isinstance(err, KeyError) else err))
 
-    plans, roles, decisions, role_values = {}, (), (), {}
+    plans, roles, decisions, role_values = {}, (), {}, {}
     located = False
     for name in names:
         spec = site.fluxes[name]
@@ -1731,9 +1841,10 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
             try:
                 data = init_flux_data(df=df, fluxcol=name, site_lat=site.lat,
                                       site_lon=site.lon, utc_offset=site.utc_offset,
-                                      roles=site.roles, decisions=site.decisions,
+                                      roles=site.roles, decisions=flux_decisions(site, name),
                                       derived=site.derived, **site.init)
-                roles, decisions = data.meta.roles, data.meta.decisions
+                roles = data.meta.roles
+                decisions.update({a.decision: a for a in data.meta.decisions})
                 if not located:  # the same for each flux
                     located = True
                     role_values = _role_values(data)
@@ -1748,12 +1859,16 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
                 flux_problems.append(_preset_hint(site_message(err, name, data), spec))
         plans[name] = FluxPlan(name=name, preset=spec.preset, levels=levels, steps=steps,
                                problems=tuple(flux_problems), notes=notes)
+    if decisions:  # each flux has its own, show them in the order of the file
+        from diive.preprocessing.decisions import DecisionLog
+        order = DecisionLog.read(site.decisions).decisions
+        decisions = {d: decisions[d] for d in order if d in decisions}
     idx = df.index if df is not None else None
     return SitePlan(site=site, files=tuple(files),
                     records=0 if idx is None else len(idx),
                     period=() if idx is None or not len(idx) else (idx.min(), idx.max()),
                     columns=0 if df is None else len(df.columns), roles=roles,
-                    decisions=decisions, fluxes=MappingProxyType(plans),
+                    decisions=tuple(decisions.values()), fluxes=MappingProxyType(plans),
                     problems=tuple(problems), resolution=_resolution(idx),
                     warnings=tuple(found_warnings), role_values=MappingProxyType(role_values),
                     file_records=tuple(records))
@@ -1776,7 +1891,7 @@ def _flux_figures(data, name: str, outdir: Path) -> list:
     still saved."""
     import matplotlib.pyplot as plt
     from matplotlib.figure import Figure
-    from diive.flux.postprocessingchain.budget import annual_units, chain_budgets
+    from diive.flux.postprocessingchain.budget import annual_units, chain_budgets, short_years
     from diive.flux.postprocessingchain.reports import plot_gapfilled_cumulative
 
     if not data.levels.has_level41():
@@ -1796,7 +1911,10 @@ def _flux_figures(data, name: str, outdir: Path) -> list:
             budget.plot(ax=fig.add_subplot(), showplot=False)
             save(fig, f"budget_{var}", f"Annual {var}: range over all members and per source.")
         gain, units = annual_units(data) or (1, '')
-        fig = plot_gapfilled_cumulative(data, gain=gain, units=units, showplot=False)
+        short = short_years(data.fpc_df.index)
+        years = [y for y in data.fpc_df.index.year.unique() if y not in short]
+        fig = plot_gapfilled_cumulative(data, gain=gain, units=units, start_year=min(years),
+                                        end_year=max(years), showplot=False)
         try:
             save(fig, 'cumulative', 'Cumulative sums of the gap-filled fluxes, one line per year.')
         finally:
@@ -1958,10 +2076,10 @@ def _change_blocks(changes) -> list:
     if changes is None:
         return []
     from diive.flux.postprocessingchain.record import format_changes
-    old_created, history, found = changes
+    old_created, history, found, run_text = changes
     lines = format_changes(found).splitlines() if found else []
-    blocks = [('h2', 'Changes since the previous run'),
-              ('p', f"Previous run: {old_created}, record kept as {history}. "
+    blocks = [('h2', f"Changes since {run_text}"),
+              ('p', f"Run of {old_created}, record kept as {history}. "
                     + (f"{len(found)} change(s)." if found else "No changes."))]
     if lines:
         more = len(lines) - _MAX_CHANGES

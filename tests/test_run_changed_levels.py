@@ -88,11 +88,11 @@ class TestRunChangedLevels(unittest.TestCase):
         fluxes = ('FC', 'LE')
         self._run('run', text)
         later = ('L3.2', 'L3.3', 'L4.1')
-        # A decision on FC: L3.2 of FC. It is an input decision for LE, so LE runs from L2
+        # A decision on FC: L3.2 of FC. LE does not use FC, so its levels stay
         self.decisions.write_text(DECISION.format(var='FC', why='x'), encoding='utf-8')
         ran = self._run('run', text)
         self.assertEqual([lv for f, lv in ran if f == 'FC'], list(later))
-        self.assertEqual([lv for f, lv in ran if f == 'LE'][0], 'L2')
+        self.assertEqual([lv for f, lv in ran if f == 'LE'], [])
         self._run('full', text, fresh=True)
         self._assert_same('run', 'full', fluxes)
         # Another reason changes no result, but the record

@@ -1390,7 +1390,7 @@ class FluxLevelData:
             ax.plot(x, y, 'o', color=color, markersize=6, zorder=4)
             ax.annotate(text, (x, y), xytext=(8, 0), textcoords='offset points', va='center',
                         fontsize=10, fontweight='bold', color=color)
-        ax.set_ylabel(f"Cumulative {self._flux_varname(ustar_scenario)}{f' ({units})' if units else ''}")
+        ax.set_ylabel(f"Cumulative {self.meta.outname}{f' ({units})' if units else ''}")
         cp.style_axes(ax)
         ax.margins(x=0.06)
         ax.legend(loc='best', frameon=False, fontsize=9)
@@ -1398,7 +1398,7 @@ class FluxLevelData:
         nice_date_ticks(ax=ax)
 
         from diive.flux.postprocessingchain.levels._shared import scenario_name
-        auto_title = (f"Cumulative {self._flux_varname(ustar_scenario)}, USTAR scenario "
+        auto_title = (f"Cumulative gap-filled {self.meta.outname}, USTAR scenario "
                       f"{scenario_name(self, ustar_scenario)}")
         if own_fig:
             cp.figure_title(fig, title or auto_title,

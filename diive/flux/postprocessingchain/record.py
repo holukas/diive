@@ -43,7 +43,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from diive.flux.postprocessingchain.budget import chain_budgets
+from diive.flux.postprocessingchain.budget import chain_budgets, short_years
 
 RECORD_VERSION = 1
 
@@ -457,6 +457,13 @@ def _gapfilling_scores(levels) -> dict:
     return _jsonable(out)
 
 
+def _without_years(value, years: set):
+    """``value`` without the entries of ``years`` (as text) in its nested dicts."""
+    if not isinstance(value, dict) or not years:
+        return value
+    return {k: _without_years(v, years) for k, v in value.items() if str(k) not in years}
+
+
 def run_record(data, config=None, preset: str | None = None, inputs=None,
                ustar_from: str | None = None) -> dict:
     """Record of how a chain result was made, as a JSON-safe dict.
@@ -499,7 +506,10 @@ def run_record(data, config=None, preset: str | None = None, inputs=None,
         accepted, and the days removed after a broken ONEFlux fit) and
         ``decisions`` (manual decisions of the decision log, with the records
         they changed), ``budget`` (annual sums with their range and the shares per source,
-        see :func:`~diive.flux.postprocessingchain.budget.chain_budgets`). A
+        see :func:`~diive.flux.postprocessingchain.budget.chain_budgets`) and
+        ``short_years`` (years with less than one day of records and their
+        number of records. The budget, the test scores and the fit windows
+        leave them out). A
         level that did not run gives None or an empty value.
     """
     meta = data.meta
@@ -514,6 +524,8 @@ def run_record(data, config=None, preset: str | None = None, inputs=None,
     ustar = _ustar(levels)
     if ustar is not None and ustar_from:
         ustar['flux'] = ustar_from
+    short = short_years(data.fpc_df.index)
+    left_out = {str(y) for y in short}
     return {
         'record_version': RECORD_VERSION,
         'created': datetime.now().isoformat(timespec='seconds'),
@@ -542,12 +554,13 @@ def run_record(data, config=None, preset: str | None = None, inputs=None,
         'outliers': _outliers(data, config),
         'ustar': ustar,
         'gapfilling': _gapfilling(data),
-        'gapfilling_scores': _gapfilling_scores(levels),
+        'gapfilling_scores': _without_years(_gapfilling_scores(levels), left_out),
         'gapfill_main': data.main_gapfill_method(),
         'partitioning': _partitioning(data, config),
-        'partitioning_windows': _partitioning_windows(levels),
+        'partitioning_windows': _without_years(_partitioning_windows(levels), left_out),
         'decisions': _decisions(meta),
         'budget': {var: b.to_dict() for var, b in chain_budgets(data).items()},
+        'short_years': {str(y): n for y, n in short.items()},
     }
 
 

@@ -193,7 +193,7 @@ def _parser() -> argparse.ArgumentParser:
                         help='Level files of this flux only. For more fluxes: --flux FC,LE. '
                              'Sets --levels.')
     export.add_argument('--level', type=_level, choices=_LEVELS, metavar='LEVEL',
-                        help='Level files of this level only. Sets --levels.')
+                        help='Only the level files of this level, without data.csv.')
     export.add_argument('--na', default='', metavar='TEXT',
                         help='Text for missing values. Default: an empty field. FLUXNET files '
                              'use -9999.')

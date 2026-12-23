@@ -328,8 +328,10 @@ def _reanalyse_rref(nee_night: np.ndarray, tair: np.ndarray, tair_f: np.ndarray,
 def _partition_one_year(nee: np.ndarray, tair: np.ndarray, sw_in: np.ndarray,
                         nee_f: np.ndarray, tair_f: np.ndarray,
                         doy: np.ndarray, hr: np.ndarray, lat: float,
-                        verbose: int = 1, window_counts: dict | None = None) -> dict:
-    """Run the nighttime partitioning for a single year of arrays.
+                        verbose: int = 1, window_counts: dict | None = None,
+                        year: int | None = None) -> dict:
+    """Run the nighttime partitioning for a single year of arrays. ``year`` is
+    only for the warnings.
 
     All arrays are 1D and aligned. Returns a dict of result arrays. A
     ``window_counts`` dict (:func:`~diive.flux.partitioning._windows.new_counts`)
@@ -386,8 +388,9 @@ def _partition_one_year(nee: np.ndarray, tair: np.ndarray, sw_in: np.ndarray,
 
     # --- 1) Full-year (fallback) fit ---
     full = _fit_lloyd_taylor(nee_night, tair)
+    name = "Nighttime partitioning" + (f" {year}" if year is not None else "")
     if full is None:
-        warn("Nighttime partitioning: full-year optimization failed (too few points).",
+        warn(f"{name}: full-year optimization failed (too few points).",
              verbose=verbose)
         rref_1, e0_1 = np.nan, np.nan
     else:
@@ -445,7 +448,7 @@ def _partition_one_year(nee: np.ndarray, tair: np.ndarray, sw_in: np.ndarray,
     if not np.isfinite(best_e0):
         # Fall back to the full-year E0 estimate (a FLOAT_PREC column in ONEFlux).
         if verbose:
-            warn("Nighttime partitioning: no short-term E0; using full-year E0.",
+            warn(f"{name}: no short-term E0; using full-year E0.",
                  verbose=verbose)
         best_e0 = np.float32(e0_1)
 
@@ -462,7 +465,7 @@ def _partition_one_year(nee: np.ndarray, tair: np.ndarray, sw_in: np.ndarray,
         well_constrained = ((win_e0_se < 100.0) & ((win_e0_se / win_e0) < 0.5)
                             & (win_e0 > 50.0) & (win_e0 < 450.0))
     if not well_constrained.any():
-        warn("Nighttime partitioning: no well-constrained short-term E0; "
+        warn(f"{name}: no well-constrained short-term E0; "
              "year left unpartitioned (ONEFlux parity).", verbose=verbose)
         return out
 
@@ -619,6 +622,7 @@ class NighttimePartitioningOneFlux:
                 lat=self.lat,
                 verbose=self.verbose,
                 window_counts=window_counts.setdefault(int(year), new_counts()),
+                year=int(year),
             )
             for col in cols:
                 result.loc[ymask, col] = year_out[col]

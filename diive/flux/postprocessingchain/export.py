@@ -125,16 +125,16 @@ def export_csv(result, out=None, levels: bool = False, fluxes=None, level: str |
             ``['FC']``. Default None: all fluxes. A value sets
             ``levels=True``.
         level: Write the level files of this level only, for example
-            ``'L4.1'``. Default None: all saved levels. A value sets
-            ``levels=True``. A flux that did not save this level gets no
-            file.
+            ``'L4.1'``, and not ``data.csv``. Default None: all saved levels.
+            A value sets ``levels=True``. A flux that did not save this level
+            gets no file.
         na_rep: Text for missing values. Default: an empty field. FLUXNET
             files use ``'-9999'``.
         force: Replace CSV files that exist. Default False: if one of the
             files exists, nothing is written.
 
     Returns:
-        The paths of the files written, ``data.csv`` first.
+        The paths of the files written, ``data.csv`` first (not with ``level``).
 
     Raises:
         FileNotFoundError: If ``result`` is not a folder.
@@ -162,13 +162,14 @@ def export_csv(result, out=None, levels: bool = False, fluxes=None, level: str |
         if level is not None and not jobs:
             raise ValueError(f"No flux {names} saved level {level} in {info_.folder}.")
 
-    paths = [out / DATA_CSV] + [path for path, _, _ in jobs]
+    paths = ([out / DATA_CSV] if level is None else []) + [path for path, _, _ in jobs]
     existing = [p for p in paths if p.exists()]
     if existing and not force:
         raise FileExistsError(f"These files exist: {', '.join(str(p) for p in existing)}. "
                               f"Nothing was written. Use force=True (--force) to replace them.")
     out.mkdir(parents=True, exist_ok=True)
-    _write_csv(load_project(info_.folder).data, paths[0], na_rep)
+    if level is None:
+        _write_csv(load_project(info_.folder).data, paths[0], na_rep)
     for path, folder, lv in jobs:
         _write_csv(level_data(folder, lv), path, na_rep)
     return paths

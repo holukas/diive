@@ -468,6 +468,15 @@ def _sums_rows(budget: dict) -> list[list[str]]:
     return rows
 
 
+def _short_years_text(r: dict) -> list[str]:
+    """A sentence about the years with less than one day of records."""
+    short = r.get('short_years') or {}
+    if not short or not r.get('budget'):
+        return []
+    text = ' and '.join(f"{_records(n)} of {y}" for y, n in short.items())
+    return [f"The data also have {text}, less than one day. There is no sum for it."]
+
+
 def results_blocks(r: dict) -> list:
     """The main results of one flux for the start of the report: the sums per
     year and the records that each level kept.
@@ -490,6 +499,7 @@ def results_blocks(r: dict) -> list:
                    ('grid', (rows[0], rows[1:]))]
         if any(row[0].endswith('*') for row in rows[1:]):
             blocks.append(('p', _INCOMPLETE))
+        blocks += [('p', text) for text in _short_years_text(r)]
     elif 'L4.1' in (r.get('levels') or []):
         outname = (r.get('site') or {}).get('outname')
         blocks.append(('p', f"No sum per year. diive does not know the unit of {outname}."))
@@ -538,7 +548,7 @@ def _flux_results(r: dict) -> list[str]:
         for var, b in budget.items():
             by_basis.setdefault(_basis(b), []).append(var)
         out += [f"{', '.join(names)}: {basis}" for basis, names in by_basis.items() if basis]
-        out += _columns(_sums_rows(budget))
+        out += _columns(_sums_rows(budget)) + _short_years_text(r)
     else:
         out.append(f"No sum per year. diive does not know the unit of {outname}.")
     # The same u* scenarios as for the sums

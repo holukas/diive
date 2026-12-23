@@ -926,7 +926,7 @@ def plot_gapfilled_cumulative(data, gain: float = 1, units: str = "",
     first, last = start_year or years.min(), end_year or years.max()
     df = df.loc[(years >= first) & (years <= last)]
     df = df.mask(np.isinf(df.to_numpy(dtype=float, na_value=np.nan))) * gain
-    flux = data._flux_varname()
+    flux = data.meta.outname  # the series of all levels, not the one of Level 3.1
     unit_txt = f" ({units})" if units else ""
     # Records the gap-filler left missing: the cumulative skips them, so say so.
     unfilled = df.isna()
@@ -982,7 +982,7 @@ def plot_gapfilled_cumulative(data, gain: float = 1, units: str = "",
                          f"the lowest and the highest.")
         if incomplete_txt:
             subtitle += f". {incomplete_txt}"
-        cp.figure_title(fig, f"Cumulative {flux} of every gap-filled series", subtitle)
+        cp.figure_title(fig, f"Cumulative gap-filled {flux}, all series", subtitle)
     else:
         n = len(series_info)
         fig, axes = plt.subplots(1, n, figsize=(min(18, 5.2 * n + 1), 6), sharey=True,
@@ -1023,7 +1023,7 @@ def plot_gapfilled_cumulative(data, gain: float = 1, units: str = "",
             cp.panel_label(ax, label)
             ax.legend(loc='best', frameon=False, fontsize=8, ncol=1 if len(year_list) < 8 else 2)
         axes[0][0].set_ylabel(f"Cumulative {flux}{unit_txt}")
-        cp.figure_title(fig, f"Cumulative {flux} per year",
+        cp.figure_title(fig, f"Cumulative gap-filled {flux} per year",
                         "One line per year, the total at the end in the legend. A year that "
                         "starts or ends inside the record has a shorter line and is not "
                         "comparable with full years." + (f" {incomplete_txt}" if incomplete_txt else ""))

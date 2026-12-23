@@ -53,6 +53,7 @@ Part of the diive library: https://github.com/holukas/diive
 """
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 
 import numpy as np
@@ -479,11 +480,37 @@ def _shares(m: pd.DataFrame, sources: tuple) -> dict:
     return out
 
 
+def short_years(index: pd.DatetimeIndex) -> dict:
+    """Years with less than one day of records at the start or the end of the
+    data, as ``{year: records}``, if another year has more.
+
+    The last file of a year from EddyPro can hold the first records of the next
+    year. These records stay in the data, but a yearly sum of them says nothing.
+    """
+    counts = index.year.value_counts().sort_index()
+    if len(counts) < 2:
+        return {}
+    step = index.to_series().diff().median()
+    short = {int(y): int(counts.loc[y]) for y in (counts.index[0], counts.index[-1])
+             if counts.loc[y] * step < pd.Timedelta(days=1)}
+    return short if len(short) < len(counts) else {}
+
+
+def _without_years(budget: AnnualBudget, years) -> AnnualBudget:
+    """``budget`` without the rows of ``years``."""
+    sums = budget.method_sums
+    return dataclasses.replace(
+        budget, members=budget.members[~budget.members['year'].isin(years)],
+        table=budget.table[~budget.table.index.isin(years)],
+        method_sums=None if sums is None else sums[~sums.index.isin(years)])
+
+
 def chain_budgets(data) -> dict:
     """The budgets of a chain result in the units of :func:`annual_units`:
     the gap-filled flux of the main gap-filling method after Level 4.1 (with
     the annual sums of all methods in ``method_sums``), and GPP and RECO after
     Level 4.2. Empty for a flux without known units or before Level 4.1.
+    The years of :func:`short_years` are left out.
 
     Returns:
         ``{variable: AnnualBudget}``.
@@ -496,7 +523,8 @@ def chain_budgets(data) -> dict:
     if data.levels.has_level42():
         for var in PARTITIONED:
             out[var] = annual_budget(data, variable=var, gain=gain, units=unit)
-    return out
+    short = short_years(data.fpc_df.index)
+    return {var: _without_years(b, short) for var, b in out.items()} if short else out
 
 
 def annual_units(data) -> tuple[float, str] | None:

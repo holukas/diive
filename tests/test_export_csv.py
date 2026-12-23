@@ -126,7 +126,7 @@ class TestExportCsv(unittest.TestCase):
         from diive.flux.postprocessingchain.export import export_csv
         out = self.tmp / 'select'
         paths = export_csv(self.result, out=out, level='L3.3')
-        self.assertEqual([p.name for p in paths], ['data.csv', 'chain_FC_L3.3.csv'])
+        self.assertEqual([p.name for p in paths], ['chain_FC_L3.3.csv'])  # no data.csv
         with self.assertRaisesRegex(ValueError, "No flux"):
             export_csv(self.result, out=out, fluxes=['LE'], force=True)
         with self.assertRaisesRegex(ValueError, "saved level L4.2"):

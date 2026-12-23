@@ -772,12 +772,14 @@ def open_flux(site, name: str, df, outdir, *, first: str | None = 'L2',
     """
     from diive.flux.postprocessingchain.levelstore import load_levels, saved_levels
     from diive.flux.postprocessingchain.levels import init_flux_data
+    from diive.flux.postprocessingchain.site import flux_decisions
     from diive.flux.postprocessingchain.ustarshare import is_open
     spec = _with_scenarios(site.fluxes[name], scenarios)
     folder = chain_folder(outdir, name)
     start = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
                            utc_offset=site.utc_offset, roles=site.roles,
-                           decisions=site.decisions, derived=site.derived, **site.init)
+                           decisions=flux_decisions(site, name), derived=site.derived,
+                           **site.init)
     prep = _site_prepare(name, start, spec.config, stop)
     plan = prep['levels']
     if first is not None and first not in plan:
@@ -854,6 +856,7 @@ def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
         KeyError: A column the levels need is not in the input data.
     """
     from diive.flux.postprocessingchain.levels import init_flux_data
+    from diive.flux.postprocessingchain.site import flux_decisions
     if run.name not in site.fluxes:
         raise ValueError(f"{site.path}: no [flux.{run.name}] table any more.")
     spec = _with_scenarios(site.fluxes[run.name], scenarios)
@@ -863,7 +866,8 @@ def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
                                f"Run again from L2.")
     start = init_flux_data(df=df, fluxcol=run.name, site_lat=site.lat, site_lon=site.lon,
                            utc_offset=site.utc_offset, roles=site.roles,
-                           decisions=site.decisions, derived=site.derived, **site.init)
+                           decisions=flux_decisions(site, run.name), derived=site.derived,
+                           **site.init)
     prep = _site_prepare(run.name, start, spec.config, stop)
     plan = prep['levels']
     _raise_data_problems(run.name, start, prep, spec.config)
