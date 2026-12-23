@@ -41,7 +41,7 @@ from pathlib import Path
 import pandas as pd
 
 from diive.flux.postprocessingchain.levelstore import LEVELS, load_levels, saved_levels
-from diive.flux.postprocessingchain.stepwise import CHAIN_DIR, read_steps
+from diive.flux.postprocessingchain.stepwise import CHAIN_DIR, read_steps, unfinished_message
 
 #: The level marks a record that the level removed (in ``reference``, not in ``values``).
 REMOVED = 'removed'
@@ -86,6 +86,7 @@ class ResultFolder:
         fluxes: ``{name: FluxResult}``, in the order of the run.
         site: Site details of the project file (``name``, ``latitude``,
             ``longitude``, ``utc_offset``). Empty if the file has none.
+        unfinished: What to know if the last run did not finish, else None.
     """
     folder: Path
     site_id: str | None
@@ -94,6 +95,7 @@ class ResultFolder:
     report: Path | None
     fluxes: dict[str, FluxResult]
     site: dict = field(default_factory=dict)
+    unfinished: str | None = None
 
 
 @dataclass(frozen=True)
@@ -172,7 +174,7 @@ def read_result(folder) -> ResultFolder:
     return ResultFolder(folder=folder, site_id=site_id, started=run.get('started'),
                         site_file=run.get('site_file'),
                         report=report if report.is_file() else None, fluxes=fluxes,
-                        site=dict(site))
+                        site=dict(site), unfinished=unfinished_message(folder))
 
 
 @dataclass(frozen=True)

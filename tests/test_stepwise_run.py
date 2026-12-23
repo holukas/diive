@@ -196,9 +196,9 @@ class TestStepwiseRun(unittest.TestCase):
             self._run(out, changed.replace('nighttime_threshold = 20', 'nighttime_threshold = 10'),
                       level='L3.3')
         # No saved level before
-        with self.assertRaisesRegex(StaleResultError, re_escape(
-                "FC: no saved result of L3.1. Run L3.1 first (diive fluxchain run CH-AWS.toml --level "
-                "L3.1, or diive fluxchain run CH-AWS.toml --until L3.1).")):
+        with self.assertRaisesRegex(StaleResultError, r"FC: no saved result of L3\.1\. Run L3\.1 "
+                                                      r"first \(diive fluxchain run .*CH-AWS\.toml"
+                                                      r" --out .*new\.diive --level L3\.1, or "):
             self._run('new.diive', level='L3.2')
 
     def test_changed_input_and_version(self):
@@ -346,8 +346,8 @@ class TestStepwiseRun(unittest.TestCase):
         self.assertEqual([m.suffix for m in models], ['.ubj', '.ubj'])
         models[0].unlink()
         with self.assertRaisesRegex(StaleResultError, r"model file .* is missing\. Run L4\.1 "
-                                                      r"again: diive fluxchain run CH-AWS\.toml "
-                                                      r"--level L4\.1"):
+                                                      r"again: diive fluxchain run .*CH-AWS\.toml"
+                                                      r" --out .*models\.diive --level L4\.1"):
             self._run(out, text, level='L4.2')
         self._run(out, text, level='L4.1', until='L4.2')
         self.assertEqual(_record(out)['levels'][-1], 'L4.2')

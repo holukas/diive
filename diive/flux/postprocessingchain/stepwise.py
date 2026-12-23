@@ -55,6 +55,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import time
 import warnings
 from pathlib import Path
@@ -82,6 +83,139 @@ class StaleResultError(ValueError):
 
 class LevelNotInSettingsError(ValueError):
     """The settings of a flux do not run the level that the run starts with."""
+
+
+#: File in the result folder while a run is not finished.
+UNFINISHED_FILE = 'unfinished.json'
+
+
+def run_command(site, outdir=None, fluxes=None) -> str:
+    """The ``diive fluxchain run`` command for a site file, to copy into the
+    terminal: with ``--out`` for another result folder than the default and
+    with ``--flux`` for each flux in ``fluxes``."""
+    from diive.flux.postprocessingchain.site import result_folder
+
+    def text(path) -> str:
+        path = Path(path).resolve()
+        try:
+            rel = os.path.relpath(path)
+        except ValueError:  # another drive
+            rel = str(path)
+        out = str(path) if rel.startswith('..') else rel
+        return f'"{out}"' if ' ' in out else out
+
+    parts = ['diive fluxchain run', text(site.path)]
+    if outdir is not None and Path(outdir).resolve() != result_folder(site.path).resolve():
+        parts += ['--out', text(outdir)]
+    parts += [f"--flux {name}" for name in fluxes or ()]
+    return ' '.join(parts)
+
+
+def mark_unfinished(outdir, **values) -> None:
+    """Write ``unfinished.json`` in the result folder: a run started, and the
+    report and the data are not written yet (see :func:`unfinished_message`)."""
+    Path(outdir).mkdir(parents=True, exist_ok=True)
+    (Path(outdir) / UNFINISHED_FILE).write_text(json.dumps(values, indent=1) + '\n',
+                                                encoding='utf-8')
+
+
+def clear_unfinished(outdir, fluxes) -> None:
+    """Remove ``unfinished.json`` after a run of ``fluxes`` wrote its results.
+    It stays if the unfinished run had other fluxes too."""
+    path = Path(outdir) / UNFINISHED_FILE
+    state = _read_unfinished(outdir)
+    left = [name for name in (state or {}).get('fluxes') or () if name not in fluxes]
+    if left:
+        mark_unfinished(outdir, **{**state, 'fluxes': left})
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _read_unfinished(outdir) -> dict | None:
+    try:
+        state = json.loads((Path(outdir) / UNFINISHED_FILE).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def unfinished_message(outdir) -> str | None:
+    """What to know about a result folder whose last run did not finish, None
+    if it finished. The saved levels are then from the last run, but the
+    report, the record and ``data.parquet`` are from the run before it."""
+    state = _read_unfinished(outdir)
+    if state is None:
+        return None
+    fluxes = ', '.join(state.get('fluxes') or ())
+    problem = str(state.get('error') or '').removeprefix(f"{state.get('flux')}: ")
+    out = (f"The last run ({state.get('started')}, {fluxes}) did not finish. It stopped at "
+           f"{state.get('level')}" + (f" of {state['flux']}" if state.get('flux') else '')
+           + (f": {problem}" if problem else '.'))
+    if (Path(outdir) / 'record.json').is_file():
+        out += (f"\nThe report, the summary and data.parquet show the results of an earlier run "
+                f"for {fluxes}.")
+    else:
+        out += "\nThere is no report and no data.parquet yet."
+    return out + f"\nCorrect the problem, then continue with: {state.get('command')}"
+
+
+def data_problems(data, prep: dict, config) -> list[str]:
+    """Problems of the data that would stop the run at a later level or give
+    results that make no sense: a column without any value, or gap-filling
+    with only a part of the drivers.
+
+    Args:
+        data: Container from ``init_flux_data``.
+        prep: Result of ``prepare_chain``.
+        config: The ``FluxConfig`` before ``prepare_chain``.
+
+    Returns:
+        The problems, empty if there are none.
+    """
+    c, levels, full = prep['config'], prep['levels'], data.full_df
+    out = []
+    if not full[data.meta.fluxcol].notna().any():
+        out.append(f"the flux column {data.meta.fluxcol} has no values.")
+    used = {}
+    if 'L3.3' in levels:
+        used[data.meta.ustarcol] = 'u*'
+        if c.ustar_detection_mode == 'bootstrap':
+            used.update({c.ustar_bootstrap_ta_col: 'driver of the u* detection',
+                         c.ustar_bootstrap_swin_col: 'driver of the u* detection'})
+    ml = 'L4.1' in levels and (c.gapfill_rf or c.gapfill_xgb or c.gapfill_xgb_wetnight)
+    if ml:
+        used.update({col: 'driver of the gap-filling' for col in c.gapfilling_features or ()})
+    if 'L4.1' in levels and c.gapfill_mds:
+        used.update({col: 'driver of the gap-filling' for col in (c.mds_swin, c.mds_ta, c.mds_vpd)})
+    if prep['partitioning']:
+        used.update({col: 'driver of the partitioning' for col in (
+            c.partition_ta, c.partition_sw_in, c.partition_ta_f, c.partition_sw_in_f,
+            c.partition_vpd_f)})
+    out += [f"the column {col} ({what}) has no values." for col, what in used.items()
+            if col in full.columns and not full[col].notna().any()]
+    if ml and not config.gapfilling_features:
+        # The features come from the roles, see config_with_roles
+        columns = {m.role: m.column for m in data.meta.roles}
+        examples = {'ta_f': ('air temperature', f'"{columns.get("ta", "TA_1_1_1")}"'),
+                    'sw_in_f': ('incoming radiation', f'"{columns.get("sw_in", "SW_IN_1_1_1")}"'),
+                    'vpd_f': ('VPD', '{ column = "VPD_EP", unit = "hPa" }')}
+        missing = {r: e for r, e in examples.items() if r not in columns}
+        if missing:
+            names = ', '.join(f"{what} ({role})" for role, (what, _) in missing.items())
+            lines = ''.join(f"\n      {role} = {example}" for role, (_, example) in missing.items())
+            features = ', '.join(f'"{f}"' for f in c.gapfilling_features or ())
+            out.append(f"the gap-filling has no {names}. Add the gap-filled column(s) under "
+                       f"[roles], for example:{lines}\n    To fill the gaps without them, write "
+                       f"gapfilling_features = [{features}] in the "
+                       f"[flux.{data.meta.fluxcol}] table.")
+    return out
+
+
+def _with_decisions(data, start):
+    """``data`` with the manual decisions of ``start``. Saved levels have the
+    decisions of the run that saved them, and Level 3.2 applies those on the flux."""
+    return dataclasses.replace(
+        data, meta=dataclasses.replace(data.meta, decisions=start.meta.decisions))
 
 
 def chain_folder(outdir, flux: str) -> Path:
@@ -259,7 +393,7 @@ def _first_changed(flux: str, ran: dict, settings: dict, levels) -> str | None:
 
 
 def check_saved(folder, level: str, *, plan: list, settings: dict, input_hash_now: str,
-                flux: str = '', site_file: str = 'SITE') -> dict:
+                flux: str = '', command: str = 'diive fluxchain run SITE') -> dict:
     """Check that the saved results in ``folder`` fit for a run that starts at ``level``.
 
     Args:
@@ -270,7 +404,7 @@ def check_saved(folder, level: str, *, plan: list, settings: dict, input_hash_no
         settings: Settings per level now, see :func:`level_settings`.
         input_hash_now: Hash of the input data now, see :func:`input_hash`.
         flux: Name of the flux, for the messages.
-        site_file: Name of the site file, for the messages.
+        command: The run command for the messages, see :func:`run_command`.
 
     Returns:
         The content of ``steps.json``.
@@ -288,18 +422,18 @@ def check_saved(folder, level: str, *, plan: list, settings: dict, input_hash_no
         first = next(lv for lv in plan if lv not in LEVELS)
         raise StaleResultError(
             f"{flux}: diive cannot save {before} yet, so {level} cannot start from saved "
-            f"results. Run from {first}: diive fluxchain run {site_file} --level {first} --until {level}.")
+            f"results. Run from {first}: {command} --level {first} --until {level}")
     steps = read_steps(folder) if folder.is_dir() else None
     if (steps is None or before not in steps['levels']
             or before not in saved_levels(folder)):
         raise StaleResultError(
-            f"{flux}: no saved result of {before}. Run {before} first (diive fluxchain run {site_file} "
-            f"--level {before}, or diive fluxchain run {site_file} --until {before}).")
+            f"{flux}: no saved result of {before}. Run {before} first ({command} "
+            f"--level {before}, or {command} --until {before}).")
     version = _diive_version()
     if steps.get('diive_version') != version:
         raise StaleResultError(
             f"{flux}: the saved results were made with diive {steps.get('diive_version')}, "
-            f"this is diive {version}. Run again from L2 (diive fluxchain run {site_file}).")
+            f"this is diive {version}. Run again from L2 ({command}).")
     if steps.get('input_hash') != input_hash_now:
         raise StaleResultError(f"{flux}: The input changed since the saved run. "
                                f"Run again from L2.")
@@ -310,8 +444,7 @@ def check_saved(folder, level: str, *, plan: list, settings: dict, input_hash_no
     problems = model_file_problems(folder, [lv for lv in plan[:plan.index(level)] if lv in LEVELS])
     if problems:
         lv, problem = problems[0]
-        raise StaleResultError(f"{flux}: {problem}. Run {lv} again: diive fluxchain run "
-                               f"{site_file} --level {lv}.")
+        raise StaleResultError(f"{flux}: {problem}. Run {lv} again: {command} --level {lv}")
     return steps
 
 
@@ -333,13 +466,13 @@ class FluxRun:
     #: Save the trained models of L4.1, from ``[output]`` ``save_models``.
     save_models: bool = True
 
-    def begin(self) -> None:
-        """Save the start data of a run that starts at L2. A run that loaded
-        saved levels keeps them."""
+    def begin(self, start) -> None:
+        """Save the start data ``start`` of a run that starts at L2. A run that
+        loaded saved levels keeps them."""
         if not self.fresh:
             return
         from diive.flux.postprocessingchain.levelstore import save_start
-        save_start(self.data, self.folder)
+        save_start(start, self.folder)
         _write_steps(self.folder, {'steps_version': STEPS_VERSION, 'flux': self.name,
                                    'diive_version': _diive_version(),
                                    'input_hash': self.input_hash, 'levels': {}})
@@ -353,12 +486,17 @@ class FluxRun:
         level store cannot save yet stays in memory only."""
         from rich.markup import escape
         from diive.core.utils.console import warn
-        from diive.flux.postprocessingchain.levelstore import LEVELS, save_level
+        from diive.flux.postprocessingchain.levelstore import LEVELS, save_decisions, save_level
         from diive.flux.postprocessingchain.run_chain import run_chain_level
         tic = time.time()
+        start = self.data
         # spec.config is after the preset (read_site_file)
-        self.data = run_chain_level(self.data, self.spec.config, level)
+        data = run_chain_level(start, self.spec.config, level)
+        if level == 'L3.3':
+            self._check_records(data)
+        self.data = data
         self.seconds += time.time() - tic
+        self.begin(start)
         pos = CHAIN_LEVELS.index(level)
         self.ran = {lv: s for lv, s in self.ran.items() if CHAIN_LEVELS.index(lv) < pos}
         self.ran[level] = self.settings[level]
@@ -369,6 +507,7 @@ class FluxRun:
                            if CHAIN_LEVELS.index(lv) < pos}
         if self.saving and level in LEVELS:
             try:
+                save_decisions(self.folder, self.data.meta.decisions)
                 save_level(self.data, level, self.folder, models=self.save_models)
             except Exception as err:  # a failed save must not cost the results of the run
                 warn(escape(f"{self.name}: {level} is not saved ({type(err).__name__}: {err}). "
@@ -382,6 +521,16 @@ class FluxRun:
                  f"{level} yet. A run with --level must start at {level} or earlier.")
             self.saving = False
         _write_steps(self.folder, steps)
+
+
+    def _check_records(self, data) -> None:
+        """Stop if the u* filter removed every record of the flux."""
+        if self.spec.config.ustar_reference:
+            return  # the highest of the 40 percentiles can leave no records
+        for label, series in (data.levels.filteredseries_level33_qcf or {}).items():
+            if not series.notna().any():
+                raise ValueError(f"{self.name}: no records are left after the u* filter {label}. "
+                                 f"Check the thresholds (ustar_thresholds, in m s-1).")
 
 
 def open_flux(site, name: str, df, outdir, *, first: str = 'L2',
@@ -416,11 +565,13 @@ def open_flux(site, name: str, df, outdir, *, first: str = 'L2',
     start = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
                            utc_offset=site.utc_offset, roles=site.roles,
                            decisions=site.decisions, derived=site.derived, **site.init)
-    plan = _quiet_prepare(start, spec.config, None, stop)['levels']
+    prep = _quiet_prepare(start, spec.config, None, stop)
+    plan = prep['levels']
     if first not in plan:
         raise LevelNotInSettingsError(
             f"{name}: the settings do not run {first}. Levels with these settings: "
             f"{', '.join(plan)}.")
+    _raise_data_problems(name, start, prep, spec.config)
     settings = level_settings(start, spec.config, until=stop)
     h = input_hash(df)
     levels = plan[plan.index(first):]
@@ -429,12 +580,18 @@ def open_flux(site, name: str, df, outdir, *, first: str = 'L2',
                        settings=settings, ran={}, input_hash=h, fresh=True,
                        save_models=site.save_models)
     steps = check_saved(folder, first, plan=plan, settings=settings, input_hash_now=h,
-                        flux=name, site_file=site.path.name)
+                        flux=name, command=run_command(site, outdir))
     before = plan[plan.index(first) - 1]
-    data = load_levels(folder, until=before, start=start.full_df)
+    data = _with_decisions(load_levels(folder, until=before, start=start.full_df), start)
     ran = {lv: steps['levels'][lv]['settings'] for lv in data.level_ids}
     return FluxRun(name=name, spec=spec, folder=folder, data=data, levels=levels,
                    settings=settings, ran=ran, input_hash=h, save_models=site.save_models)
+
+
+def _raise_data_problems(name: str, start, prep: dict, config) -> None:
+    problems = data_problems(start, prep, config)
+    if problems:
+        raise ValueError('\n'.join(f"{name}: {p}" for p in problems))
 
 
 def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
@@ -476,7 +633,9 @@ def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
     start = init_flux_data(df=df, fluxcol=run.name, site_lat=site.lat, site_lon=site.lon,
                            utc_offset=site.utc_offset, roles=site.roles,
                            decisions=site.decisions, derived=site.derived, **site.init)
-    plan = _quiet_prepare(start, spec.config, None, stop)['levels']
+    prep = _quiet_prepare(start, spec.config, None, stop)
+    plan = prep['levels']
+    _raise_data_problems(run.name, start, prep, spec.config)
     if rerun and level not in plan:
         raise ValueError(f"{run.name}: the settings do not run {level}. Levels with these "
                          f"settings: {', '.join(plan)}.")
@@ -493,6 +652,8 @@ def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
            'levels': [lv for lv in plan if CHAIN_LEVELS.index(lv) >= pos]}
     if level == 'L2':
         new.update(data=start, ran={}, fresh=True)
+    else:
+        new['data'] = _with_decisions(run.data, start)
     return new
 
 

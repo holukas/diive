@@ -588,10 +588,12 @@ class SetupCheck:
             as problems with their key.
         text: The text of ``diive fluxchain check``, or the error that
             stopped the check.
+        warnings: Signs of wrong input that do not stop the run, as text.
     """
     problems: tuple
     notes: tuple = ()
     text: str = ''
+    warnings: tuple = ()
 
     @property
     def ok(self) -> bool:
@@ -733,7 +735,8 @@ def check_setup(path, text: str | None = None, until: str | None = None) -> Setu
         report = plan.text()
         if tmp is not None:
             report = report.replace(str(tmp), str(path))
-        return SetupCheck(problems=tuple(problems), notes=tuple(notes), text=report)
+        return SetupCheck(problems=tuple(problems), notes=tuple(notes), text=report,
+                          warnings=plan.warnings)
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)

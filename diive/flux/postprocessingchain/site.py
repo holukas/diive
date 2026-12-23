@@ -93,6 +93,7 @@ import base64
 import dataclasses
 import html
 import json
+import os
 import re
 import shutil
 import time
@@ -208,6 +209,23 @@ def _site_value_problems(site: dict) -> list[str]:
     return problems
 
 
+def _folder_message(folder: Path) -> str:
+    """Message for a folder where a site file is needed."""
+    from diive.flux.postprocessingchain.siteedit import site_files
+    from diive.flux.postprocessingchain.stepwise import CHAIN_DIR
+    text = f"{folder} is a folder. Give the site file (.toml)."
+    if (folder / CHAIN_DIR).is_dir() or (folder / 'record.json').is_file():
+        try:
+            run = json.loads((folder / 'project.json').read_text(encoding='utf-8'))
+            used = run['extras']['diive_run']['site_file']
+        except (OSError, ValueError, KeyError, TypeError):
+            used = None
+        return (f"{folder} is a result folder. Give the site file (.toml)"
+                + (f". The last run used {used}" if used else '.'))
+    found = [p.name for p in site_files(folder)]
+    return text + (f" In this folder: {', '.join(found)}" if found else '')
+
+
 def read_site_file(path) -> SiteFile:
     """Read and check a site file. See the module docstring for the format.
 
@@ -222,6 +240,10 @@ def read_site_file(path) -> SiteFile:
     from diive.flux.postprocessingchain.presets import apply_preset, get_preset
 
     path = Path(path).resolve()
+    if path.is_dir():
+        raise ValueError(_folder_message(path))
+    if not path.is_file():
+        raise FileNotFoundError(f"Site file not found: {path}")
     with open(path, 'rb') as f:
         raw = tomllib.load(f)
     where = str(path)
@@ -502,15 +524,22 @@ def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
     Returns:
         The data and the names of the removed columns.
     """
+    return _load_input(site)[:2]
+
+
+def _load_input(site: SiteFile) -> tuple[pd.DataFrame, list[str], list[str]]:
+    """:func:`load_site_input` and the warnings of the file readers, for
+    example about records without a readable timestamp."""
     from diive.flux.postprocessingchain.codegen import _RESERVED
     paths = site.input_paths()
+    messages = []
     if site.filetype == PARQUET:
         from diive.core.io.files import load_parquet_many
-        df = load_parquet_many([str(p) for p in paths])
+        df = load_parquet_many([str(p) for p in paths], messages=messages)
     else:
         from diive.core.io.filereader import MultiDataFileReader
-        df = MultiDataFileReader(filepaths=[str(p) for p in paths],
-                                 filetype=site.filetype).data_df
+        reader = MultiDataFileReader(filepaths=[str(p) for p in paths], filetype=site.filetype)
+        df, messages = reader.data_df, reader.messages_
     for name, spec in site.derived.items():
         if name in df.columns:
             raise ValueError(f"{site.path} [input.derived]: column {name!r} is already "
@@ -520,7 +549,39 @@ def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
                            f"{spec['from']!r} is not in the input data.")
         df[name] = df[spec['from']] * spec['factor'] + spec['offset']
     removed = [c for c in _RESERVED if c in df.columns]
-    return df.drop(columns=removed), removed
+    return df.drop(columns=removed), removed, messages
+
+
+#: Columns of the EddyPro FLUXNET files with the coordinates of the site.
+_LOCATION_COLUMNS = {'lat': 'BADM_LOCATION_LAT', 'lon': 'BADM_LOCATION_LONG'}
+
+#: Largest difference (degrees) between the coordinates of the site file and of the input.
+_LOCATION_TOLERANCE = 0.1
+
+#: Measured radiation (W m-2) that is not possible at night, and the share of
+#: the night records above it that gives a warning.
+_NIGHT_SWIN, _NIGHT_SHARE = 20, 0.02
+
+
+def _location_warnings(site: SiteFile, df: pd.DataFrame, data) -> list[str]:
+    """Signs of wrong coordinates or a wrong UTC offset: other coordinates in
+    the input files, or measured radiation in many night records."""
+    out = []
+    for key, col in _LOCATION_COLUMNS.items():
+        if col not in df.columns:
+            continue
+        found = pd.to_numeric(df[col], errors='coerce').median()
+        if abs(found - getattr(site, key)) > _LOCATION_TOLERANCE:
+            out.append(f"[site] {key} = {getattr(site, key):g}, but the input files have "
+                       f"{found:g} ({col}). Check the coordinates.")
+    swin = next((m.column for m in data.meta.roles if m.role == 'sw_in'), None)
+    if swin is not None and data.meta.night_col in data.fpc_df.columns:
+        night = data.full_df.loc[data.fpc_df[data.meta.night_col] == 1, swin].dropna()
+        n = int((night > _NIGHT_SWIN).sum())
+        if n > _NIGHT_SHARE * len(night):
+            out.append(f"{n} of {len(night)} night records have more than {_NIGHT_SWIN} W m-2 "
+                       f"measured radiation ({swin}). Check lat, lon and utc_offset in [site].")
+    return out
 
 
 #: Part of the default result folder name after the site file name.
@@ -584,8 +645,15 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
     Returns:
         The result folder.
     """
+    from rich.markup import escape
+    from diive.core.utils import console as _console
     from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS
-    from diive.flux.postprocessingchain.stepwise import LevelNotInSettingsError, open_flux
+    from diive.flux.postprocessingchain.stepwise import (
+        LevelNotInSettingsError,
+        mark_unfinished,
+        open_flux,
+        run_command,
+    )
 
     if not isinstance(site, SiteFile):
         site = read_site_file(site)
@@ -601,6 +669,7 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
     if until is not None and CHAIN_LEVELS.index(until) < CHAIN_LEVELS.index(first):
         raise ValueError(f"The last level ({until}) is before the first level ({first}).")
     stop = until if (until or ask or level is None) else level
+    _check_outdir(site, outdir)
     outdir = Path(outdir) if outdir is not None else result_folder(site.path)
 
     started = datetime.now()
@@ -627,9 +696,11 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
         info(f"{', '.join(skipped)}: the settings do not run {first}. The saved levels stay "
              f"as they are.")
         names = list(runs)
+    for text in _location_warnings(site, df, next(iter(runs.values())).data):
+        warn(escape(text))  # keep [site] as text
     if level not in (None, 'L2'):
         info(f"Loaded the saved levels before {level} from {outdir / 'chain'}")
-    _warn_removed_levels(runs, outdir, first)
+    _warn_removed_levels(runs, outdir, first, step=ask is not None)
     # With --flux the other fluxes of the folder stay. A full run follows the site file.
     kept = _kept_fluxes(outdir, names) if fluxes is not None or skipped else {}
     if fluxes is None:
@@ -648,9 +719,22 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
         if not todo:
             pos += 1
             continue
+        command = run_command(site, outdir, fluxes)
+        if lv != 'L2':
+            command += f" --level {lv}" + (f" --until {until or CHAIN_LEVELS[-1]}"
+                                           if until or ask is None else '')
+        command += ' --step' if ask else ''
         for r in todo:
-            r.begin()
-            r.run_level(lv)
+            state = {'started': started.isoformat(sep=' ', timespec='minutes'), 'fluxes': names,
+                     'level': lv, 'flux': r.name, 'command': command}
+            mark_unfinished(outdir, **state)
+            try:
+                r.run_level(lv)
+            except Exception as err:
+                mark_unfinished(outdir, **state, error=str(err) or type(err).__name__)
+                err.add_note(f"The saved levels before {lv} stay. Correct the problem, then "
+                             f"continue with:\n    {command}")
+                raise
         ran_last = lv
         if ask is None:
             pos += 1
@@ -674,16 +758,18 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
                 break
         if answer == 'q':
             if following:
-                info(f"Stopped after {lv}. Continue with: diive fluxchain run {site.path.name} "
-                     f"--level {following[0]}" + (f" --until {until}" if until else '')
-                     + " --step")
+                # On one line, so that it can be copied
+                _console.console.print(
+                    f"  > Stopped after {lv}. Continue with:\n    "
+                    f"{run_command(site, outdir, fluxes)} --level {following[0]}"
+                    + (f" --until {until}" if until else '') + " --step",
+                    markup=False, highlight=False, soft_wrap=True)
             break
         if answer == 'c':
             pos += 1
     if ask is None:
         report_until = until if level is None else ran_last
         out.write(site, df, removed, runs, until=report_until)
-        from diive.core.utils import console as _console
         from diive.flux.postprocessingchain.summary import format_summary
         _console.console.print(format_summary(out.records), markup=False, highlight=False,
                                soft_wrap=True)
@@ -691,15 +777,91 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
     return outdir
 
 
-def _warn_removed_levels(runs: dict, outdir: Path, first: str) -> None:
+#: Files in the result folder that a run replaces.
+_RESULT_FILES = ('data.parquet', 'project.json', '__diive__', 'site.toml', 'decisions.toml',
+                 'record.json', 'changes.txt', 'report.md', 'report.html')
+
+
+def _check_outdir(site: SiteFile, outdir) -> None:
+    """Stop before anything is read or written if the run would replace files
+    that are not from an earlier run, or cannot replace the files of it.
+
+    Args:
+        site: The site file.
+        outdir: Result folder that the user gave, None for the default one.
+    """
+    from diive.flux.postprocessingchain.stepwise import CHAIN_DIR
+    folder = Path(outdir) if outdir is not None else result_folder(site.path)
+    other = "diive wrote nothing. Give another folder with --out."
+    if folder.exists() and not folder.is_dir():
+        raise ValueError(f"The result folder {folder} is a file. {other}")
+    if not folder.is_dir():
+        return
+    try:
+        used = {site.path, *site.input_paths()}
+    except FileNotFoundError:
+        used = {site.path}  # the missing input is reported later
+    if site.decisions is not None:
+        used.add(site.decisions)
+    targets = {(folder / name).resolve() for name in _RESULT_FILES}
+    clash = sorted(p.name for p in used if p.resolve() in targets)
+    if clash:
+        raise ValueError(f"The run would replace its own input file(s) {', '.join(clash)} in "
+                         f"{folder}. {other}")
+    names = sorted(p.name for p in folder.iterdir())
+    is_result = (any((folder / CHAIN_DIR).glob('*/init.json'))
+                 or ((folder / 'record.json').is_file() and (folder / '__diive__').is_file())
+                 or not set(names) - {CHAIN_DIR, 'unfinished.json'})
+    if not is_result:
+        shown = ', '.join(names[:5]) + (', ...' if len(names) > 5 else '')
+        raise ValueError(f"The folder {folder} is not a result folder of diive fluxchain run "
+                         f"and has files in it ({shown}). {other}")
+    if outdir is not None:
+        try:
+            project = json.loads((folder / 'project.json').read_text(encoding='utf-8'))
+            saved = project['extras']['site']['name']
+        except (OSError, ValueError, KeyError, TypeError):
+            saved = site.site_id
+        if saved != site.site_id:
+            raise ValueError(f"The folder {folder} has the results of the site {saved}, and the "
+                             f"site file is for {site.site_id}. {other}")
+    locked = [name for name in _RESULT_FILES if not _can_replace(folder / name)]
+    if locked:
+        raise ValueError(f"Cannot write {', '.join(locked)} in {folder}. Another program has the "
+                         f"file(s) open, or they are read-only. Close the program and run again.")
+
+
+def _can_replace(path: Path) -> bool:
+    """False if ``path`` exists and is read-only or open in another program."""
+    if not path.is_file():
+        return True
+    if not os.access(path, os.W_OK):
+        return False
+    for _ in range(5):  # a sync program can have the file open for a moment
+        try:
+            os.replace(path, path)
+            return True
+        except OSError:
+            time.sleep(0.2)
+    return False
+
+
+def _warn_removed_levels(runs: dict, outdir: Path, first: str, step: bool = False) -> None:
     """Warn about the saved levels that the run removes and does not make
-    again: the levels from ``first`` on that the run does not reach."""
+    again: the levels from ``first`` on that the run does not reach. With
+    ``step`` the user can stop after each level, so it can be all levels after
+    ``first``."""
     from diive.flux.postprocessingchain.levelstore import saved_levels
     from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS
     for name, run in runs.items():
-        gone = [lv for lv in saved_levels(run.folder)
-                if CHAIN_LEVELS.index(lv) >= CHAIN_LEVELS.index(first) and lv not in run.levels]
-        if gone:
+        saved = [lv for lv in saved_levels(run.folder)
+                 if CHAIN_LEVELS.index(lv) >= CHAIN_LEVELS.index(first)]
+        gone = [lv for lv in saved if lv not in run.levels]
+        if step and saved[1:]:
+            warn(f"{name}: {outdir} has saved results of {', '.join(saved)}. They are replaced "
+                 f"when {first} is finished, and the later levels must run again. To keep them, "
+                 f"use another result folder (--out).")
+        elif gone:
             warn(f"{name}: this run removes the saved level(s) {', '.join(gone)} from "
                  f"{outdir}. It does not run them (see --until).")
 
@@ -822,6 +984,8 @@ class _Output:
         _write_results(site, self.outdir, df, removed, runs, self.started,
                        time.time() - self.tic, until, self.figures, self._previous, self.records,
                        kept=self.kept)
+        from diive.flux.postprocessingchain.stepwise import clear_unfinished
+        clear_unfinished(self.outdir, self.names)
 
 
 def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list, runs: dict,
@@ -929,6 +1093,10 @@ class SitePlan:
     fluxes: Mapping
     problems: tuple
     resolution: str = ''
+    #: Signs of wrong input that do not stop the run.
+    warnings: tuple = ()
+    #: Range and missing values of the column of each role, as text.
+    role_values: Mapping = MappingProxyType({})
 
     @property
     def ok(self) -> bool:
@@ -947,10 +1115,12 @@ class SitePlan:
                          f"{self.columns} columns")
             lines.append(f"  Time resolution: {self.resolution or 'not detected'}")
         if self.roles:
-            lines.append("Roles: " + ", ".join(
-                f"{m.role} = {m.column}" + (f" -> {m.chain_column}"
-                                            if m.chain_column != m.column else '')
-                for m in self.roles))
+            lines.append("Roles:")
+            for m in self.roles:
+                lines.append(f"  {m.role} = {m.column}"
+                             + (f" -> {m.chain_column}" if m.chain_column != m.column else '')
+                             + (f": {self.role_values[m.role]}" if m.role in self.role_values
+                                else ''))
         if s.decisions is not None:
             lines.append(f"Decisions: {len(self.decisions)} in {s.decisions.name}")
             for a in self.decisions:
@@ -962,8 +1132,11 @@ class SitePlan:
             lines += [f"  {level}: {text}" for level, text in f.steps]
             lines += [f"  NOTE: {n}" for n in f.notes]
             lines += [f"  PROBLEM: {p}" for p in f.problems]
+        lines += [f"WARNING: {w}" for w in self.warnings]
         lines += [f"PROBLEM: {p}" for p in self.problems]
-        lines.append("Ready to run." if self.ok else "Not ready: fix the problems above.")
+        lines.append("Not ready: fix the problems above." if not self.ok else
+                     "Ready to run." + (" Read the WARNING lines first: the results can be wrong."
+                                        if self.warnings else ''))
         return '\n'.join(lines)
 
 
@@ -1119,6 +1292,21 @@ def _ustar_notes(prep: dict, data) -> tuple:
             f"Then give the thresholds: ustar_thresholds and ustar_labels.",)
 
 
+def _role_values(data) -> dict:
+    """The range of the values and the missing records of the column of each
+    role, in the unit of the chain. The unit is as declared, not checked."""
+    from diive.flux.postprocessingchain.roles import CHAIN_UNITS, ROLE_KINDS
+    out = {}
+    for m in data.meta.roles:
+        values = pd.to_numeric(data.full_df[m.chain_column], errors='coerce')
+        missing = int(values.isna().sum())
+        unit = CHAIN_UNITS.get(ROLE_KINDS[m.role], '')
+        out[m.role] = ('no values' if missing == len(values) else
+                       f"{values.min():.4g} to {values.max():.4g} {unit}".rstrip()
+                       + (f", {missing} missing" if missing else ''))
+    return out
+
+
 def _short_columns(message: str, n_columns: int) -> str:
     """The message without the list of all input columns."""
     head, sep, _ = message.partition('Available columns:')
@@ -1158,6 +1346,7 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
     """
     from diive.flux.postprocessingchain.levels import init_flux_data
     from diive.flux.postprocessingchain.run_chain import prepare_chain
+    from diive.flux.postprocessingchain.stepwise import data_problems
 
     if not isinstance(site, SiteFile):
         site = read_site_file(site)
@@ -1174,14 +1363,15 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
             problems.append(f"no file matches {pattern!r}")
         files.append((pattern, found))
 
-    df = None
+    df, found_warnings = None, []
     if not problems or all(found for _, found in files):
         try:
-            df, _ = load_site_input(site)
+            df, _, found_warnings = _load_input(site)
         except (ValueError, KeyError, FileNotFoundError) as err:
             problems.append(str(err))
 
-    plans, roles, decisions = {}, (), ()
+    plans, roles, decisions, role_values = {}, (), (), {}
+    located = False
     for name in names:
         spec = site.fluxes[name]
         steps, levels, flux_problems, notes = (), (), [], ()
@@ -1192,7 +1382,12 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
                                       roles=site.roles, decisions=site.decisions,
                                       derived=site.derived, **site.init)
                 roles, decisions = data.meta.roles, data.meta.decisions
+                if not located:  # the same for each flux
+                    located = True
+                    role_values = _role_values(data)
+                    found_warnings = found_warnings + _location_warnings(site, df, data)
                 prep = prepare_chain(data, spec.config, until=until)
+                flux_problems += data_problems(data, prep, spec.config)
                 levels, steps = tuple(prep['levels']), tuple(_steps(prep, data))
                 notes = (_preset_notes(spec) + _unit_notes(prep, data.meta.roles)
                          + _ustar_notes(prep, data))
@@ -1208,7 +1403,8 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
                     period=() if idx is None or not len(idx) else (idx.min(), idx.max()),
                     columns=0 if df is None else len(df.columns), roles=roles,
                     decisions=decisions, fluxes=MappingProxyType(plans),
-                    problems=tuple(problems), resolution=_resolution(idx))
+                    problems=tuple(problems), resolution=_resolution(idx),
+                    warnings=tuple(found_warnings), role_values=MappingProxyType(role_values))
 
 
 # ------------------------------------------------------------------ report

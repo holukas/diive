@@ -593,6 +593,8 @@ class RunViewer(QMainWindow):
         self._on_flux_changed(self.flux_combo.currentText())
         self.setup.set_results_available(True)
         self.show_results()
+        if result.unfinished:
+            QMessageBox.warning(self, "The last run did not finish", result.unfinished)
         return True
 
     # --- pages -----------------------------------------------------------

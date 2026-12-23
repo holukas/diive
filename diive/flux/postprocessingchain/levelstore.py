@@ -268,6 +268,25 @@ def keep_start(folder, start: pd.DataFrame | None = None) -> None:
     os.replace(tmp, path)
 
 
+def save_decisions(folder, decisions: tuple) -> None:
+    """Replace the manual decisions in the saved start of a flux.
+
+    The decisions on the flux itself run at Level 3.2, so they can change
+    without a new start.
+
+    Args:
+        folder: Folder of the flux.
+        decisions: ``meta.decisions`` of the chain that runs now.
+    """
+    folder = Path(folder)
+    init = _read_init(folder)
+    meta = dataclasses.replace(_meta_from_state(init['meta']), decisions=tuple(decisions))
+    state = _meta_state(meta)
+    if state != init['meta']:
+        init['meta'] = state
+        _write_json(init, folder / _INIT_STATE)
+
+
 def save_level(data: FluxLevelData, level: str, folder, models: bool = True) -> Path:
     """Save the result of one level.
 

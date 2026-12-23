@@ -1155,6 +1155,9 @@ class SiteSetup(QWidget):
             self.banner_state('info', "Fill in the values, then press Check.")
         elif self._checked != self._text:
             self.banner_state('info', "Changed since the last check. Press Check again.")
+        elif self._check.ok and self._check.warnings:
+            self.banner_state('info', "Ready to run, but the results can be wrong. "
+                                      + ' '.join(self._check.warnings))
         elif self._check.ok:
             self.banner_state('ok', "Ready to run. Save and run, or change more values.")
         else:

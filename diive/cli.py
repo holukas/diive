@@ -185,7 +185,10 @@ def main(argv=None) -> int:
                               until=args.until, figures=args.figures, level=args.level,
                               ask=_ask if args.step else None)
         except (ValueError, KeyError, FileNotFoundError, UstarDetectionError) as err:
+            from diive.core.utils import console as _console
             error(escape(str(err)))  # keep [site], [input] etc. as text
+            for note in getattr(err, '__notes__', ()):
+                _console.console.print(f"  {note}", markup=False, highlight=False, soft_wrap=True)
             return 1
         success(f"Done: {folder}")
     elif args.command in ('check', 'plan'):
@@ -208,9 +211,12 @@ def main(argv=None) -> int:
             return 1
         _console.console.print(format_changes(changes), markup=False, highlight=False,
                                soft_wrap=True)
+        _warn_unfinished(args.old)
+        _warn_unfinished(args.new)
     elif args.command == 'summary':
         from diive.core.utils import console as _console
         from diive.flux.postprocessingchain.record import read_records
+        from diive.flux.postprocessingchain.stepwise import unfinished_message
         from diive.flux.postprocessingchain.summary import format_summary
         try:
             records = read_records(args.result)
@@ -219,7 +225,8 @@ def main(argv=None) -> int:
                 raise ValueError("not a run record of diive fluxchain run")
         except (ValueError, KeyError, TypeError, OSError) as err:
             # json.JSONDecodeError is a ValueError, a missing file an OSError
-            error(escape(f"Cannot read the run record of {args.result}: {err}"))
+            error(escape(unfinished_message(args.result)
+                         or f"Cannot read the run record of {args.result}: {err}"))
             return 1
         if args.flux:
             unknown = [n for n in args.flux if n not in records]
@@ -230,6 +237,7 @@ def main(argv=None) -> int:
             records = {n: records[n] for n in args.flux}
         _console.console.print(format_summary(records), markup=False, highlight=False,
                                soft_wrap=True)
+        _warn_unfinished(args.result)
     elif args.command == 'view':
         from diive.flux.postprocessingchain.resultview import read_result
         from diive.flux.postprocessingchain.siteedit import setup_target
@@ -261,7 +269,18 @@ def main(argv=None) -> int:
         _console.console.print('\n'.join(f"Written: {p} ({_size(p.stat().st_size)})"
                                           for p in paths),
                                markup=False, highlight=False, soft_wrap=True)
+        _warn_unfinished(args.result)
     return 0
+
+
+def _warn_unfinished(folder) -> None:
+    """Warn if the last run in the result folder did not finish."""
+    from rich.markup import escape
+    from diive.core.utils.console import warn
+    from diive.flux.postprocessingchain.stepwise import unfinished_message
+    message = unfinished_message(folder)
+    if message:
+        warn(escape(f"{folder}: {message}"))
 
 
 def _size(n: int) -> str:
