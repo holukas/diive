@@ -285,6 +285,8 @@ class MultiDataFileReader:
         #: Texts about records that were removed or are in more than one file
         #: with other values. They are also shown as warnings.
         self.messages_ = []
+        #: One dict per file with its records and gaps, see :func:`file_records`.
+        self.file_records_ = []
 
         # Collect data from all files listed in filepaths
         self._data_df, self._metadata_df = self._get_incoming_data()
@@ -322,6 +324,7 @@ class MultiDataFileReader:
                                       output_middle_timestamp=self.output_middle_timestamp)
                 incoming_data_df, incoming_metadata_df = reader.get_filedata()
                 self.messages_ += reader.messages_
+                self.file_records_.append(file_records(incoming_data_df, filepath))
                 if isinstance(data_df, DataFrame):
                     message = overlap_message(data_df, incoming_data_df, filepath)
                     if message:
@@ -331,6 +334,7 @@ class MultiDataFileReader:
                     self._merge_with_existing(incoming_data_df=incoming_data_df, data_df=data_df,
                                               incoming_metadata_df=incoming_metadata_df, metadata_df=metadata_df)
             except pandas.errors.EmptyDataError:
+                self.file_records_.append(file_records(DataFrame(), filepath))
                 continue
             finally:
                 if self.progress_callback:
@@ -356,6 +360,37 @@ class MultiDataFileReader:
             data_df = data_df.combine_first(incoming_data_df)
             metadata_df = metadata_df.combine_first(incoming_metadata_df)
         return data_df, metadata_df
+
+
+def file_records(df: DataFrame, filepath) -> dict:
+    """Records and gaps of one data file.
+
+    A record is a timestamp with at least one value. A gap is one or more
+    missing records between the first and the last record.
+
+    Args:
+        df: Data of the file on a regular time grid, as the readers give them.
+        filepath: Path of the file.
+
+    Returns:
+        Dict with ``path``, ``records``, ``start`` and ``end`` (None without
+        records), ``gaps`` (number of gaps), ``missing`` (missing records in
+        all gaps) and ``longest`` (longest gap as Timedelta, None without gaps).
+    """
+    out = {'path': Path(filepath), 'records': 0, 'start': None, 'end': None,
+           'gaps': 0, 'missing': 0, 'longest': None}
+    index = df.index[df.notna().any(axis=1)] if len(df) else df.index
+    if not len(index):
+        return out
+    out.update(records=len(index), start=index[0], end=index[-1])
+    if len(index) < len(df) and len(df) > 1:
+        step = pd.Series(df.index).diff().median()
+        missing = pd.Series(index).diff().iloc[1:] / step - 1
+        missing = missing[missing > 0.5].round()
+        if len(missing):
+            out.update(gaps=len(missing), missing=int(missing.sum()),
+                       longest=missing.max() * step)
+    return out
 
 
 def overlap_message(existing: DataFrame, incoming: DataFrame, filepath) -> str | None:
@@ -716,16 +751,18 @@ class DataFileReader:
                 raise TypeError(f"Error: unable to parse timestamp column with setting INDEX_COLUMN: {col}.")
 
         # Construct timestamp as string
-        df[_temp_parsed_index_col] = ''
+        text = ''
         for i, col in enumerate(tscols):
-            df[_temp_parsed_index_col] = df[_temp_parsed_index_col] + df[col].astype(str)
+            text = text + df[col].astype(str)
             df = df.drop(col, axis=1, inplace=False)  # Remove col from df
             if i < len(tscols) - 1:
-                df[_temp_parsed_index_col] += ' '
+                text += ' '
 
-        # Convert parsed timestamp string to datetime
-        df[_temp_parsed_index_col] = pd.to_datetime(df[_temp_parsed_index_col],
-                                                    format=self.timestamp_datetime_format, errors='coerce')
+        # Convert parsed timestamp string to datetime. A copy joins the blocks of
+        # a file with many columns, else pandas gives a PerformanceWarning.
+        df = df.copy()
+        df[_temp_parsed_index_col] = pd.to_datetime(text, format=self.timestamp_datetime_format,
+                                                    errors='coerce')
 
         # Check if column with the same name as *parsed_index_col* exists and drop
         if parsed_index_col in df.columns:
