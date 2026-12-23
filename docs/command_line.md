@@ -77,7 +77,8 @@ This command writes three files into the folder `CH-LAE`. diive makes the folder
 - `README.md`: the next steps.
 
 Without a folder, `diive fluxchain setup` writes into the current folder. If one of the three files is
-already there, the command writes nothing. `--force` replaces the files.
+already there, the command writes nothing. `--force` replaces the site file and `README.md`. It never
+replaces `decisions.toml`, because this file can hold your decisions. Use one folder per site.
 
 ### 2. Fill in the site file
 
@@ -172,6 +173,17 @@ Flux FC (preset diive):
 Ready to run.
 ```
 
+The list of the roles shows the lowest and the highest value of each driver, in the unit that the
+chain uses, and the number of missing values. diive does not check the units. Look at the values: an
+air temperature of -269 to -251 degC shows that the unit in the site file is wrong.
+
+A line `WARNING:` does not stop the run, but the results can be wrong. Read these lines first:
+
+- records without a readable timestamp, which diive removes
+- records that are in two input files with other values. diive uses the values of the earlier file.
+- other coordinates in the site file than in the EddyPro files
+- measured radiation in many night records, a sign of wrong coordinates or a wrong UTC offset
+
 A line `NOTE:` does not stop the run. It tells you, for example, which keys of the site file
 are not the same as in the preset, or that a year has few nighttime records for the u*
 detection. With too few records the detection can fail. Then give the thresholds with
@@ -202,7 +214,9 @@ Options:
   one time. The other fluxes in the result folder stay as they are: their saved levels, their
   columns in `data.parquet` and their record.
 - `--out FOLDER`: the result folder. The default is `<site file name>_fluxchain.diive` next to
-  the site file, for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`.
+  the site file, for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`. Give a new folder, an empty
+  folder or a result folder of the same site. In a folder with other files, diive writes nothing and
+  stops.
 - `--until LEVEL`: stop after this level. Use it for a first check of the data, for example
   `--until L3.3`. In a result folder with later levels, the run removes these levels and warns
   about them.
@@ -222,6 +236,10 @@ if the saved results do not agree with the current state:
 - the saved results come from a different diive version,
 - the input data changed,
 - the settings of an earlier level changed. The message gives the first level that changed.
+
+If a run stops with an error, the saved levels before the error stay. The message gives the command
+to continue. The report and `data.parquet` stay as they were before the run. Until a run is
+finished, `summary`, `diff`, `export` and the run viewer say that the last run did not finish.
 
 A full run takes minutes to hours. The time depends on the data and the settings.
 
@@ -474,6 +492,7 @@ for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`, or into the folder of
 | `changes.txt` | Only after a run into an existing result folder: the changes since the earlier run |
 | `history/` | Only after a run into an existing result folder: the `record.json` and the report (`.md`, `.html`) of the earlier runs |
 | `chain/<flux>/` | The saved result of each level, for `--level` and `--step`. The input data of the levels are in `data.parquet`. |
+| `unfinished.json` | Only while a run is not finished, or after it stopped with an error: the level, the error and the command to continue |
 | `data.csv`, `chain_<flux>_<level>.csv` | Only after `diive fluxchain export`: the data as CSV files |
 
 The file `report.html` contains its figures, so you can send this file alone.
@@ -492,7 +511,9 @@ load the levels. A run with `--level` still works if the input files are the sam
 
 The decision file holds manual decisions about the data. Each decision removes a period of a
 variable, or sets the variable to a value. diive applies all decisions again in each run. The
-times are in the time zone of the data. A date without a time covers the full day. A decision on a
+times are in the time zone of the data. Write a date as `2024-07-03`, or with a time as
+`2024-07-03 14:30`. diive refuses other forms such as `03.07.2024`. A date without a time covers the
+full day. A decision on a
 column also changes the columns that diive calculates from it: a column with a converted unit
 (`VPD_F_kPa` from `VPD_F`) and the columns in `[input.derived]`.
 

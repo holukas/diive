@@ -70,8 +70,9 @@ Quality control and outliers:
   removes a period or sets it to a value, with variable, reason, author and date.
   `init_flux_data(decisions=...)` and the site file apply the decisions on every run. The flux
   removals run as the first Level 3.2 test. A decision on a column also changes the columns that
-  the chain calculates from it, for example VPD in kPa from VPD in hPa. A decision that matches no
-  data gives a warning. The record, the methods text and the report list the decisions
+  the chain calculates from it, for example VPD in kPa from VPD in hPa. Dates have the form
+  `2024-07-03`. Other forms such as `03.07.2024` are refused. A decision that matches no data gives
+  a warning. The record, the methods text and the report list the decisions
   ([#465](https://github.com/holukas/diive/issues/465)).
 - **Review queue:** `review_queue()` lists the periods and results of a chain run that need a
   decision: high QCF rejection, long gaps, a wide spread of the annual sums and years without a
@@ -130,6 +131,9 @@ Flux chain setup and runs:
 - **Templates for a new site:** `diive fluxchain setup [FOLDER]` (`write_site_template()`) writes
   a site file to fill in, an empty decision file and a README with the next steps. On the
   untouched site file, `diive fluxchain check` lists the values to fill in.
+- **Protection of your files:** `diive fluxchain run` writes only into a new folder or a result
+  folder of the same site. It checks before the run that it can write the result files.
+  `diive fluxchain setup --force` keeps the decision file.
 - **Check before a run:** `diive fluxchain check SITE_FILE` (also `diive fluxchain plan`,
   `plan_site()`) reads the input without a run of the chain. Per flux, it shows the time
   resolution, the levels that will run and each missing setting or column. It also reports:
@@ -137,7 +141,11 @@ Flux chain setup and runs:
   - site values and chain settings out of range
   - missing input columns of the Level 2 tests and a missing storage term
   - a u\* filter for LE, ET, FH2O or H, which these fluxes do not have
-  - the units in which diive reads the drivers that are not in `[roles]`
+  - a flux or a driver without values, and missing drivers for the gap-filling
+  - the range and the missing values of each driver in `[roles]`, and the units in which diive reads
+    the other drivers
+  - signs of wrong input: other coordinates than in the EddyPro files, measured radiation at night,
+    records without a readable timestamp, input files that overlap with other values
 
   `run_chain(until=...)`, `run_site(until=...)` and `diive fluxchain run --until L3.3` stop after
   a given level. They need no settings of the later levels
@@ -153,8 +161,9 @@ Flux chain setup and runs:
   - `--step` runs level by level. After each summary, it asks you to continue, to run the level
     again after a change of the site file, or to stop
 
-  diive stops with a message when the input, the settings of an earlier level or the diive
-  version changed after the saved run. A continued run gives the same results as a full run.
+  When a run stops with an error, the message gives the command to continue. The other commands say
+  that the last run did not finish. diive stops with a message when the input, the settings of an
+  earlier level or the diive version changed after the saved run. A continued run gives the same results as a full run.
 - **Saved gap-filling models:** the saved Level 4.1 results also hold the trained random forest
   and XGBoost models. A loaded model gives the same predictions as before. diive stops with a
   message when a model file is missing or changed. Random forest models are large:
@@ -383,6 +392,9 @@ Other:
 
 ### Fixed
 
+- **Reading files:** a warning gives the number of records that diive removes because their timestamp
+  cannot be read, and the number of records that are in more than one file with other values. The data
+  do not change.
 - **Z-score increments at gaps (changes results):** `zScoreIncrements` now tests the records next
   to a gap, at a series end and next to an earlier removal.
 - **GUI, yearly anomalies (changes results):** the Seasonal trend tab leaves out the years with a

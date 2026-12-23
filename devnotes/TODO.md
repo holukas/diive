@@ -27,7 +27,8 @@ Overview:
 10. Analysis tools: 10.1 aggregator, 10.2 volatility, 10.3 points of interest, 10.4 xAI,
     10.5 optimum range, 10.6 causal discovery
 11. Flux chain CLI, next steps: 11.5 findings of the full-year trial, 11.6 parity runs (done),
-    11.7 small CLI and GUI follow-ups, 11.9 docs build, 11.10 keep despite flag (parked)
+    11.7 small CLI and GUI follow-ups, 11.9 docs build, 11.10 keep despite flag (parked),
+    11.11 easier command line
 
 Bundles 6 to 10 are one line per GitHub issue. The detail is in the issue.
 
@@ -281,6 +282,37 @@ RECO and GPP identical, daytime at most 2.9e-6, 146 of 146 daytime windows.
 
 ### 11.9 Full docs build
 Run the docs build with the gallery before the release.
+
+### 11.11 Easier command line
+Five reviewers used the commands as different users on 2026-12-23. The bugs are fixed (L500 to L509).
+A new user needed 7 commands and 9 edited lines for the first FC result. Ideas, by benefit:
+
+1. `setup --data "data/*.csv"` fills in the site file. EddyPro FLUXNET files have the coordinates
+   (`BADM_LOCATION_LAT`, `BADM_LOCATION_LONG`), the file type, the fluxes and the columns. The UTC offset
+   follows from `SW_IN_POT`.
+2. `run` finds the levels that must run again and uses the other saved levels. `--fresh` runs all.
+3. `run` ends with the annual sums, the file to open and the next command.
+4. `results.csv` with short names (`shortnames.py`) and units. The final NEE is column 407 of 470.
+5. Messages in the words of the site file: file, line, lines to paste, "Did you mean ...?", hints for
+   `\\` in paths and for decimal commas. Python terms such as `FluxConfig` and `init_flux_data` go.
+6. `check`: number of records and gaps per input file, all problems at once.
+7. Quiet output with one line per level and progress. The full log goes to a file.
+8. Report: results on the first page.
+9. Meteo files in another format next to EddyPro files.
+10. `diive fluxchain settings`: all settings with default and meaning.
+11. Accept `l3.3`, `--flux fc` and a site file where a result folder is needed. LE and H without u* lines.
+12. `diff`: changed settings first, then the annual sums. `--all` for the rest.
+
+Reported by one reviewer, not checked yet:
+
+- Methods text: "the data of that year and its neighbouring years" for input of one year. "25% of the
+  records" in the test set is wrong for CUT_16 (18.4 %).
+- The spike test line gives another number of removed records than the Hampel filter in the run.
+- A decision on FC makes L2 of LE out of date, so `--step` with both fluxes cannot take it over.
+- An old `data.csv` stays next to a newer `data.parquet`.
+- Tracebacks for wrong value types in the site file, for example `files = 5`, and for a console that
+  cannot show a character of a path.
+- The report and `project.json` hold full local paths, with the user name of the computer.
 
 ### 11.10 Keep despite flag (parked)
 A decision type that keeps records a quality test would reject. Parked on 2026-12-22.
