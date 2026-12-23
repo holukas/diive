@@ -270,13 +270,18 @@ def add_role_columns(df, matched: tuple[RoleColumn, ...]):
     if not converted:
         return df
     df = df.copy()
+    done = {}
     for m in converted:
+        source = (m.column, m.unit)
+        if done.get(m.chain_column) == source:
+            continue  # another role has the same column, for example vpd and vpd_f
         if m.chain_column in df.columns:
             raise ValueError(f"Role {m.role!r}: the converted column {m.chain_column!r} "
                              f"is already in the data. Rename it, or declare the role "
                              f"on that column.")
         factor, offset = UNITS[ROLE_KINDS[m.role]][m.unit]
         df[m.chain_column] = df[m.column] * factor + offset
+        done[m.chain_column] = source
     return df
 
 
@@ -287,7 +292,9 @@ def role_links(matched: tuple[RoleColumn, ...]) -> dict:
     for m in matched:
         if m.chain_column != m.column:
             factor, offset = UNITS[ROLE_KINDS[m.role]][m.unit]
-            links.setdefault(m.column, []).append((m.chain_column, factor, offset))
+            link = (m.chain_column, factor, offset)
+            if link not in links.setdefault(m.column, []):
+                links[m.column].append(link)
     return links
 
 
