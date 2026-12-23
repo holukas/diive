@@ -52,8 +52,9 @@ You can also install diive into a Python environment with `python -m pip install
 
 ## Workflow
 
-1. Make the templates for a new site with `diive fluxchain setup`.
-2. Fill in the site file.
+1. Make the files for a new site with `diive fluxchain setup`. With `--data`, diive fills in the
+   site file from the input files.
+2. Fill in the values of the site file that are still missing.
 3. Check the site file and the input with `diive fluxchain check`.
 4. Run the chain with `diive fluxchain run`.
 5. Look at the results with `diive fluxchain summary` and in the report.
@@ -80,7 +81,48 @@ Without a folder, `diive fluxchain setup` writes into the current folder. If one
 already there, the command writes nothing. `--force` replaces the site file and `README.md`. It never
 replaces `decisions.toml`, because this file can hold your decisions. Use one folder per site.
 
+#### Fill in the site file from the data
+
+```bash
+diive fluxchain setup CH-LAE --data "CH-LAE/data/*.csv"
+```
+
+With `--data`, diive reads the input files and fills in the site file. This works best with the
+FLUXNET files of EddyPro (`*_fluxnet_*.csv`). Each value has a comment with its source:
+
+| Value | Source |
+|---|---|
+| Site ID | `--site-id`, else the site ID in the file names (form `CH-LAE`) |
+| Latitude, longitude | `BADM_LOCATION_LAT` and `BADM_LOCATION_LONG` |
+| UTC offset | `SW_IN_POT` of the files. diive calculates the potential radiation for each whole hour and takes the best match. |
+| File type | The header and the first timestamps |
+| Roles | The measured columns, for example `TA_1_1_1` and `SW_IN_1_1_1`. Without them, `TA_EP` and `VPD_EP` of EddyPro. diive checks the unit of the VPD with the temperature and the humidity of EddyPro. |
+| Fluxes | One table for `FC`, `LE` and `H`, if the column has values. `FCH4` and `FN2O` get a table in comments. Their u* thresholds come from the FC run. |
+| Storage term | `set_storage_to_zero = true` for a flux without values of the storage term |
+
+The command shows the values and lists what is missing. A missing value or column has the word
+`MISSING` in the site file. The most frequent case is incoming shortwave radiation, because many
+EddyPro files do not have it. The u* detection, the gap-filling and the partitioning need it. Add a
+file with the measured radiation to `files` in `[input]`, and name the column in `[roles]`. If the
+input has the radiation under another name, only name the column. For a CSV file, use the same
+format as the EddyPro FLUXNET file: a column `TIMESTAMP_END` as YYYYMMDDhhmm and FLUXNET names, for
+example `SW_IN_1_1_1`. Without radiation, the chain runs only with `--until L3.2`.
+
+- Give a pattern in quotes, or more than one file. The paths are relative to the current folder.
+  The site file has them relative to its own folder. With a pattern, the site file also finds the
+  files that you add later.
+- Write the folder of the site before `--data`.
+- If the file names contain one site ID and you do not use `--site-id`, the site file has the name
+  of this ID, for example `CH-LAE.toml`.
+- diive leaves the UTC offset empty if two offsets fit almost equally, for example with few records
+  or with an offset such as +5:30.
+- All files must have the same file type. diive does not accept the full output of EddyPro
+  (`*_full_output_*`), because the chain needs the columns of the FLUXNET output.
+
 ### 2. Fill in the site file
+
+If you used `--data`, look at the values and their comments, and fill in what has the word
+`MISSING`. Then continue with step 3.
 
 The template is valid TOML. Its comments tell the values that you must fill in: the site ID, the
 latitude, the longitude, the UTC offset of the timestamps and the input files. This is a minimal
@@ -133,6 +175,7 @@ The tables of the site file:
   converts the unit.
 - `[flux.<column>]`: one table per flux, with the name of the flux column, for example
   `[flux.FC]` or `[flux.LE]`. The keys are `preset` and the fields of `FluxConfig`.
+  The name must be one of `FC`, `FH2O`, `LE`, `ET`, `H`, `FN2O` and `FCH4`.
 - `[output]` (optional): what the result folder keeps. `save_models = false` does not save the
   trained random forest and XGBoost models of Level 4.1 in `chain/<flux>/`. Random forest models
   are large (about 27 MB per model and year). The results do not change. Code that needs a
@@ -140,15 +183,45 @@ The tables of the site file:
 
 diive changes units only where `[roles]` or `[input.derived]` tell it to.
 
-For an energy flux, switch off the u* filter. The chain adds the storage term to LE and H, as it
-does for FC. If the input has no storage term for the flux, add `set_storage_to_zero = true`.
+Three rules of TOML:
+
+- Write text in quotes: `id = "CH-LAE"`.
+- Write decimal numbers with a point: `lat = 47.478333`.
+- Write paths with `/`, also on Windows: `"C:/data/*.csv"`. In quotes, `\` has a special meaning.
+
+The u* filter is only for CO2, CH4 and N2O fluxes. For another flux, for example LE or H, a
+`[flux.*]` table without `ustar_` lines means no u* filter, also with a preset. The chain adds the
+storage term to LE and H, as it does for FC. If the input has no storage term for the flux, add `set_storage_to_zero = true`.
 Level 4.2 (partitioning into GPP and RECO) runs only for a CO2 flux. A preset does not switch it
 on for another flux.
 
 ```toml
 [flux.LE]
-ustar_thresholds = [0]
-ustar_labels = ["CUT_NONE"]
+preset = "diive"
+```
+
+These two lines in the table give the same settings: `ustar_thresholds = [0]` and
+`ustar_labels = ["CUT_NONE"]`. `CUT_NONE` is the name of the result without u* filter.
+
+CH4 and N2O fluxes use the u* thresholds of the CO2 flux. diive does not detect thresholds for
+them. Run FC first. Then write its thresholds from the report into the table:
+
+```toml
+[flux.FCH4]
+ustar_thresholds = [0.08, 0.12, 0.17]
+ustar_labels = ["CUT_16", "CUT_50", "CUT_84"]
+```
+
+#### List the settings
+
+`diive fluxchain settings` lists all settings of the `[flux.*]` tables by level, with their value,
+default and meaning. With a site file, it shows the values of the site file and of the preset. The
+site file can be incomplete. A level or a setting name after it limits the list:
+
+```bash
+diive fluxchain settings
+diive fluxchain settings CH-LAE/CH-LAE.toml L3.3 --flux FC
+diive fluxchain settings CH-LAE/CH-LAE.toml outlier_sigma_daytime
 ```
 
 ### 3. Check the site file
@@ -159,7 +232,11 @@ diive fluxchain check CH-LAE/CH-LAE.toml
 
 `diive fluxchain check` reads the site file and the input files, but it does not run the chain. It lists
 each problem that would stop the run, for example an empty value in `[site]`, a column that is
-not in the input, or a setting that is missing. If there is no problem, it shows the input, the
+not in the input, or a setting that is missing. For a missing setting, it shows the lines to add
+to the site file. For a name that it does not know, it suggests a similar name. If the site file
+itself has problems, the check lists the problems of all tables at once and does not read the input
+files. If the file is not valid TOML, the message shows the first wrong line with its number. If there
+is no problem, it shows the input, the
 roles and one line per level for each flux, and ends with `Ready to run.`:
 
 ```text
@@ -172,6 +249,16 @@ Flux FC (preset diive):
   L4.2: partitioning nighttime diive
 Ready to run.
 ```
+
+For each input file, the check shows the number of records, the first and the last timestamp and the
+gaps. A record is a timestamp with at least one value. A gap is one or more missing records between
+the first and the last record of the file:
+
+```text
+    2024_eddypro_fluxnet.csv: 17520 records, 2024-01-01 00:15:00 to 2024-12-31 23:45:00, 2 gap(s) with 48 missing record(s), the longest 15 h
+```
+
+With more than 30 files for one pattern, the check shows only the files with gaps or without records.
 
 The list of the roles shows the lowest and the highest value of each driver, in the unit that the
 chain uses, and the number of missing values. diive does not check the units. Look at the values: an
@@ -194,10 +281,11 @@ the same command.
 
 Options:
 
-- `--flux NAME`: check only the table `[flux.NAME]`. To check more fluxes, use the option more
-  than one time.
+- `--flux NAME`: check only the table `[flux.NAME]`. For more fluxes, write `--flux FC,LE` or use
+  the option more than one time. Lower case is also correct: `--flux fc`.
 - `--until LEVEL`: check a run that stops after this level (`L2`, `L3.1`, `L3.2`, `L3.3`, `L4.1`
-  or `L4.2`).
+  or `L4.2`). `l3.3` and `3.3` are the same as `L3.3`.
+- `--verbose`: show all text on the console, also the messages from the preparation of the data.
 
 ### 4. Run the chain
 
@@ -206,22 +294,74 @@ diive fluxchain run CH-LAE/CH-LAE.toml
 ```
 
 `diive fluxchain run` reads the input files, runs the chain for each `[flux.*]` table in the sequence of
-the file, and writes the result folder. At the end, it shows the summary per level.
+the file, and writes the result folder. It shows one line per flux and level, and then the results:
+
+```text
+diive fluxchain run: CH-AWS
+Input: 1 file(s), 1488 records, 2021-07-01 to 2021-07-31
+FC  L2    quality tests  778 of 811 records kept                     0 s
+FC  L3.1  storage term   778 kept                                    0 s
+FC  L3.2  outliers       777 kept                                    0 s
+FC  L3.3  u* filter      CUT_16 746, CUT_50 706, CUT_84 650 kept     0 s
+FC  L4.1  gap-filling    XGBoost                                     4 s
+FC  L4.2  partitioning   nighttime diive                             0 s
+
+Results
+  FC
+    NEE, GPP, RECO: median (range) of 3 u* scenarios
+    Year    NEE (gC m-2)          GPP (gC m-2)               RECO (gC m-2)
+    2021 *  8.74 (5.04 to 16.86)  395.87 (381.59 to 434.40)  404.53 (386.55 to 451.18)
+    Measured records: 47.4% (43.7% to 50.1%) of 1488 records.
+  * Incomplete year or missing records. This is not an annual sum.
+Open first: C:\data\CH-AWS\CH-AWS_fluxchain.diive\report.html
+Results as a table: C:\data\CH-AWS\CH-AWS_fluxchain.diive\results.csv
+Log of the run: C:\data\CH-AWS\CH-AWS_fluxchain.diive\run.log
+Next: diive fluxchain view CH-AWS\CH-AWS_fluxchain.diive
+```
+
+- The line of a level gives the records of the flux that the level kept, or the method, and the time.
+  After the u* filter, there is one number per u* scenario. While a level runs, a terminal shows the
+  time so far, and in Level 4.1 the scenario.
+- The console always shows warnings and errors. All other text is in `run.log` in the result folder.
+- The sum per year is the median over the u* scenarios, as in the report. The range is in
+  parentheses. For GPP and RECO, the median and the range also include the partitioning variants.
+- A year with `*` is not complete, so its sum is not an annual sum.
+- **Measured records** is the share of all records that have a measured flux after the quality tests,
+  the outlier tests and the u* filter.
+- **Open first** gives the report. **Next** gives the next command. If the settings have more levels
+  than the run, this command continues the run.
+
+A run that stops before Level 4.1 has no sums per year. It shows the records that the last level kept.
+
+After a change of the site file, the decision file or the input, use the same command again. diive
+saves the result of each level. It finds the levels that must run again, per flux, and uses the
+other saved levels. The results are the same as with a run of all levels. At the start, the run
+shows what it does and why:
+
+```text
+FC: L2 to L3.2 are up to date, runs L3.3 to L4.2, because settings of L3.3 changed: ustar_thresholds
+LE: L2 to L4.1 are up to date
+```
+
+If nothing changed, diive runs no level and shows the results of the last run. After an update of
+diive to another version, all levels run again.
 
 Options:
 
-- `--flux NAME`: run only the table `[flux.NAME]`. To run more fluxes, use the option more than
-  one time. The other fluxes in the result folder stay as they are: their saved levels, their
+- `--flux NAME`: run only the table `[flux.NAME]`. For more fluxes, write `--flux FC,LE`. The other fluxes in the result folder stay as they are: their saved levels, their
   columns in `data.parquet` and their record.
 - `--out FOLDER`: the result folder. The default is `<site file name>_fluxchain.diive` next to
   the site file, for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`. Give a new folder, an empty
   folder or a result folder of the same site. In a folder with other files, diive writes nothing and
   stops.
 - `--until LEVEL`: stop after this level. Use it for a first check of the data, for example
-  `--until L3.3`. In a result folder with later levels, the run removes these levels and warns
-  about them.
+  `--until L3.3`. If an earlier level runs again, the saved levels after `--until` do not fit any
+  more. The run removes them and warns about them.
+- `--fresh`: run all levels again, also those that are up to date.
 - `--no-figures`: write the report without figures.
-- `--level LEVEL`: run only this level. The run uses the saved results of the levels before it.
+- `--verbose`: show all text on the console, not only in `run.log`.
+- `--level LEVEL`: run only this level, also if it is up to date. You do not need this option after a
+  change of the settings. The run uses the saved results of the levels before it.
   With `--until`, the run goes from this level to the `--until` level. A flux without this level,
   for example LE with `--level L4.2`, stays as it is.
 - `--step`: run level by level. After each level, diive shows the summary of the level and asks
@@ -249,7 +389,7 @@ A full run takes minutes to hours. The time depends on the data and the settings
 diive fluxchain summary CH-LAE/CH-LAE_fluxchain.diive
 ```
 
-`diive fluxchain summary` shows the short summary per level again, from the run record. Example of a run
+`diive fluxchain summary` shows a short summary per level, from the run record. Example of a run
 with `--until L2`:
 
 ```text
@@ -257,9 +397,13 @@ Summary per level: FC (NEE)
   L2    Quality tests: MISSING, SSITC, COMPLETENESS, SCF, VM97_SPIKE_HF, VM97_DROPOUT_HF. Kept QCF below 2. Kept 778 of 1488 records (52.3%).
 ```
 
-The argument is the result folder or its `record.json`. `--flux NAME` shows only this flux.
+The argument is the result folder, its `record.json` or the site file. For a site file, `summary`,
+`diff`, `export` and `view --compare` use its default result folder
+(`<site file name>_fluxchain.diive`). `--flux NAME` shows only this flux.
 
-Open `report.html` in a browser for the full report. The diive desktop app (`diive-gui`) opens
+Open `report.html` in a browser for the full report. It starts with the results of each flux: the
+sums per year, the records that each level kept and the figure of the cumulative sums. The details
+come after that. The diive desktop app (`diive-gui`) opens
 the result folder as a project.
 
 To look at the levels in plots, open the result folder in the run viewer:
@@ -318,11 +462,27 @@ the button opens a main window when you first use it.
 diive fluxchain diff CH-LAE_old.diive CH-LAE/CH-LAE_fluxchain.diive
 ```
 
-`diive fluxchain diff` compares the run records of two runs. The arguments are two result folders or two
-`record.json` files. It lists each value that changed: the software versions, the input files,
-the site settings, the preset, the `FluxConfig` fields, the record counts, the quality tests, the
-u* thresholds, the random seeds, and the gap-filling and partitioning results. With no change, it
-shows `No changes.`
+`diive fluxchain diff` compares the run records of two runs. The arguments are result folders,
+`record.json` files or site files. It shows the changed settings, input files and software versions
+first. Then it shows the sums per year that changed, and the number of other changes:
+
+```text
+Changed settings, input files and versions
+  FC  config.ustar_thresholds: [0.1] -> [0.12]
+
+Changed sums per year (median of the u* scenarios)
+  Flux  Variable  Year    Unit    Old   New    Difference  Percent
+  FC    NEE       2021 *  gC m-2  8.74  16.86  +8.12       +92.9%
+  * Incomplete year or missing records. This is not an annual sum.
+
+5 other changes. Use --all to show them.
+```
+
+With no change, it shows `No changes.`
+
+`--all` lists each value that changed: the software versions, the input files, the site settings,
+the preset, the `FluxConfig` fields, the record counts, the quality tests, the u* thresholds, the
+random seeds, and the gap-filling and partitioning results.
 
 A run into the result folder of an earlier run also compares the two runs. See
 [Result folder](cli-result-folder).
@@ -339,7 +499,7 @@ You can also click **Compare with** in the run viewer and select the other resul
 shows:
 
 - a bar with the other run and the number of changes in the run record. **Show changes** lists
-  them, as `diive fluxchain diff` does.
+  them, as `diive fluxchain diff --all` does.
 - the summary of the level in both runs
 - a third column **Other run** in the settings table. A violet background marks a value that is
   not the same as in this run.
@@ -446,6 +606,8 @@ Example: `preset = "oneflux-1.3.7"` sets `ustar_threshold_type = "vut"`. With
 `diive fluxchain check` lists the keys that are not the same as in the preset. In Python, give the fields
 to keep to `apply_preset(config, preset, keep=[...])`.
 
+The presets set no u* field for a flux without u* filter, for example LE.
+
 Given u* thresholds (`ustar_thresholds`) also count as your setting. The preset then does not
 switch on the u* detection, but it still sets the other u* fields. Thus the thresholds must fit
 the preset:
@@ -483,11 +645,14 @@ for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`, or into the folder of
 | File | Content |
 |---|---|
 | `data.parquet` | The input columns and the results of all fluxes, in one table |
+| `results.csv` | The main results of all fluxes with short names: the measured flux, the gap-filled flux and its origin flag, GPP and RECO. For each flux, the u* scenario of the 50th percentile is first, for example `NEE_F_CUT_50`. |
+| `results_columns.csv` | The unit, the content and the name in `data.parquet` for each column of `results.csv` |
 | `project.json`, `__diive__` | The project files of diive. The desktop app opens the folder as a project. |
 | `site.toml` | A copy of the site file |
 | `decisions.toml` | A copy of the decision file, if the site file gives one |
 | `record.json` | The run record of each flux: software versions, hashes of the input files, site settings, the `FluxConfig` and the preset, record counts per level, thresholds, random seeds and annual sums |
-| `report.md`, `report.html` | The report: a summary per level, a methods paragraph with references, and the annual sums with their range |
+| `report.md`, `report.html` | The report: first the sums per year, the records per level and the cumulative sums of each flux. Then the changes since the earlier run, the input, a summary per level, the settings, a methods paragraph with references, and the annual sums with their range |
+| `run.log` | All text of the last run, also the text that the console does not show. After an error, it has the full Python error message. |
 | `figures/` | The figures of the report (annual budget and cumulative sums of each flux), as PNG files. `report.md` links them, `report.html` contains them. Not written with `--no-figures`. |
 | `changes.txt` | Only after a run into an existing result folder: the changes since the earlier run |
 | `history/` | Only after a run into an existing result folder: the `record.json` and the report (`.md`, `.html`) of the earlier runs |
@@ -498,14 +663,14 @@ for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`, or into the folder of
 The file `report.html` contains its figures, so you can send this file alone.
 
 A run into the result folder of an earlier run compares the new records with the old records.
-The changes go into `changes.txt` and to the top of the report. The old `record.json` and the
+The changes go into `changes.txt` and into the report, after the results. The old `record.json` and the
 old report go into `history/`. The run writes `data.parquet` and the figures again, so copy the
 folder or use `--out` to keep the data of the earlier run.
 
 The saved levels read their input columns from `data.parquet`, so the folder stores them once. Copy
 or move the result folder as a whole. You can open the folder in the desktop app, add columns and
 save it. If you change or delete an input column, or delete `data.parquet`, the run viewer cannot
-load the levels. A run with `--level` still works if the input files are the same.
+load the levels. A run still works if the input files are the same.
 
 ## Decision file
 
@@ -534,11 +699,12 @@ The commands use functions of `diive.flux.postprocessingchain` that you can also
 
 | Command | Function |
 |---|---|
-| `diive fluxchain setup` | `sitetemplate.write_site_template` |
+| `diive fluxchain setup` | `sitetemplate.write_site_template`, with `--data` `sitetemplate.write_site_from_data` |
+| `diive fluxchain settings` | `siteedit.settings_text` |
 | `diive fluxchain check` | `site.plan_site` |
 | `diive fluxchain run` | `site.run_site` |
 | `diive fluxchain summary` | `summary.format_summary` with `record.read_records` |
-| `diive fluxchain diff` | `record.compare_records` with `record.format_changes` |
+| `diive fluxchain diff` | `summary.format_diff`, and with `--all` `record.compare_records` with `record.format_changes` |
 | `diive fluxchain view` | `resultview.read_result`, `resultview.level_views`, `resultview.check_site`, `site.set_flux_settings`, `resultview.compare_views`, `resultview.pair_stats` and `resultview.level_frame` |
 | `diive fluxchain export` | `export.export_csv` and `export.level_data` |
 | `diive fluxchain view` (site setup) | `siteedit.set_values`, `siteedit.read_input`, `siteedit.role_rows`, `siteedit.flux_rows` and `siteedit.check_setup` |

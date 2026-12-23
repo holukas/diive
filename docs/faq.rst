@@ -634,7 +634,8 @@ A: A column with the friction velocity. ``init_flux_data`` reads it with the
 
    The USTAR filter applies only to CO2, CH4 and N2O. For H and LE, use
    ``thresholds=[0], threshold_labels=['CUT_NONE']``. This flags nothing and
-   keeps the sequence of the levels.
+   keeps the sequence of the levels. For CH4 and N2O, use the thresholds of the
+   CO2 flux. The detection is only for a CO2 flux.
 
    To detect the thresholds from the data, use ``run_level33_ustar_detection``.
    It also needs a column with air temperature and a column with incoming

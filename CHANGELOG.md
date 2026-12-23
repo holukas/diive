@@ -131,6 +131,20 @@ Flux chain setup and runs:
 - **Templates for a new site:** `diive fluxchain setup [FOLDER]` (`write_site_template()`) writes
   a site file to fill in, an empty decision file and a README with the next steps. On the
   untouched site file, `diive fluxchain check` lists the values to fill in.
+- **Site file from the data:** `diive fluxchain setup --data "data/*.csv"` (`write_site_from_data()`)
+  fills in the site file from the input files: file type, coordinates, UTC offset, drivers and
+  fluxes. It marks what the files do not have.
+- **List of the settings:** `diive fluxchain settings` (`settings_text()`) shows each setting of the
+  `[flux.*]` tables with its value, default and meaning.
+- **Help for errors in the site file:** `check` and `run` show the problems of all tables at once,
+  the wrong line of the file, a similar name for an unknown name, and the lines to add for a missing
+  setting.
+- **Fluxes without u\* filter:** a `[flux.*]` table for LE, ET, FH2O or H without u\* lines gets no
+  u\* filter, also with a preset.
+- **u\* thresholds for CH4 and N2O:** these fluxes use the thresholds of the CO2 flux. The chain
+  detects u\* thresholds only for a CO2 flux.
+- **Shorter input for the commands:** `--level 3.3`, `--flux fc` and `--flux FC,LE` are valid.
+  `summary`, `diff`, `export` and `view --compare` also take a site file.
 - **Protection of your files:** `diive fluxchain run` writes only into a new folder or a result
   folder of the same site. It checks before the run that it can write the result files.
   `diive fluxchain setup --force` keeps the decision file.
@@ -138,6 +152,7 @@ Flux chain setup and runs:
   `plan_site()`) reads the input without a run of the chain. Per flux, it shows the time
   resolution, the levels that will run and each missing setting or column. It also reports:
 
+  - the records and the gaps of each input file
   - site values and chain settings out of range
   - missing input columns of the Level 2 tests and a missing storage term
   - a u\* filter for LE, ET, FH2O or H, which these fluxes do not have
@@ -155,24 +170,31 @@ Flux chain setup and runs:
   the results of the later levels. The results are the same as with `run_chain`.
 - **Level by level from the command line:** each `diive fluxchain run` saves the result of each
   level in the result folder (`chain/<flux>/`). The folder stores the input data once, in
-  `data.parquet`, so copy or move it as a whole. These options continue from the saved levels:
+  `data.parquet`, so copy or move it as a whole. After a change of the site file, the decisions or the
+  input, `diive fluxchain run` runs only the levels that changed, with the same results as a run of
+  all levels. Other options:
 
+  - `--fresh` runs all levels again
   - `--level L3.3` runs one level from the saved results of the levels before it
   - `--step` runs level by level. After each summary, it asks you to continue, to run the level
     again after a change of the site file, or to stop
 
   When a run stops with an error, the message gives the command to continue. The other commands say
-  that the last run did not finish. diive stops with a message when the input, the settings of an
-  earlier level or the diive version changed after the saved run. A continued run gives the same results as a full run.
+  that the last run did not finish. With `--level`, diive stops with a message when the input, the
+  settings of an earlier level or the diive version changed after the saved run.
 - **Saved gap-filling models:** the saved Level 4.1 results also hold the trained random forest
   and XGBoost models. A loaded model gives the same predictions as before. diive stops with a
   message when a model file is missing or changed. Random forest models are large:
   `save_models = false` in the `[output]` table of the site file (or
   `save_level(..., models=False)`) leaves the models out.
-- **Summary per level:** `diive fluxchain run` prints a short summary of each level: records kept,
-  u\* thresholds, gaps to fill and annual sums. The report shows it as a table.
-  `diive fluxchain summary RESULT` shows it again for an earlier run (`level_summary()`,
-  `format_summary()`).
+- **Results at the end of a run:** `diive fluxchain run` ends with the sum per year of each flux and
+  its range over the u\* scenarios, the share of measured records, the report to open and the next
+  command (`format_results()`).
+- **Short console text:** `diive fluxchain run` shows one line per flux and level, the warnings and
+  the results. All text is in `run.log` in the result folder, and `--verbose` shows it on the console.
+- **Summary per level:** `diive fluxchain summary RESULT` shows a short summary of each level: records
+  kept, u\* thresholds, gaps to fill and annual sums. The report shows it as a table
+  (`level_summary()`, `format_summary()`).
 - **Run record and methods text:** `run_record(data)` records how diive made a chain result:
   software versions, input file hashes, settings of each level, u\* thresholds, seeds and record
   counts. `methods_text()` writes a methods paragraph with references from it, for Level 2 to
@@ -187,12 +209,13 @@ Flux chain setup and runs:
   - the FluxIT limits and the number of flux and storage records that they remove (also in the
     methods text)
 
-- **Comparison of two runs:** `compare_records()` and `diive fluxchain diff OLD NEW` list what
-  changed between two runs: settings, preset, versions, input files, thresholds, seeds and record
-  counts per level ([#468](https://github.com/holukas/diive/issues/468)).
+- **Comparison of two runs:** `diive fluxchain diff OLD NEW` (`format_diff()`) shows the changed
+  settings, input files and versions, and the changed sums per year. `--all` (`compare_records()`)
+  lists each change, also of the thresholds, seeds and record counts per level
+  ([#468](https://github.com/holukas/diive/issues/468)).
 - **Change report on a new run:** you can run `diive fluxchain run` again into the result folder
   of an earlier run. diive then lists what changed against the earlier record: settings, inputs,
-  thresholds, record counts and annual sums. The list goes into `changes.txt` and at the top of the report. The earlier
+  thresholds, record counts and annual sums. The list goes into `changes.txt` and into the report. The earlier
   `record.json` goes into `history/` ([#469](https://github.com/holukas/diive/issues/469)).
 - **Annual budget with its range:** `annual_budget()` gives the annual sums of NEE, GPP or RECO
   over all u\* scenarios and gap-filling methods, or over all partitioning variants of a run. It
@@ -208,12 +231,16 @@ Flux chain setup and runs:
   budget over all runs, with each setting as a source of the spread and its share of the
   variance. The plot of a budget shows no bar for a source with only one value
   ([#464](https://github.com/holukas/diive/issues/464)).
+- **Results first in the run report:** the report starts with the sums per year, the records that each
+  level kept and the cumulative sums of each flux. The details come after that.
 - **Figures in the run report:** `diive fluxchain run` and `run_site` add the annual budget and
   the cumulative sums of each flux to the report. The PNG files are linked in `report.md` and
   embedded in `report.html`. `--no-figures` (`figures=False`) leaves them out.
 - **CSV export of a run:** `diive fluxchain export RESULT` (`export_csv()`) writes the data of a
   result folder to `data.csv`. With `--levels`, it also writes one file per flux and level, with
   the other values of the level objects, for example the quality of the MDS gap-filling.
+- **Table of the main results:** `diive fluxchain run` writes `results.csv` with short names, and
+  `results_columns.csv` with the unit and the content of each column (`results_table()`).
 - **Short output names:** `short_name_mapping()` and `short_name_df()` export the main results
   with short FLUXNET-style names (`NEE_CUT_50`, `NEE_F_CUT_50`, `NEE_F_CUT_50_QC`,
   `GPP_NT_CUT_REF`, ...). They use a fixed mapping and the main gap-filling method by default. The

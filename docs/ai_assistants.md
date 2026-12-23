@@ -20,11 +20,11 @@ The server gives the assistant these tools:
 | `list_filetypes` | Lists the file types that diive can read, for `filetype` in the site file | |
 | `config_fields` | Lists each valid setting of a `[flux.<column>]` table with its default and description. Also lists the presets and the format of the site file | |
 | `check_site_file` | Checks a site file and its input without a run. Gives the levels that will run and each problem that would stop the run | `diive fluxchain check` |
-| `run_site_file` | Runs the chain from a site file, optionally up to a given level. Gives a summary of the results | `diive fluxchain run` |
+| `run_site_file` | Runs the chain from a site file, optionally up to a given level. Runs only the levels that changed since the last run. Gives a summary of the results | `diive fluxchain run` |
 | `run_site_levels` | Runs one level or a range of levels from the saved levels of an earlier run. Gives the summary of the levels that ran. Stops with a message if a saved level does not fit the site file, the input or the diive version | `diive fluxchain run --level`, `--until` |
 | `summarize_levels` | Gives the short summary per level of a run, for example the records removed, the USTAR thresholds and the annual sums | `diive fluxchain summary` |
 | `read_results` | Gives the results per flux: the levels that ran, the USTAR thresholds, the record counts, the annual sums with their range, and the methods text with references | |
-| `diff_runs` | Lists the changes between two runs: settings, versions, input files, thresholds, record counts and annual sums | `diive fluxchain diff` |
+| `diff_runs` | Lists the changes between two runs: settings, versions, input files, thresholds, record counts and annual sums | `diive fluxchain diff --all` |
 
 Examples of requests:
 
