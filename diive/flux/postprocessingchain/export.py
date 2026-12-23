@@ -43,6 +43,10 @@ from diive.flux.postprocessingchain.levelstore import LEVELS
 #: File name of the table of ``data.parquet``.
 DATA_CSV = 'data.csv'
 
+#: File names of the main results with short names, and of the units and content
+#: of their columns. ``diive fluxchain run`` writes both.
+RESULTS_CSV, RESULTS_COLUMNS_CSV = 'results.csv', 'results_columns.csv'
+
 # Encoding of the level store (levelstore.py): hidden columns start with
 # '__', a driver added to full_df is saved as '__full__<name>', and a
 # reference to a column is ['fpc' | 'full' | 'hidden', name, ...].
@@ -140,6 +144,7 @@ def export_csv(result, out=None, levels: bool = False, fluxes=None, level: str |
     """
     from diive.core.io.project import load_project
     from diive.flux.postprocessingchain.resultview import read_result
+    from diive.flux.postprocessingchain.site import select_fluxes
     info_ = read_result(result)
     levels = levels or fluxes is not None or level is not None
     out = info_.folder if out is None else Path(out)
@@ -148,11 +153,7 @@ def export_csv(result, out=None, levels: bool = False, fluxes=None, level: str |
     if levels:
         if level is not None and level not in LEVELS:
             raise ValueError(f"Level {level!r} is not valid. Valid: {list(LEVELS)}.")
-        names = list(info_.fluxes) if fluxes is None else list(fluxes)
-        unknown = [n for n in names if n not in info_.fluxes]
-        if unknown:
-            raise ValueError(f"No flux {unknown} in {info_.folder}. "
-                             f"Available: {list(info_.fluxes)}.")
+        names = select_fluxes(fluxes, info_.fluxes, f"{info_.folder}: No flux")
         for name in names:
             flux = info_.fluxes[name]
             for lv in flux.saved:
@@ -171,6 +172,21 @@ def export_csv(result, out=None, levels: bool = False, fluxes=None, level: str |
     for path, folder, lv in jobs:
         _write_csv(level_data(folder, lv), path, na_rep)
     return paths
+
+
+def write_results(folder, fluxes: dict) -> None:
+    """Write the main results with short names to ``results.csv`` in ``folder``,
+    and the unit and content of each column to ``results_columns.csv`` (see
+    :func:`~diive.flux.postprocessingchain.shortnames.results_table`).
+
+    Args:
+        folder: The result folder.
+        fluxes: ``{flux: chain result}``.
+    """
+    from diive.flux.postprocessingchain.shortnames import results_table
+    table, columns = results_table(fluxes)
+    _write_csv(table, Path(folder) / RESULTS_CSV, '')
+    columns.to_csv(Path(folder) / RESULTS_COLUMNS_CSV, index=False, lineterminator='\n')
 
 
 def _write_csv(df: pd.DataFrame, path: Path, na_rep: str) -> None:

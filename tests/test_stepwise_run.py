@@ -383,7 +383,7 @@ class TestStepwiseRun(unittest.TestCase):
         out = self._run('two.diive', text, until='L3.2')
         before, fc_record = _project_data(out), _record(out, 'FC')
         with mock.patch.object(site_module, 'warn') as warn:
-            self._run('two.diive', text, fluxes=['H'], until='L3.1')
+            self._run('two.diive', text, fluxes=['H'], until='L3.1', fresh=True)
         after = _project_data(out)
         records = json.loads((out / 'record.json').read_text(encoding='utf-8'))
         self.assertEqual(list(records), ['FC', 'H'])

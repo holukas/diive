@@ -74,6 +74,7 @@ Part of the diive library: https://github.com/holukas/diive
 """
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -163,6 +164,66 @@ def short_name_df(data: FluxLevelData, method: str | None = None) -> pd.DataFram
             series = _mds_qc(series)
         out[short] = series.rename(short)
     return pd.DataFrame(out, index=data.fpc_df.index)
+
+
+#: Units of the chain results per flux, as in the EddyPro FLUXNET files.
+_UNITS = {'FC': 'umol m-2 s-1', 'LE': 'W m-2', 'H': 'W m-2'}
+
+_PARTS = {'NT': 'nighttime method', 'DT': 'daytime method'}
+
+
+def results_table(fluxes: dict[str, FluxLevelData]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The main results of one or more fluxes in one table with short names,
+    and a description of its columns.
+
+    The columns are those of :func:`short_name_df`. Per flux, the u* scenario of
+    the 50th percentile (``CUT_50`` or ``VUT_50``) is first, then the other
+    scenarios, then the REF.
+
+    Args:
+        fluxes: ``{flux: chain result}``.
+
+    Returns:
+        ``(table, columns)``. ``columns`` has one row per column of the table:
+        ``column`` (short name), ``flux``, ``unit`` (empty if diive does not
+        know it), ``content`` and ``name_in_data`` (the long name).
+    """
+    from diive.flux.postprocessingchain.record import _GAPFILL_NAMES
+    frames, rows = [], []
+    for flux, data in fluxes.items():
+        frame = short_name_df(data)
+        entries = {short: (long, kind) for long, short, kind in _entries(data, None)}
+        labels = {short: _scenario_label(short) for short in frame.columns}
+        order = list(dict.fromkeys(labels.values()))
+        order.sort(key=lambda s: (s.endswith('_REF'), not s.endswith('_50')))  # stable
+        names = sorted(frame.columns, key=lambda c: order.index(labels[c]))
+        frames.append(frame[names])
+        method = data.main_gapfill_method()
+        for short in names:
+            long, kind = entries[short]
+            var, label = data.meta.outname, labels[short]
+            scenario = f", u* scenario {label}" if label else ''
+            unit = _UNITS.get(flux, '')
+            if kind == 'measured':
+                text = f"Measured {var} after the quality control{scenario}"
+            elif kind == 'gapfilled':
+                text = f"Gap-filled {var} ({_GAPFILL_NAMES.get(method, method)}){scenario}"
+            elif kind == 'partitioned':
+                product, part = short.split('_')[:2]
+                text = f"{product}, {_PARTS.get(part, part)}{scenario}"
+            else:
+                filled = ('1 good, 2 medium, 3 poor gap-filling' if kind == 'qc_mds' else
+                          '1 filled by the model, 2 by the fallback model, 3 by the wet-night model')
+                text, unit = f"Origin of the values: 0 measured, {filled}{scenario}", 'flag'
+            rows.append({'column': short, 'flux': flux, 'unit': unit, 'content': text,
+                         'name_in_data': long})
+    return pd.concat(frames, axis=1), pd.DataFrame(rows)
+
+
+def _scenario_label(short: str) -> str:
+    """The u* scenario in a short name, for example ``'CUT_50'``, or ``''``."""
+    found = re.search(r'_((?:CUT|VUT)_[A-Za-z0-9]+)(?:_QC)?$', short)
+    return found.group(1) if found else ''
 
 
 def _suffix(label: str) -> str:

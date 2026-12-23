@@ -2638,7 +2638,7 @@ mds_vpd = "VPD_kPa"
     def test_errors(self):
         from diive.flux.postprocessingchain import read_site_file
         cases = {
-            'unknown FluxConfig': self.site_text + 'mds_mod = "oneflux"\n',
+            "unknown setting.*Did you mean 'mds_mode'": self.site_text + 'mds_mod = "oneflux"\n',
             'Unknown preset': self.site_text + 'preset = "oneflux"\n',
             'remove .fluxcol.': self.site_text + 'fluxcol = "FC"\n',
             'unknown filetype': self.site_text.replace('EDDYPRO-FLUXNET-CSV-30MIN', 'EP'),
@@ -2752,8 +2752,9 @@ mds_vpd = "VPD_kPa"
         no_drivers = self._site(self.site_text.replace(drivers, ''), name='nodrivers.toml')
         plan = plan_site(no_drivers)
         self.assertFalse(plan.ok)
-        self.assertIn('mds_swin / mds_ta / mds_vpd', plan.fluxes['FC'].problems[0])
-        self.assertIn('PROBLEM: FluxConfig is missing field(s)', plan.text())
+        self.assertIn('PROBLEM: settings are missing.', plan.text())
+        self.assertIn('sw_in_f = "SW_IN_1_1_1"  # incoming radiation, gap-filled, for mds_swin',
+                      plan.fluxes['FC'].problems[0])
         plan = plan_site(no_drivers, until='L3.3')
         self.assertTrue(plan.ok)
         self.assertEqual(plan.fluxes['FC'].levels, ('L2', 'L3.1', 'L3.2', 'L3.3'))
@@ -2811,7 +2812,7 @@ mds_vpd = "VPD_kPa"
         text = self.site_text + 'level2_test_settings = { ssitc = { apply = true, col = "NOPE" } }\n'
         (problem,) = plan_site(self._site(text, name='l2.toml')).fluxes['FC'].problems
         self.assertIn("Level-2 test ssitc: column 'NOPE'", problem)
-        self.assertIn('(the input has', problem)
+        self.assertRegex(problem, r'The data have \d+ columns')
         self.assertNotIn("'FC_SSITC_TEST'", problem)
         self.assertEqual(main(['fluxchain', 'check', str(self._site())]), 0)
 
@@ -2848,7 +2849,7 @@ mds_vpd = "VPD_kPa"
         self.assertFalse((folder / 'changes.txt').exists())
         first = json.loads((folder / 'record.json').read_text(encoding='utf-8'))['FC']
         # Same settings again: no changes, the old record goes to history/
-        run_site(self._site(), figures=False)
+        run_site(self._site(), figures=False, fresh=True)
         text = (folder / 'changes.txt').read_text(encoding='utf-8')
         self.assertIn('No changes.', text)
         (kept,) = (folder / 'history').glob('record_*.json')

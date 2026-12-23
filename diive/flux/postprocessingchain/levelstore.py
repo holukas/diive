@@ -190,7 +190,7 @@ def save_start(data: FluxLevelData, folder) -> Path:
     """
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    _delete_levels(folder, _ALL_LEVELS)
+    delete_levels(folder, _ALL_LEVELS)
     added = {c for cols in data.added_columns.values() for c in cols}
     start_cols = [c for c in data.fpc_df.columns if c not in added]
     missing = [c for c in start_cols if c not in data.full_df.columns
@@ -330,7 +330,7 @@ def save_level(data: FluxLevelData, level: str, folder, models: bool = True) -> 
         if not (folder / lv / _STATE).exists():
             raise FileNotFoundError(f"save_level: level {lv} is not saved in {folder}. "
                                     f"Save the levels in chain order.")
-    _delete_levels(folder, _ALL_LEVELS[_ALL_LEVELS.index(level):])
+    delete_levels(folder, _ALL_LEVELS[_ALL_LEVELS.index(level):])
 
     known_full = list(init['full_columns'])
     for lv in earlier:
@@ -629,7 +629,8 @@ def _same_frame_info(a: pd.DataFrame, b: pd.DataFrame) -> bool:
             and a.index.name == b.index.name and a.attrs == b.attrs)
 
 
-def _delete_levels(folder: Path, levels) -> None:
+def delete_levels(folder: Path, levels) -> None:
+    """Delete the folders of saved levels of a flux."""
     for lv in levels:
         path = folder / lv
         if path.is_dir():

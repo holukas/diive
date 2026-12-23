@@ -26,8 +26,11 @@ of the fluxes comes from there, so the folder holds the input once
 (:func:`level_settings`) and a hash of the settings of this level and all
 earlier levels (:func:`settings_hashes`).
 
-A run that starts at a later level (``diive fluxchain run SITE --level L3.2``) loads
-the saved levels before it. First :func:`check_saved` makes sure that the
+A run finds the first level that must run (:func:`first_level_to_run`) and loads
+the saved levels before it. With ``--fresh`` it runs all levels.
+
+A run that starts at a given level (``diive fluxchain run SITE --level L3.2``) also
+loads the saved levels before it. First :func:`check_saved` makes sure that the
 saved results still fit. It stops with :class:`StaleResultError` if:
 
 - the level before is not saved,
@@ -62,6 +65,7 @@ from pathlib import Path
 
 from diive.flux.postprocessingchain.run_chain import (
     CHAIN_LEVELS,
+    MissingFieldsError,
     config_fields_by_level,
     prepare_chain,
 )
@@ -94,21 +98,43 @@ def run_command(site, outdir=None, fluxes=None) -> str:
     terminal: with ``--out`` for another result folder than the default and
     with ``--flux`` for each flux in ``fluxes``."""
     from diive.flux.postprocessingchain.site import result_folder
-
-    def text(path) -> str:
-        path = Path(path).resolve()
-        try:
-            rel = os.path.relpath(path)
-        except ValueError:  # another drive
-            rel = str(path)
-        out = str(path) if rel.startswith('..') else rel
-        return f'"{out}"' if ' ' in out else out
-
-    parts = ['diive fluxchain run', text(site.path)]
+    parts = ['diive fluxchain run', _command_path(site.path)]
     if outdir is not None and Path(outdir).resolve() != result_folder(site.path).resolve():
-        parts += ['--out', text(outdir)]
+        parts += ['--out', _command_path(outdir)]
     parts += [f"--flux {name}" for name in fluxes or ()]
     return ' '.join(parts)
+
+
+def _command_path(path) -> str:
+    """A path as text for a command: short where possible, in quotes if it has a space."""
+    path = Path(path).resolve()
+    try:
+        rel = os.path.relpath(path)
+    except ValueError:  # another drive
+        rel = str(path)
+    out = str(path) if rel.startswith('..') else rel
+    return f'"{out}"' if ' ' in out else out
+
+
+def next_command(site, runs: dict, outdir, fluxes=None) -> str:
+    """The command after a finished run: ``diive fluxchain run`` if the settings
+    have more levels than the run, else ``diive fluxchain view``.
+
+    Args:
+        site: The :class:`~diive.flux.postprocessingchain.site.SiteFile`.
+        runs: ``{flux: FluxRun}`` after the run.
+        outdir: Result folder.
+        fluxes: The fluxes that the user selected, None for all.
+    """
+    for run in runs.values():
+        try:
+            plan = _quiet_prepare(run.data, run.spec.config, None, None)['levels']
+        except (ValueError, KeyError):  # a later level needs settings. Its run names them.
+            plan = CHAIN_LEVELS
+        done = CHAIN_LEVELS.index(run.data.level_ids[-1])
+        if any(CHAIN_LEVELS.index(lv) > done for lv in plan):
+            return run_command(site, outdir, fluxes)
+    return f"diive fluxchain view {_command_path(outdir)}"
 
 
 def mark_unfinished(outdir, **values) -> None:
@@ -159,6 +185,95 @@ def unfinished_message(outdir) -> str | None:
     return out + f"\nCorrect the problem, then continue with: {state.get('command')}"
 
 
+_ROLE_TEXTS = {'ta': 'air temperature', 'sw_in': 'incoming radiation', 'vpd': 'VPD'}
+
+
+def _role_example(role: str, data) -> str:
+    """Example value of a role for the ``[roles]`` table, with a column of the
+    data if one has a usual name."""
+    from diive.flux.postprocessingchain.roles import CHAIN_UNITS, qualified_matches
+    kind = role.removesuffix('_f')
+    columns = data.full_df.columns
+    measured = next((m for m in data.meta.roles if m.role == kind), None)
+    if measured is not None and (kind == 'vpd' or measured.unit != CHAIN_UNITS[kind]):
+        return f'{{ column = "{measured.column}", unit = "{measured.unit}" }}'
+    if kind == 'vpd':
+        found = ['VPD_EP'] if 'VPD_EP' in columns else qualified_matches('VPD', columns)
+        return f'{{ column = "{(found or ["VPD_EP"])[0]}", unit = "hPa" }}'
+    if measured is not None:
+        return f'"{measured.column}"'
+    name = kind.upper()
+    return f'"{(qualified_matches(name, columns) or [f"{name}_1_1_1"])[0]}"'
+
+
+def _missing_message(err, flux: str, data) -> str:
+    """The missing settings of a ``MissingFieldsError`` as lines to add to the
+    site file."""
+    from diive.flux.postprocessingchain.roles import FIELD_ROLES
+    values = {'ustar_thresholds': '[0.1]', 'ustar_labels': '["CUT_16", "CUT_50", "CUT_84"]'}
+    notes = {'ustar_thresholds': 'in m s-1, with ustar_labels = ["CUT_50"]. For a u* detection, '
+                                 'write preset = "diive" and not this line.',
+             'ustar_labels': 'one label for each threshold'}
+    roles, lines, other = {}, [], []
+    for text in err.missing:
+        head, _, reason = text.partition(' (')
+        reason = reason.removesuffix(')').replace('=True', ' = true')
+        fields = head.split(' / ')
+        if all(f in FIELD_ROLES for f in fields):
+            for f in fields:
+                if not getattr(err.config, f):
+                    for role in FIELD_ROLES[f]:
+                        roles.setdefault(role, []).append(f)
+            continue
+        key, _, value = head.partition('=')
+        key = key.split(' or ')[0]
+        if not hasattr(err.config, key):
+            other.append(text)
+            continue
+        value = (value.lower() if value in ('True', 'False') else value.replace("'", '"')
+                 or values.get(key) or (_role_example('ta_f', data) if key == 'wetnight_ta'
+                                        else '"COLUMN"'))
+        lines.append(f"      {key} = {value}  # {notes.get(key, reason)}")
+    out = "settings are missing."
+    if roles:
+        out += "\n    Add the column(s) of the drivers under [roles], for example:" + ''.join(
+            f"\n      {role} = {_role_example(role, data)}  # {_ROLE_TEXTS[role.removesuffix('_f')]}"
+            f"{', gap-filled' if role.endswith('_f') else ''}, for {', '.join(roles[role])}"
+            for role in ('ta', 'ta_f', 'sw_in', 'sw_in_f', 'vpd_f') if role in roles)
+    if lines:
+        out += '\n'.join([f"\n    Add to the [flux.{flux}] table, for example:", *lines])
+    return out + ''.join(f"\n    {text}" for text in other)
+
+
+def site_message(err: Exception, flux: str, data=None) -> str:
+    """Text of an error of ``prepare_chain`` or ``init_flux_data`` in the words
+    of the site file: the lines to add under ``[roles]`` and ``[flux.<flux>]``.
+
+    Args:
+        err: The error.
+        flux: Name of the ``[flux.*]`` table.
+        data: Container from ``init_flux_data``, None if it was not made.
+    """
+    if isinstance(err, MissingFieldsError) and data is not None:
+        return _missing_message(err, flux, data)
+    text = str(err.args[0] if isinstance(err, KeyError) and err.args else err)
+    for old, new in (
+            ("FluxConfig references column(s) not present in data.full_df:",
+             "the chain needs columns that are not in the input data:"),
+            ("FluxConfig has invalid value(s):", f"values in [flux.{flux}] are not valid:")):
+        text = text.replace(old, new)
+    return text
+
+
+def _site_prepare(name: str, data, config, until) -> dict:
+    """``prepare_chain`` for a flux of a site file, see :func:`site_message`."""
+    try:
+        return _quiet_prepare(data, config, None, until)
+    except (ValueError, KeyError) as err:
+        raise (KeyError if isinstance(err, KeyError) else ValueError)(
+            f"{name}: {site_message(err, name, data)}") from None
+
+
 def data_problems(data, prep: dict, config) -> list[str]:
     """Problems of the data that would stop the run at a later level or give
     results that make no sense: a column without any value, or gap-filling
@@ -195,10 +310,9 @@ def data_problems(data, prep: dict, config) -> list[str]:
             if col in full.columns and not full[col].notna().any()]
     if ml and not config.gapfilling_features:
         # The features come from the roles, see config_with_roles
-        columns = {m.role: m.column for m in data.meta.roles}
-        examples = {'ta_f': ('air temperature', f'"{columns.get("ta", "TA_1_1_1")}"'),
-                    'sw_in_f': ('incoming radiation', f'"{columns.get("sw_in", "SW_IN_1_1_1")}"'),
-                    'vpd_f': ('VPD', '{ column = "VPD_EP", unit = "hPa" }')}
+        columns = {m.role for m in data.meta.roles}
+        examples = {r: (_ROLE_TEXTS[r.removesuffix('_f')], _role_example(r, data))
+                    for r in ('ta_f', 'sw_in_f', 'vpd_f')}
         missing = {r: e for r, e in examples.items() if r not in columns}
         if missing:
             names = ', '.join(f"{what} ({role})" for role, (what, _) in missing.items())
@@ -392,6 +506,47 @@ def _first_changed(flux: str, ran: dict, settings: dict, levels) -> str | None:
     return None
 
 
+def first_level_to_run(folder, *, plan: list, settings: dict,
+                       input_hash_now: str) -> tuple[str | None, str]:
+    """The first level that must run, because its saved result is missing or
+    does not fit the site file, the input or the diive version.
+
+    Args:
+        folder: Folder of the saved chain of the flux.
+        plan: The levels of the flux, in order, as ``prepare_chain`` gives them.
+        settings: Settings per level now, see :func:`level_settings`.
+        input_hash_now: Hash of the input data now, see :func:`input_hash`.
+
+    Returns:
+        ``(level, reason)``. The level is None if all levels of ``plan`` are
+        up to date. The reason is ``''`` if the level is only not saved yet.
+    """
+    from diive.flux.postprocessingchain.levelstore import model_file_problems, saved_levels
+    folder = Path(folder)
+    steps = read_steps(folder) if folder.is_dir() else None
+    saved = saved_levels(folder) if steps else []
+    if not saved:
+        return plan[0], ''
+    if steps.get('diive_version') != _diive_version():
+        return plan[0], f"the saved levels are from diive {steps.get('diive_version')}"
+    if steps.get('input_hash') != input_hash_now:
+        return plan[0], 'the input data changed'
+    models = dict(reversed(model_file_problems(folder, [lv for lv in saved if lv in plan])))
+    for lv in plan:
+        if lv not in saved or lv not in steps['levels']:
+            return lv, ''
+        dropped = [s for s in saved if s not in plan
+                   and CHAIN_LEVELS.index(s) < CHAIN_LEVELS.index(lv)]
+        if dropped:
+            return lv, f"the settings do not run {dropped[0]} any more"
+        fields = _changed(steps['levels'][lv].get('settings') or {}, settings.get(lv) or {})
+        if fields:
+            return lv, f"settings of {lv} changed: {', '.join(fields)}"
+        if lv in models:
+            return lv, models[lv]
+    return None, ''
+
+
 def check_saved(folder, level: str, *, plan: list, settings: dict, input_hash_now: str,
                 flux: str = '', command: str = 'diive fluxchain run SITE') -> dict:
     """Check that the saved results in ``folder`` fit for a run that starts at ``level``.
@@ -465,6 +620,21 @@ class FluxRun:
     seconds: float = 0.0
     #: Save the trained models of L4.1, from ``[output]`` ``save_models``.
     save_models: bool = True
+    #: Why the run starts at its first level, see :func:`first_level_to_run`.
+    reason: str = ''
+    #: Saved levels that the settings do not run any more.
+    dropped: list = dataclasses.field(default_factory=list)
+
+    def drop_levels(self) -> None:
+        """Delete the saved levels that the settings do not run any more."""
+        from diive.flux.postprocessingchain.levelstore import delete_levels
+        steps = read_steps(self.folder)
+        if not self.dropped or steps is None:
+            return
+        steps['levels'] = {lv: v for lv, v in steps['levels'].items() if lv not in self.dropped}
+        _write_steps(self.folder, steps)
+        delete_levels(self.folder, self.dropped)
+        self.dropped = []
 
     def begin(self, start) -> None:
         """Save the start data ``start`` of a run that starts at L2. A run that
@@ -533,20 +703,23 @@ class FluxRun:
                                  f"Check the thresholds (ustar_thresholds, in m s-1).")
 
 
-def open_flux(site, name: str, df, outdir, *, first: str = 'L2',
+def open_flux(site, name: str, df, outdir, *, first: str | None = 'L2',
               stop: str | None = None) -> FluxRun:
     """Get one flux ready to run from ``first`` to ``stop``. No level runs here
     and nothing is written (see :meth:`FluxRun.begin`).
 
     With ``first='L2'`` the run starts from the input data. Else the saved
-    levels before ``first`` are loaded, after :func:`check_saved`.
+    levels before ``first`` are loaded, after :func:`check_saved`. With
+    ``first=None`` the run starts at the first level that must run
+    (:func:`first_level_to_run`). If all levels are up to date, all are loaded
+    and ``levels`` of the result is empty.
 
     Args:
         site: The :class:`~diive.flux.postprocessingchain.site.SiteFile`.
         name: Name of the ``[flux.*]`` table.
         df: Input data from ``load_site_input``.
         outdir: Result folder.
-        first: First level to run.
+        first: First level to run. ``None``: the first level that must run.
         stop: Last level to run. ``None``: the last level of the settings.
 
     Returns:
@@ -558,34 +731,49 @@ def open_flux(site, name: str, df, outdir, *, first: str = 'L2',
             missing or not valid.
         KeyError: A column the levels need is not in the input data.
     """
-    from diive.flux.postprocessingchain.levelstore import load_levels
+    from diive.flux.postprocessingchain.levelstore import load_levels, saved_levels
     from diive.flux.postprocessingchain.levels import init_flux_data
     spec = site.fluxes[name]
     folder = chain_folder(outdir, name)
     start = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
                            utc_offset=site.utc_offset, roles=site.roles,
                            decisions=site.decisions, derived=site.derived, **site.init)
-    prep = _quiet_prepare(start, spec.config, None, stop)
+    prep = _site_prepare(name, start, spec.config, stop)
     plan = prep['levels']
-    if first not in plan:
+    if first is not None and first not in plan:
         raise LevelNotInSettingsError(
             f"{name}: the settings do not run {first}. Levels with these settings: "
             f"{', '.join(plan)}.")
     _raise_data_problems(name, start, prep, spec.config)
     settings = level_settings(start, spec.config, until=stop)
     h = input_hash(df)
-    levels = plan[plan.index(first):]
-    if first == 'L2':
-        return FluxRun(name=name, spec=spec, folder=folder, data=start, levels=levels,
-                       settings=settings, ran={}, input_hash=h, fresh=True,
-                       save_models=site.save_models)
-    steps = check_saved(folder, first, plan=plan, settings=settings, input_hash_now=h,
-                        flux=name, command=run_command(site, outdir))
-    before = plan[plan.index(first) - 1]
-    data = _with_decisions(load_levels(folder, until=before, start=start.full_df), start)
-    ran = {lv: steps['levels'][lv]['settings'] for lv in data.level_ids}
-    return FluxRun(name=name, spec=spec, folder=folder, data=data, levels=levels,
-                   settings=settings, ran=ran, input_hash=h, save_models=site.save_models)
+    find, reason = first is None, ''
+    if find:
+        first, reason = first_level_to_run(folder, plan=plan, settings=settings, input_hash_now=h)
+    if first != 'L2':
+        steps = read_steps(folder) if find else check_saved(
+            folder, first, plan=plan, settings=settings, input_hash_now=h, flux=name,
+            command=run_command(site, outdir))
+        levels = plan[plan.index(first):] if first else []
+        before = plan[-len(levels) - 1]
+        try:
+            data = _with_decisions(load_levels(folder, until=before, start=start.full_df,
+                                               verbose=0 if find else None), start)
+        except (ValueError, OSError) as err:
+            if not find:
+                raise
+            reason = f"the saved levels cannot be loaded ({err})"
+        else:
+            ran = {lv: steps['levels'][lv]['settings'] for lv in data.level_ids}
+            last = CHAIN_LEVELS.index(stop or CHAIN_LEVELS[-1])
+            dropped = [lv for lv in saved_levels(folder)
+                       if lv not in plan and CHAIN_LEVELS.index(lv) <= last] if find else []
+            return FluxRun(name=name, spec=spec, folder=folder, data=data, levels=levels,
+                           settings=settings, ran=ran, input_hash=h, save_models=site.save_models,
+                           reason=reason, dropped=dropped)
+    return FluxRun(name=name, spec=spec, folder=folder, data=start, levels=plan,
+                   settings=settings, ran={}, input_hash=h, fresh=True,
+                   save_models=site.save_models, reason=reason)
 
 
 def _raise_data_problems(name: str, start, prep: dict, config) -> None:
@@ -633,7 +821,7 @@ def reopen_flux(run: FluxRun, site, df, level: str, *, stop: str | None = None,
     start = init_flux_data(df=df, fluxcol=run.name, site_lat=site.lat, site_lon=site.lon,
                            utc_offset=site.utc_offset, roles=site.roles,
                            decisions=site.decisions, derived=site.derived, **site.init)
-    prep = _quiet_prepare(start, spec.config, None, stop)
+    prep = _site_prepare(run.name, start, spec.config, stop)
     plan = prep['levels']
     _raise_data_problems(run.name, start, prep, spec.config)
     if rerun and level not in plan:

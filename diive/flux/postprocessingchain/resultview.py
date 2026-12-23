@@ -124,6 +124,27 @@ def _read_json(path: Path):
         return None
 
 
+def result_path(path) -> Path:
+    """The default result folder of a site file (``.toml``). Another path stays
+    as it is.
+
+    Raises:
+        FileNotFoundError: The site file does not exist or has no default
+            result folder yet.
+    """
+    from diive.flux.postprocessingchain.site import result_folder
+    path = Path(path)
+    if path.suffix.lower() != '.toml' or path.is_dir():
+        return path
+    if not path.is_file():
+        raise FileNotFoundError(f"Site file not found: {path}")
+    folder = result_folder(path)
+    if not folder.is_dir():
+        raise FileNotFoundError(f"The site file {path} has no result folder {folder.name} yet. Run "
+                                f"diive fluxchain run {path}, or give the folder of --out.")
+    return folder
+
+
 def read_result(folder) -> ResultFolder:
     """Read the small files of a result folder of ``diive fluxchain run``.
 
@@ -224,9 +245,9 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
     Returns:
         A :class:`SiteCheck`.
     """
-    import tomllib
+    from diive.core.io.tomlfile import TomlError, decode_toml, parse_toml
     from diive.flux.postprocessingchain.site import read_site_file
-    from diive.flux.postprocessingchain.stepwise import _changed, level_settings
+    from diive.flux.postprocessingchain.stepwise import _changed, level_settings, site_message
     if not result.site_file or not Path(result.site_file).is_file():
         return SiteCheck({}, [], f"The site file of the run is not found: {result.site_file}")
     try:
@@ -237,7 +258,8 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
         last = flux.saved[-1] if flux.saved else None
         now = level_settings(data, spec.config, until=last)
     except (ValueError, KeyError, TypeError, OSError) as err:
-        return SiteCheck({}, [], f"The site file cannot be checked: {err}")
+        return SiteCheck({}, [], f"The site file cannot be checked: "
+                                 f"{site_message(err, flux.name, data)}")
     changed = {}
     for level in flux.saved:
         fields = _changed(flux.settings.get(level) or {}, now.get(level) or {})
@@ -247,9 +269,9 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
     copy = Path(result.folder) / 'site.toml'
     if copy.is_file() and 'L2' in flux.saved:
         try:
-            old = tomllib.loads(copy.read_text(encoding='utf-8'))
-            new = tomllib.loads(Path(result.site_file).read_text(encoding='utf-8'))
-        except (OSError, tomllib.TOMLDecodeError):
+            old, new = (parse_toml(decode_toml(Path(p).read_bytes(), str(p)), str(p))
+                        for p in (copy, result.site_file))
+        except (OSError, TomlError):
             old = new = {}
         parts = [f'[{key}]' for key in ('site', 'input', 'init', 'roles')
                  if _table_of(old, key) != _table_of(new, key)]
