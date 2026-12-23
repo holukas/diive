@@ -38,11 +38,9 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
-    QFormLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -53,8 +51,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from diive.gui import theme
 from diive.gui.tabs.base import DiiveTab
+from diive.gui.widgets.decision_panel import (
+    DecisionFields,
+    DecisionTable,
+    confirm_remove,
+    label_qss,
+)
 from diive.gui.widgets.mpl_canvas import MplCanvas
 from diive.gui.widgets.tab_chrome import build_titlebar, list_header
 from diive.gui.widgets.worker import LatestRunner
@@ -129,11 +132,6 @@ def _period_text(item) -> str:
     return item.start if item.start == item.end else f"{item.start} to {item.end}"
 
 
-def _label_qss(color: str) -> str:
-    # A widget with its own stylesheet loses the app-wide tooltip style
-    return f"QLabel {{ color: {color}; }}" + theme.manager.tooltip_qss()
-
-
 class ReviewQueueTab(DiiveTab):
     """Review queue of a ``diive fluxchain run`` result, with the decision file
     of the site."""
@@ -177,7 +175,7 @@ class ReviewQueueTab(DiiveTab):
         self.info = QLabel("Open a result folder of diive fluxchain run.")
         self.info.setWordWrap(True)
         self.info.setTextFormat(Qt.TextFormat.PlainText)
-        self.info.setStyleSheet(_label_qss(_MUTED))
+        self.info.setStyleSheet(label_qss(_MUTED))
         bv.addWidget(self.info)
         file_row = QHBoxLayout()
         self.file_label = QLabel("Decision file: none")
@@ -199,7 +197,7 @@ class ReviewQueueTab(DiiveTab):
         self.problem = QLabel("")
         self.problem.setWordWrap(True)
         self.problem.setTextFormat(Qt.TextFormat.PlainText)
-        self.problem.setStyleSheet(_label_qss(_RED))
+        self.problem.setStyleSheet(label_qss(_RED))
         self.problem.setVisible(False)
         bv.addWidget(self.problem)
 
@@ -252,32 +250,12 @@ class ReviewQueueTab(DiiveTab):
         lv.addWidget(self.suggestion)
 
         lv.addWidget(list_header("Decision", "for the selected item"))
-        form = QFormLayout()
         self.variable_label = QLabel("")
-        form.addRow("Variable", self.variable_label)
-        self.action_combo = QComboBox()
-        self.action_combo.addItems(["remove", "set_value"])
-        self.action_combo.setToolTip("remove: set the records of the period to missing. "
-                                     "set_value: set them to the value.")
-        self.action_combo.currentTextChanged.connect(self._on_action_changed)
-        form.addRow("Action", self.action_combo)
-        self.value_edit = QLineEdit()
-        self.value_edit.setPlaceholderText("value for set_value")
-        self.value_edit.setEnabled(False)
-        form.addRow("Value", self.value_edit)
-        self.start_edit = QLineEdit()
-        self.start_edit.setToolTip("First moment of the period, a date or date and time")
-        form.addRow("Start", self.start_edit)
-        self.end_edit = QLineEdit()
-        self.end_edit.setToolTip("Last moment of the period. A bare date includes the whole day.")
-        form.addRow("End", self.end_edit)
-        self.reason_edit = QLineEdit()
-        self.reason_edit.setPlaceholderText("why, in a few words (required)")
-        form.addRow("Reason", self.reason_edit)
-        self.author_edit = QLineEdit()
-        self.author_edit.setPlaceholderText("initials")
-        form.addRow("Author", self.author_edit)
-        lv.addLayout(form)
+        self.fields = f = DecisionFields(self.variable_label)
+        self.action_combo, self.value_edit = f.action_combo, f.value_edit
+        self.start_edit, self.end_edit = f.start_edit, f.end_edit
+        self.reason_edit, self.author_edit = f.reason_edit, f.author_edit
+        lv.addWidget(self.fields)
         buttons = QHBoxLayout()
         self.accept_btn = QPushButton("Accept decision")
         self.accept_btn.setToolTip("Add the decision to the decision file")
@@ -298,19 +276,12 @@ class ReviewQueueTab(DiiveTab):
         self.status = QLabel("")
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
-        self.status.setStyleSheet(_label_qss(_MUTED))
+        self.status.setStyleSheet(label_qss(_MUTED))
         rv.addWidget(self.status)
         self.canvas = MplCanvas()
         rv.addWidget(self.canvas, stretch=3)
         rv.addWidget(list_header("Decisions in the file", "applied in this order on every run"))
-        self.decisions_table = QTableWidget(0, 8)
-        self.decisions_table.setHorizontalHeaderLabels(
-            ["Variable", "Action", "Start", "End", "Value", "Reason", "Author", "Decided"])
-        self.decisions_table.verticalHeader().setVisible(False)
-        self.decisions_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.decisions_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.decisions_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.decisions_table.horizontalHeader().setStretchLastSection(True)
+        self.decisions_table = DecisionTable()
         rv.addWidget(self.decisions_table, stretch=1)
         dec_row = QHBoxLayout()
         self.remove_btn = QPushButton("Remove decision")
@@ -320,7 +291,7 @@ class ReviewQueueTab(DiiveTab):
         self.note = QLabel("")
         self.note.setWordWrap(True)
         self.note.setTextFormat(Qt.TextFormat.PlainText)
-        self.note.setStyleSheet(_label_qss(_INK))
+        self.note.setStyleSheet(label_qss(_INK))
         dec_row.addWidget(self.note, stretch=1)
         self.rerun_btn = QPushButton("Re-run from L2")
         self.rerun_btn.setToolTip("Open the run viewer and run the chain again from L2, so "
@@ -448,7 +419,7 @@ class ReviewQueueTab(DiiveTab):
         self.problem.setText(problem or "")
         self.problem.setVisible(bool(problem))
         self.name_btn.setVisible(unnamed)
-        self._fill_decisions()
+        self.decisions_table.show_log(self._log)
         self._fill_items()
         self._update_buttons()
 
@@ -510,19 +481,6 @@ class ReviewQueueTab(DiiveTab):
         self._say(f"The site file now names the decision file (decisions = \"{value}\"). "
                   f"The decisions apply on the next run.")
         return True
-
-    def _fill_decisions(self) -> None:
-        decisions = self._log.decisions if self._log is not None else ()
-        table = self.decisions_table
-        table.setRowCount(len(decisions))
-        for row, d in enumerate(decisions):
-            values = [d.variable, d.action, d.start, d.end,
-                      '' if d.value is None else f"{d.value:g}", d.reason, d.author, d.decided]
-            for col, text in enumerate(values):
-                cell = QTableWidgetItem(str(text))
-                cell.setToolTip(d.reason)
-                table.setItem(row, col, cell)
-        table.resizeColumnsToContents()
 
     # --- items -----------------------------------------------------------
     def item_status(self, item) -> str:
@@ -623,9 +581,6 @@ class ReviewQueueTab(DiiveTab):
             ax.set_axis_off()
         self.canvas.draw()
 
-    def _on_action_changed(self, action: str) -> None:
-        self.value_edit.setEnabled(action == 'set_value')
-
     def _update_buttons(self) -> None:
         has_item = self._current_item() is not None
         has_file = self._decision_file is not None and self._log is not None
@@ -647,25 +602,13 @@ class ReviewQueueTab(DiiveTab):
         item = self._current_item()
         if item is None or self._decision_file is None:
             return False
-        action = self.action_combo.currentText()
-        value = None
-        if action == 'set_value':
-            try:
-                value = float(self.value_edit.text())
-            except ValueError:
-                self._say("Type a number as the value.", error=True)
-                return False
-        args = item.decision_args(reason=self.reason_edit.text().strip(),
-                                  author=self.author_edit.text().strip(), action=action,
-                                  value=value, start=self.start_edit.text().strip(),
-                                  end=self.end_edit.text().strip())
         try:
+            args = item.decision_args(**self.fields.values())
             self._log = add_decision(self._decision_file, **args)
         except (ValueError, OSError) as err:
             self._say(str(err), error=True)
             return False
-        self.reason_edit.clear()
-        self.value_edit.clear()
+        self.fields.clear_entry()
         self._after_change(f"Decision added to {self._decision_file.name}.")
         self._select_next_open(self.items_table.currentRow())
         return True
@@ -685,12 +628,7 @@ class ReviewQueueTab(DiiveTab):
         if self._log is None or not 0 <= row < len(self._log.decisions):
             self._say("Select a decision in the table.", error=True)
             return
-        d = self._log.decisions[row]
-        answer = QMessageBox.question(
-            self.widget(), "Remove decision",
-            f"Remove the decision on {d.variable} ({d.action}, {d.start} to {d.end}) "
-            f"from {self._decision_file.name}?")
-        if answer == QMessageBox.StandardButton.Yes:
+        if confirm_remove(self.widget(), self._log.decisions[row], self._decision_file.name):
             self.remove_decision(row)
 
     def remove_decision(self, index: int) -> bool:
@@ -708,14 +646,14 @@ class ReviewQueueTab(DiiveTab):
         return True
 
     def _after_change(self, text: str) -> None:
-        self._fill_decisions()
+        self.decisions_table.show_log(self._log)
         self._fill_items()
         self._update_buttons()
         self._say(f"{text} The decisions apply on the next run. Click Re-run from L2 to "
                   f"run the chain again.")
 
     def _say(self, text: str, error: bool = False) -> None:
-        self.note.setStyleSheet(_label_qss(_RED if error else _INK))
+        self.note.setStyleSheet(label_qss(_RED if error else _INK))
         self.note.setText(text)
 
     # --- re-run ----------------------------------------------------------

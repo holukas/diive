@@ -307,6 +307,9 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
                         for p in (copy, result.site_file))
         except (OSError, TomlError):
             old = new = {}
+        for raw in (old, new):  # _changed_decisions compares the decisions
+            if isinstance(raw.get('input'), dict):
+                raw['input'] = {k: v for k, v in raw['input'].items() if k != 'decisions'}
         parts = [f'[{key}]' for key in ('site', 'input', 'init', 'roles')
                  if _table_of(old, key) != _table_of(new, key)]
         own, other = _changed_decisions(result, site, flux.name)
@@ -349,6 +352,20 @@ def rerun_args(result: ResultFolder, level: str) -> list[str]:
     until = LEVELS[max(last, LEVELS.index(level))]
     return ['fluxchain', 'run', str(result.site_file), '--out', str(result.folder),
             '--level', level, '--until', until]
+
+
+def update_args(result: ResultFolder) -> list[str]:
+    """Arguments of ``diive fluxchain run`` that run the levels that changed again.
+
+    As :func:`rerun_args`, but the run finds the first level of each flux
+    itself, for example after a change of the decision file.
+
+    Raises:
+        ValueError: If the result folder does not name its site file.
+    """
+    args = rerun_args(result, LEVELS[0])
+    i = args.index('--level')
+    return args[:i] + args[i + 2:]
 
 
 def run_args(site_file, until: str | None = None) -> list[str]:
@@ -414,6 +431,29 @@ def _named(series: pd.Series | None, name: str) -> pd.Series | None:
 def _main_first(keys, main) -> list:
     keys = list(keys)
     return ([main] if main in keys else []) + [k for k in keys if k != main]
+
+
+def decision_columns(data) -> dict[str, str]:
+    """The columns that manual decisions of a flux are usually about: the flux,
+    and the drivers from the ``[roles]`` of the site file.
+
+    Args:
+        data: ``FluxLevelData``, for example from :func:`load_flux`.
+
+    Returns:
+        ``{column: text}``, the flux first. The text is the roles of the column.
+    """
+    flux = data.meta.fluxcol
+    roles: dict = {}
+    for m in data.meta.roles:
+        if m.column != flux and m.column in data.full_df.columns:
+            roles.setdefault(m.column, []).append(m.role)
+    return {flux: flux, **{col: ', '.join(names) for col, names in roles.items()}}
+
+
+def driver_view(data, column: str) -> LevelView:
+    """The input series of a driver, with the applied manual decisions."""
+    return LevelView(title=f"Input: {column}", values=data.full_df[column])
 
 
 def level_views(data, level: str) -> list[LevelView]:

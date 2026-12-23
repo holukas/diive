@@ -82,5 +82,56 @@ class TestDecisionFile(unittest.TestCase):
         self.assertFalse(d.overlaps('2024-07-01', '2024-07-02 23:59'))
 
 
+class TestSelectedPeriod(unittest.TestCase):
+    """Period of a decision from a selection in a plot."""
+
+    def test_records_between_the_limits(self):
+        import pandas as pd
+        from diive.preprocessing.decisions import Decision, selected_period
+        for name, first in (('TIMESTAMP_MIDDLE', '2024-07-01 00:15'), ('TIMESTAMP_END', '2024-07-01 00:30')):
+            index = pd.date_range(first, periods=48 * 5, freq='30min', name=name)
+            middle = pd.date_range('2024-07-01 00:15', periods=48 * 5, freq='30min')
+            for lo, hi in (('2024-07-02 10:20', '2024-07-03 04:50'),
+                           ('2024-07-02 10:10', '2024-07-02 11:01'),
+                           ('2024-06-28 10:10', '2024-07-02 11:01'),
+                           ('2024-07-04 10:10', '2024-07-09 11:01')):
+                start, end = selected_period(index, lo, hi)
+                mask = Decision('FC', 'remove', start, end, 'test').mask(index)
+                expected = (middle >= pd.Timestamp(lo)) & (middle <= pd.Timestamp(hi))
+                self.assertEqual(mask.tolist(), expected.tolist(), (name, lo, hi, start, end))
+
+    def test_text(self):
+        import pandas as pd
+        from diive.preprocessing.decisions import selected_period
+        index = pd.date_range('2024-07-01 00:15', periods=48 * 5, freq='30min')
+        self.assertEqual(selected_period(index, '2024-07-02 00:05', '2024-07-03 23:50'),
+                         ('2024-07-02', '2024-07-03'))
+        self.assertEqual(selected_period(index, '2024-07-02 10:12', '2024-07-02 10:14'),
+                         ('2024-07-02 10:00', '2024-07-02 10:30'))  # one record
+        self.assertEqual(selected_period(index, '2025-01-01', '2025-01-02'),
+                         ('2024-07-05 23:30', '2024-07-06 00:00'))  # after the data
+
+
+class TestEnsureDecisionFile(unittest.TestCase):
+
+    def test_new_and_named_file(self):
+        import tempfile
+        from pathlib import Path
+        from diive.flux.postprocessingchain import read_site_file
+        from diive.flux.postprocessingchain.site import ensure_decision_file
+        from diive.preprocessing.decisions import DecisionLog
+        from test_stepwise_run import SITE
+        with tempfile.TemporaryDirectory() as tmp:
+            site = Path(tmp) / 'site.toml'
+            site.write_text(SITE.format(pattern='x.csv'), encoding='utf-8')
+            path = ensure_decision_file(site)
+            self.assertEqual(path, Path(tmp).resolve() / 'decisions.toml')
+            self.assertEqual(read_site_file(site).decisions, path)
+            self.assertEqual(DecisionLog.read(path).decisions, ())
+            path.write_text('# mine\n', encoding='utf-8')
+            self.assertEqual(ensure_decision_file(site), path)
+            self.assertEqual(path.read_text(encoding='utf-8'), '# mine\n')
+
+
 if __name__ == '__main__':
     unittest.main()

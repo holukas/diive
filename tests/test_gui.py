@@ -10343,6 +10343,114 @@ def keep_site():
     site.manager.load_dict(saved)
 
 
+def _drag(ax, start: str, end: str) -> None:
+    """Drag with the left mouse button over a period of a time series plot."""
+    import matplotlib.dates as mdates
+    import pandas as pd
+    from matplotlib.backend_bases import MouseEvent
+    canvas = ax.figure.canvas
+    y = ax.bbox.y0 + ax.bbox.height / 2
+    x0, x1 = (ax.transData.transform((mdates.date2num(pd.Timestamp(t)), 0))[0]
+              for t in (start, end))
+    MouseEvent("button_press_event", canvas, x0, y, 1)._process()
+    for x in ((x0 + x1) / 2, x1):
+        MouseEvent("motion_notify_event", canvas, x, y, 1, buttons=[1])._process()
+    MouseEvent("button_release_event", canvas, x1, y, 1)._process()
+
+
+def test_run_viewer_decisions(app, tmp_path, monkeypatch):
+    """Select a period in the plot, save the decision and run the changed levels."""
+    from pathlib import Path
+    from PySide6.QtWidgets import QMessageBox
+    from diive.configs.exampledata import DIR_PATH
+    from diive.flux.postprocessingchain.site import read_site_file, run_site
+    from diive.gui.runviewer import RunViewer
+    from diive.preprocessing.decisions import DecisionLog
+    files = Path(DIR_PATH) / "exampledata_EDDYPRO-FLUXNET-CSV-30MIN_CH-AWS_*.csv"
+    site = tmp_path / "CH-AWS.toml"
+    site.write_text(_RUN_SITE.format(pattern=files.as_posix())
+                    + '\n[roles]\nconvention = "fluxnet"\n', encoding="utf-8")
+    out = run_site(site, outdir=tmp_path / "run.diive", until="L3.3", figures=False)
+    viewer = RunViewer(out)
+    viewer.resize(1400, 900)
+    viewer.show()
+    _wait_for_worker(viewer)
+    viewer.select_level("L3.3")
+    panel = viewer.decisions
+    assert panel.isHidden() and panel._selector is None
+    viewer.decisions_btn.setChecked(True)
+    assert not panel.isHidden()
+    assert panel.variables() == ["FC", "USTAR", "TA_1_1_1", "SW_IN_1_1_1"]
+    assert "names no decision file" in panel.file_label.text()
+    assert not panel.fields.action_combo.isEnabled()  # only remove for the flux
+
+    # A period with the mouse
+    ax = viewer.canvas.fig.axes[0]
+    _drag(ax, "2021-07-20 00:05", "2021-07-22 23:50")
+    assert (panel.fields.start_edit.text(), panel.fields.end_edit.text()) == (
+        "2021-07-20", "2021-07-22")
+    assert "144 record(s) of FC" in panel.note.text()
+    assert len(ax.patches) >= 1
+
+    # No reason, or No to the new file: nothing is written
+    asked = []
+    answer = [QMessageBox.StandardButton.No]
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: asked.append(a[2]) or answer[0])
+    assert not panel.save()
+    assert "reason is required" in panel.note.text() and not asked
+    panel.fields.reason_edit.setText("window dirty")
+    panel.fields.author_edit.setText("XY")
+    assert not panel.save()
+    assert "decisions.toml" in asked[0]
+    assert not (tmp_path / "decisions.toml").exists()
+    assert read_site_file(site).decisions is None
+
+    ax.set_xlim(ax.get_xlim()[0] + 5, ax.get_xlim()[1])
+    zoom = ax.get_xlim()
+    answer[0] = QMessageBox.StandardButton.Yes
+    assert panel.save()
+    _wait_for_worker(viewer)
+    path = read_site_file(site).decisions
+    (d,) = DecisionLog.read(path).decisions
+    assert (d.variable, d.action, d.start, d.end, d.reason, d.author) == (
+        "FC", "remove", "2021-07-20", "2021-07-22", "window dirty", "XY")
+    assert panel.table.rowCount() == 1 and not panel.table.isHidden()
+    assert viewer.canvas.fig.axes[0] is ax and ax.get_xlim() == zoom  # the zoom stays
+    # Only the levels that need the decision are out of date
+    assert [viewer.rail.card(i)._pill.text() for i in range(4)] == [
+        "saved", "saved", "out of date", "out of date"]
+
+    # A driver: the plot shows it, and set_value is possible
+    panel.variable_combo.setCurrentIndex(2)
+    assert viewer.canvas.fig.axes[0].get_title(loc="left") == "Input: TA_1_1_1"
+    assert panel.fields.action_combo.isEnabled()
+    panel.select_period("2021-07-02", "03.07.2021")
+    assert "not a valid date" in panel.note.text()
+    panel.show_flux()
+    assert "u* filter" in viewer.canvas.fig.axes[0].get_title(loc="left")
+
+    # Run again: from L3.2
+    assert viewer.run_changed()
+    assert not panel.run_btn.isEnabled()
+    _wait_for_rerun(viewer)
+    assert "finished" in viewer.log_label.text(), viewer.log.toPlainText()
+    assert "L2 to L3.1 are up to date, runs L3.2 to L3.3" in viewer.log.toPlainText()
+    assert [viewer.rail.card(i)._pill.text() for i in range(4)] == ["saved"] * 4
+    viewer.select_level("L3.2")
+    assert "Manual removals: 1 period(s)" in viewer.summary.text()
+
+    # Remove the decision again
+    assert panel.remove(0)
+    _wait_for_worker(viewer)
+    assert DecisionLog.read(path).decisions == ()
+    assert panel.table.isHidden()
+    assert viewer.rail.card(2)._pill.text() == "out of date"
+    viewer.decisions_btn.setChecked(False)
+    assert panel.isHidden() and panel._selector is None
+    viewer.close()
+
+
 def test_run_viewer_open_in_gui(app, run_result, window, monkeypatch, keep_site):
     """Open the data of one level of a run result in the main window."""
     from diive.gui.runviewer import RunViewer

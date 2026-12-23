@@ -594,6 +594,31 @@ def set_decision_file(path, decision_file) -> str | None:
     return value
 
 
+def ensure_decision_file(path) -> Path:
+    """The decision file of a site file. If the site file names none, it names
+    ``decisions.toml`` in the same folder after the call. A missing file is made
+    from the template.
+
+    Args:
+        path: Path of the site file.
+
+    Returns:
+        Path of the decision file.
+
+    Raises:
+        ValueError: If the site file cannot be read or changed.
+    """
+    from diive.flux.postprocessingchain.sitetemplate import DECISIONS_FILE, DECISIONS_TEMPLATE
+    named = read_site_file(path).decisions
+    if named is not None:
+        return named
+    file = Path(path).resolve().parent / DECISIONS_FILE
+    if not file.exists():
+        file.write_text(DECISIONS_TEMPLATE, encoding='utf-8')
+    set_decision_file(path, file)
+    return file
+
+
 def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
     """Read the input files of ``site`` and add the derived columns.
 

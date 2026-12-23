@@ -13,6 +13,11 @@ that the change makes out of date are marked in the rail. The settings of the
 **Re-run from** runs ``diive fluxchain run --level`` in a separate process, shows its
 console output and then reads the result folder again.
 
+**Decisions** opens a panel for manual decisions
+(:class:`~diive.gui.widgets.decision_panel.DecisionPanel`): select a period in the
+time series plot, give a reason and save the decision into the decision file of
+the site. **Run again** runs the levels that changed.
+
 **Compare with** shows the run next to another run: another result folder, or
 this folder before the last re-run (the viewer keeps the levels that it had
 loaded). The settings table gets a column with the settings of the other run,
@@ -67,6 +72,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from diive.gui.widgets.decision_panel import DecisionPanel
 from diive.gui.widgets.flux_pipeline_rail import PipelineRail
 from diive.gui.widgets.mpl_canvas import MplCanvas
 from diive.gui.widgets.tab_chrome import list_header
@@ -82,6 +88,7 @@ _RED = '#F44336'
 _BLUE = '#2196F3'
 _MUTED = '#90A4AE'
 _GREEN = '#4CAF50'
+_LOG_HEIGHT = 200        # largest height of the run output
 _CHANGED_BG = '#FFF8E1'  # changed in the site file since the run
 _EDITED_BG = '#E3F2FD'   # typed here, not saved yet
 _OTHER_BG = '#F3E5F5'    # the other run used another value
@@ -509,7 +516,7 @@ class RunViewer(QMainWindow):
         row.addWidget(QLabel("Show"))
         self.view_combo = QComboBox()
         self.view_combo.setMinimumWidth(320)
-        self.view_combo.currentIndexChanged.connect(self._on_view_changed)
+        self.view_combo.currentIndexChanged.connect(self._on_view_selected)
         row.addWidget(self.view_combo)
         self.range_combo = QComboBox()
         self.range_combo.setToolTip("Period to show. Zoom and pan with the toolbar below the plot.")
@@ -517,6 +524,12 @@ class RunViewer(QMainWindow):
         self.range_combo.setVisible(False)
         row.addWidget(self.range_combo)
         row.addStretch(1)
+        self.decisions_btn = QPushButton("Decisions")
+        self.decisions_btn.setCheckable(True)
+        self.decisions_btn.setToolTip("Remove a bad period: select it in the time series plot, "
+                                      "give a reason and run the chain again")
+        self.decisions_btn.toggled.connect(self._on_decisions_toggled)
+        row.addWidget(self.decisions_btn)
         self.gui_btn = QPushButton("Open L2 in the GUI")
         self.gui_btn.clicked.connect(self.open_in_gui)
         row.addWidget(self.gui_btn)
@@ -525,7 +538,14 @@ class RunViewer(QMainWindow):
         self.status.setStyleSheet(f"color: {_MUTED};")
         rv.addWidget(self.status)
         self.canvas = MplCanvas()
+        self.canvas.setMinimumHeight(300)  # with the decision panel and the output open
         rv.addWidget(self.canvas, stretch=1)
+        self.decisions = DecisionPanel()
+        self.decisions.changed.connect(self._on_decisions_changed)
+        self.decisions.runRequested.connect(self.run_changed)
+        self.decisions.variableChanged.connect(self._on_decision_variable)
+        self.decisions.setVisible(False)
+        rv.addWidget(self.decisions)
         log_row = QHBoxLayout()
         self.log_label = QLabel("<b>Run</b>")
         log_row.addWidget(self.log_label)
@@ -533,12 +553,15 @@ class RunViewer(QMainWindow):
         self.stop_btn = QPushButton("Stop run")
         self.stop_btn.clicked.connect(self._stop_run)
         log_row.addWidget(self.stop_btn)
+        self.hide_log_btn = QPushButton("Hide output")
+        self.hide_log_btn.clicked.connect(self._hide_log)
+        log_row.addWidget(self.hide_log_btn)
         self.log_header = QWidget()
         self.log_header.setLayout(log_row)
         rv.addWidget(self.log_header)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMaximumHeight(200)
+        self.log.setMaximumHeight(_LOG_HEIGHT)
         self.log.setFont(QFont("Consolas", 9))
         rv.addWidget(self.log)
         self.log_header.setVisible(False)
@@ -684,6 +707,7 @@ class RunViewer(QMainWindow):
         if flux is None:
             return
         level = self._level
+        self._update_decisions()
         self.rail.set_selected(_LEVELS.index(level))
         saved = level in flux.saved
         if saved:
@@ -757,13 +781,20 @@ class RunViewer(QMainWindow):
         else:
             self.status.setText(message)
             self.canvas.fig.clear()
-            self.canvas.draw()
+            self._draw(plot=False)
+
+    def _on_view_selected(self, idx: int) -> None:
+        """The user selected another series of the level."""
+        self.decisions.show_flux()  # not a driver any more
+        self._on_view_changed(idx)
 
     def _on_view_changed(self, idx: int) -> None:
         if not 0 <= idx < len(self._views):
             return
-        from diive.flux.postprocessingchain.resultview import ViewPair, pair_stats
+        from diive.flux.postprocessingchain.resultview import ViewPair, driver_view, pair_stats
         view = self._views[idx]
+        if self.decisions_btn.isChecked() and self.decisions.is_driver:
+            view = driver_view(self._data[self._flux().name], self.decisions.variable)
         self.range_combo.setVisible(isinstance(view, _DecisionView))
         self.canvas.auto_layout = not isinstance(view, _DecisionView)
         if isinstance(view, _DecisionView):
@@ -785,7 +816,42 @@ class RunViewer(QMainWindow):
             ax.text(0.5, 0.5, f"Cannot plot:\n{err}", ha='center', va='center',
                     wrap=True, transform=ax.transAxes)
             ax.set_axis_off()
+            self._draw(plot=False)
+            return
+        self._draw()
+
+    def _draw(self, plot: bool = True) -> None:
+        """Draw the canvas, with the period selection of the decision panel.
+        ``plot`` is False without a time series."""
+        axes = self.canvas.fig.axes
+        self.decisions.attach(axes[0] if plot and axes and self.decisions_btn.isChecked()
+                              else None)
         self.canvas.draw()
+
+    # --- decisions -------------------------------------------------------
+    def _on_decisions_toggled(self, on: bool) -> None:
+        self.decisions.setVisible(on)
+        self.decisions_btn.setText("Close decisions" if on else "Decisions")
+        self.log.setMaximumHeight(_LOG_HEIGHT // 2 if on else _LOG_HEIGHT)
+        if on:
+            self._update_decisions()
+            self.decisions.say("Drag over a period in the time series plot, then give a reason.")
+        self._on_view_changed(self.view_combo.currentIndex())
+
+    def _update_decisions(self) -> None:
+        """Give the selected flux to the decision panel, if it is open."""
+        flux = self._flux()
+        if flux is None or not self.decisions_btn.isChecked():
+            return
+        self.decisions.set_flux(self._result.site_file, flux.name, self._data.get(flux.name))
+        self.decisions.set_run_block(self._run_block())
+
+    def _on_decisions_changed(self) -> None:
+        """The decision file changed: mark the levels that are out of date."""
+        self._recheck()
+
+    def _on_decision_variable(self, _name: str) -> None:
+        self._on_view_changed(self.view_combo.currentIndex())
 
     def _show_decision(self, view) -> None:
         """Draw how the Hampel test of Level 3.2 decided, for the selected period."""
@@ -809,7 +875,9 @@ class RunViewer(QMainWindow):
             ax.text(0.5, 0.5, f"Cannot plot:\n{err}", ha='center', va='center',
                     wrap=True, transform=ax.transAxes)
             ax.set_axis_off()
-        self.canvas.draw()
+            self._draw(plot=False)
+            return
+        self._draw()
 
     def _on_range_changed(self, idx: int) -> None:
         view = self._views[self.view_combo.currentIndex()] if self._views else None
@@ -1038,13 +1106,20 @@ class RunViewer(QMainWindow):
         self._show_level()
 
     # --- re-run ----------------------------------------------------------
-    def _rerun_block(self) -> str | None:
-        """Why the selected level cannot run again now, None if it can."""
+    def _run_block(self) -> str | None:
+        """Why the chain cannot run now, None if it can."""
         if getattr(sys, 'frozen', False):
             return "In the packaged app, run diive fluxchain run from the command line."
         if self._result is None or not self._can_edit():
             return ("A run is running." if self._process is not None
                     else "The site file of the run is not found.")
+        return None
+
+    def _rerun_block(self) -> str | None:
+        """Why the selected level cannot run again now, None if it can."""
+        block = self._run_block()
+        if block is not None:
+            return block
         flux = self._flux()
         level = self._level
         i = _LEVELS.index(level)
@@ -1068,6 +1143,8 @@ class RunViewer(QMainWindow):
         self.rerun_btn.setToolTip(block or (
             f"Save the changes, then run {self._level} and the later levels again "
             f"(diive fluxchain run --level {self._level})."))
+        self.decisions_btn.setEnabled(flux is not None)
+        self.decisions.set_run_block(self._run_block())
         self.gui_btn.setText(f"Open {self._level} in the GUI")
         gui_block = self._gui_block()
         self.gui_btn.setEnabled(gui_block is None)
@@ -1120,6 +1197,16 @@ class RunViewer(QMainWindow):
         return self._start_run(rerun_args(self._result, self._level),
                                f"Run from {self._level}", Path(self._result.folder))
 
+    def run_changed(self) -> bool:
+        """Save the typed values and run the levels that changed again, for example
+        after a new manual decision. ``diive fluxchain run`` finds the first
+        level of each flux. Returns False if the run did not start."""
+        from diive.flux.postprocessingchain.resultview import update_args
+        if self._run_block() is not None or not self.save_edits():
+            return False
+        return self._start_run(update_args(self._result), "Run of the changed levels",
+                               Path(self._result.folder))
+
     def run_site_file(self, site_file: str, until: str = '') -> bool:
         """Run all levels of ``site_file`` (until ``until``, ``''``: all) in a
         separate ``diive fluxchain run`` process, into its default result
@@ -1159,6 +1246,7 @@ class RunViewer(QMainWindow):
         self.log_header.setVisible(True)
         self.log.setVisible(True)
         self.stop_btn.setEnabled(True)
+        self.hide_log_btn.setEnabled(False)
         self._run_folder = Path(folder)
         self._before = None
         if self._result is not None and self._same_folder(self._result.folder):
@@ -1194,11 +1282,13 @@ class RunViewer(QMainWindow):
         self._process = None
         process.deleteLater()
         self.stop_btn.setEnabled(False)
+        self.hide_log_btn.setEnabled(True)
         ok = exit_code == 0
         self.log_label.setText("<b>Run</b> finished" if ok else
                                f"<b>Run</b> <span style='color:{_RED}'>failed "
                                f"(exit code {exit_code})</span>, see the output")
         before, self._before = self._before, None
+        self.decisions.say("" if ok else "The run failed. See the output.", error=not ok)
         self.setup.set_running(False)
         if ok:
             # Compare with the levels from before the run
@@ -1213,6 +1303,10 @@ class RunViewer(QMainWindow):
             self._fill_settings()
             self._update_buttons()
         self.runFinished.emit(ok)
+
+    def _hide_log(self) -> None:
+        self.log_header.setVisible(False)
+        self.log.setVisible(False)
 
     def _stop_run(self) -> None:
         if self._process is not None:
@@ -1236,11 +1330,16 @@ class RunViewer(QMainWindow):
     # --- loading ---------------------------------------------------------
     def _on_loaded(self, payload) -> None:
         name, data, check = payload
+        only_check = self._data.get(name) is data
         self._data[name] = data
         self._checks[name] = check
         if name == self.flux_combo.currentText():
             self._update_rail()
-            self._show_level()
+            if only_check and self._views:  # keep the plot, also its zoom
+                self._fill_settings()
+                self._update_buttons()
+            else:
+                self._show_level()
 
     def _on_load_failed(self, message: str) -> None:
         self._set_views([], f"Cannot load the saved levels: {message}")

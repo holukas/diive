@@ -406,6 +406,48 @@ def _bounds(start: str, end: str) -> tuple[pd.Timestamp, pd.Timestamp]:
     return lo, hi
 
 
+def period_bounds(start, end) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """First and last moment of a decision period. A bare date as ``end``
+    includes the whole day.
+
+    Raises:
+        ValueError: A text is not a valid date (``YYYY-MM-DD``, optional with a time).
+    """
+    return _bounds(str(start), str(end))
+
+
+def selected_period(index: pd.DatetimeIndex, lo, hi) -> tuple[str, str]:
+    """Start and end of a decision for a period selected in a plot.
+
+    The start and the end are the nearest limits between two records, so the
+    decision covers the records with their middle between ``lo`` and ``hi``. A
+    period of whole days gives dates without a time.
+
+    Args:
+        index: Timestamps of the data.
+        lo: First selected moment.
+        hi: Last selected moment.
+
+    Returns:
+        ``(start, end)`` as text, for :func:`add_decision`.
+    """
+    middle = _middle(index)
+    step = pd.Timedelta(index.freq) if index.freq is not None else pd.Series(index).diff().median()
+    origin = middle[0] - step / 2
+
+    def limit(time) -> pd.Timestamp:
+        n = round((pd.Timestamp(time) - origin) / step)
+        return origin + min(max(n, 0), len(index)) * step
+
+    start, end = limit(lo), limit(hi)
+    if end <= start:  # less than one record: the record at this place
+        start = min(start, origin + (len(index) - 1) * step)
+        end = start + step
+    if start == start.normalize() and end == end.normalize():
+        return f"{start:%Y-%m-%d}", f"{end - pd.Timedelta(days=1):%Y-%m-%d}"
+    return f"{start:%Y-%m-%d %H:%M}", f"{end:%Y-%m-%d %H:%M}"
+
+
 def _middle(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
     name = index.name
     if name not in ('TIMESTAMP_START', 'TIMESTAMP_END') or len(index) < 2:

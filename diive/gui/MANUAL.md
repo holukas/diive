@@ -1305,6 +1305,26 @@ viewer and run the chain again. When the run is done, the tab reads the result
 folder again and shows the new review items. **Reload** does the same by hand, for
 example after a run from the command line.
 
+### Manual decisions (run viewer)
+
+Remove a bad period of the flux or of a driver, and run the chain again, in one window. Open a
+result folder with `diive fluxchain view RESULT` or **File ▸ Open run result**.
+
+1. Select a level and click **Decisions** above the plot.
+2. Drag with the mouse over the bad period in the time series plot. You can also type the start
+   and the end. The panel shows how many records of the input have a value in the period. To
+   zoom, use the toolbar below the plot, then switch the zoom tool off again to select a period.
+3. For a driver, select it in **Variable**. The plot then shows its input series. For a driver you
+   can also use the action `set_value`. For the flux, only `remove` is possible.
+4. Type the reason and click **Save decision**. The viewer adds the decision to the decision file
+   of the site. If the site file names no decision file, the viewer asks first, then makes
+   `decisions.toml` next to the site file.
+5. Click **Run again**. Only the levels that need the decision run. After the run, the plot
+   compares the new result with the result before.
+
+The plot shades the periods of the saved decisions in amber. To take a decision back, select it in
+the table and click **Remove decision**, then **Run again**.
+
 ### Site setup (run viewer)
 
 Make a new site, fill in its site file, check it and run it, without a text editor.
