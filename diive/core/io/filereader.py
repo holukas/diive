@@ -753,7 +753,11 @@ class DataFileReader:
         # Construct timestamp as string
         text = ''
         for i, col in enumerate(tscols):
-            text = text + df[col].astype(str)
+            part = df[col]
+            if pd.api.types.is_float_dtype(part) and (part.dropna() % 1 == 0).all():
+                # One empty timestamp turns a column of numbers into floats: 202407030030.0
+                part = part.astype('Int64')
+            text = text + part.astype(str)
             df = df.drop(col, axis=1, inplace=False)  # Remove col from df
             if i < len(tscols) - 1:
                 text += ' '
