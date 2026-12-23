@@ -35,6 +35,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Iterable, Mapping
 
+from diive.core.utils.names import did_you_mean
+
 #: Kind of quantity per role. The kind sets the unit of the chain and the
 #: units a column may be declared in.
 ROLE_KINDS: Mapping[str, str] = MappingProxyType({
@@ -77,6 +79,11 @@ _PARTITION_FIELDS = (('partition_ta', 'ta'), ('partition_sw_in', 'sw_in'),
                      ('partition_ta_f', 'ta_f'), ('partition_sw_in_f', 'sw_in_f'),
                      ('partition_vpd_f', 'vpd_f'))
 _FEATURE_ROLES = ('ta_f', 'sw_in_f', 'vpd_f')
+
+#: Roles that fill a ``FluxConfig`` field, see :func:`config_with_roles`.
+FIELD_ROLES: Mapping[str, tuple[str, ...]] = MappingProxyType({
+    **{f: (role,) for f, role in (*_MDS_FIELDS, *_BOOTSTRAP_FIELDS, *_PARTITION_FIELDS)},
+    'ustar_swin_col': ('sw_in',), 'gapfilling_features': _FEATURE_ROLES})
 
 
 @dataclass(frozen=True)
@@ -155,8 +162,11 @@ class Roles:
             if isinstance(value, str):
                 old = entries.get(role)
                 column, unit = value, old.unit if old else CHAIN_UNITS[kind]
-            else:
+            elif isinstance(value, (tuple, list)) and len(value) == 2:
                 column, unit = value
+            else:
+                raise ValueError(f"Role {role!r}: needs a column name in quotes or a column "
+                                 f"and its unit, got {value!r}.")
             _check_unit(role, unit)
             entries[role] = RoleEntry(str(column), unit, exact=True)
         return dataclasses.replace(self, entries=MappingProxyType(entries))
@@ -175,12 +185,16 @@ class Roles:
             ValueError: A convention name matches more than one column.
         """
         columns = [str(c) for c in columns]
-        matched = []
+        matched, missing = [], []
         for role in ROLE_KINDS:
             entry = self.entries.get(role)
             if entry is None:
                 continue
-            column = _match(role, entry, columns)
+            try:
+                column = _match(role, entry, columns)
+            except KeyError as err:
+                missing.append(err.args[0])  # show all missing columns at once
+                continue
             if column is None:
                 continue
             kind = ROLE_KINDS[role]
@@ -188,6 +202,8 @@ class Roles:
             if entry.unit != CHAIN_UNITS[kind]:
                 chain_column = f"{column}_{CHAIN_UNITS[kind]}"
             matched.append(RoleColumn(role, column, entry.unit, chain_column))
+        if missing:
+            raise KeyError('\n'.join(missing))
         return tuple(matched)
 
     def to_dict(self) -> dict:
@@ -231,20 +247,21 @@ class Roles:
 
 def _kind(role: str) -> str:
     if role not in ROLE_KINDS:
-        raise ValueError(f"Unknown role {role!r}. Valid roles: {list(ROLE_KINDS)}.")
+        raise ValueError(f"Unknown role {role!r}. {did_you_mean(role, ROLE_KINDS)}")
     return ROLE_KINDS[role]
 
 
 def _check_unit(role: str, unit: str) -> None:
     valid = UNITS[_kind(role)]
     if unit not in valid:
-        raise ValueError(f"Role {role!r}: unknown unit {unit!r}. Valid: {list(valid)}.")
+        raise ValueError(f"Role {role!r}: unknown unit {unit!r}. {did_you_mean(str(unit), valid)}")
 
 
 def _match(role: str, entry: RoleEntry, columns: list[str]) -> str | None:
     if entry.exact:
         if entry.name not in columns:
-            raise KeyError(f"Role {role!r}: column {entry.name!r} is not in the data.")
+            raise KeyError(f"Role {role!r}: column {entry.name!r} is not in the data. "
+                           f"{did_you_mean(entry.name, columns, columns_hint(columns))}")
         return entry.name
     if entry.name in columns:
         return entry.name
@@ -254,6 +271,12 @@ def _match(role: str, entry: RoleEntry, columns: list[str]) -> str | None:
             f"Role {role!r}: the convention name {entry.name!r} matches {len(found)} "
             f"columns {found}. Choose one, e.g. roles.set({role}={found[0]!r}).")
     return found[0] if found else None
+
+
+def columns_hint(columns) -> str:
+    """Where to find the names of the input columns, for an error message."""
+    return (f"The data have {len(columns)} columns. The header of the input files gives "
+            f"their names.")
 
 
 def qualified_matches(name: str, columns) -> list:

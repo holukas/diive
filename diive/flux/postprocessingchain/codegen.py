@@ -767,13 +767,18 @@ def _config_from_dict(raw: dict, cls, source: str):
     the file (and table) in the error for an unknown key."""
     names = [f.name for f in dataclasses.fields(cls)]
     unknown = sorted(set(raw) - set(names))
+    problems = []
     if unknown:
-        raise ValueError(f"{source}: unknown FluxConfig field(s) {unknown}. "
-                         f"Valid fields: {names}.")
+        from diive.core.utils.names import did_you_mean
+        hint = did_you_mean(unknown, names,
+                            "\"diive fluxchain settings\" lists the valid names.")
+        problems.append(f"{source}: unknown FluxConfig field(s) {unknown}. {hint}")
     defaults = _config_defaults()
     hints = typing.get_type_hints(cls)
     kwargs, wrong = {}, []
     for key, value in raw.items():
+        if key in unknown:
+            continue
         value = _numeric_keys(value)
         if isinstance(defaults.get(key), tuple) and isinstance(value, list):
             value = tuple(value)
@@ -783,8 +788,10 @@ def _config_from_dict(raw: dict, cls, source: str):
             wrong.append(f"{key} = {_toml_value(value, key)} (needs {_type_text(hints[key])})")
         kwargs[key] = value
     if wrong:
-        raise ValueError(f"{source}: wrong type of value:\n"
-                         + '\n'.join(f"  - {w}" for w in wrong))
+        problems.append(f"{source}: wrong type of value:\n"
+                        + '\n'.join(f"  - {w}" for w in wrong))
+    if problems:
+        raise ValueError('\n'.join(problems))
     return cls(**kwargs)
 
 

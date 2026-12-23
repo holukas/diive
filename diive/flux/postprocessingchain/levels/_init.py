@@ -164,9 +164,11 @@ def init_flux_data(
     required = [fluxcol, ustarcol]
     missing = [c for c in required if c not in df.columns]
     if missing:
+        from diive.core.utils.names import did_you_mean
+        from diive.flux.postprocessingchain.roles import columns_hint
         raise KeyError(
-            f"Column(s) not found in df: {missing}. "
-            f"Available columns: {list(df.columns)}"
+            f"Column(s) not found in the data: {missing}. "
+            f"{did_you_mean(missing, df.columns, columns_hint(df.columns))}"
         )
 
     # Reserved column names this function computes and writes into full_df.

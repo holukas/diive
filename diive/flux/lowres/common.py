@@ -68,9 +68,11 @@ def detect_fluxbasevar(fluxcol: str) -> str:
         See `examples/flux/lowres/flux_common.py` for examples of flux variable
         detection and nomenclature mapping.
     """
-    fluxbasevar = fluxbasevars_fluxnetfile[fluxcol]
+    fluxbasevar = fluxbasevars_fluxnetfile.get(fluxcol)
     if not fluxbasevar:
-        raise KeyError(f'No base variable for {fluxcol} could be detected.')
+        from diive.core.utils.names import did_you_mean
+        raise KeyError(f"No base variable for the flux {fluxcol!r}. "
+                       f"{did_you_mean(fluxcol, fluxbasevars_fluxnetfile)}")
     info(f"Detected base variable {fluxbasevar} for {fluxcol}. "
          f"({fluxbasevar} was used to calculate {fluxcol}.)")
     return fluxbasevar

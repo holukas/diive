@@ -37,7 +37,6 @@ import dataclasses
 import datetime as dt
 import json
 import re
-import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,7 +44,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from diive.core.io.tomlfile import decode_toml, encode_toml, parse_toml
 from diive.core.utils.console import warn
+from diive.core.utils.names import did_you_mean
 
 #: Actions a decision can take.
 ACTIONS = ('remove', 'set_value')
@@ -131,22 +132,27 @@ class DecisionLog:
         """Read a decision file (see the module docstring). An empty or
         missing ``[[decision]]`` list gives an empty log."""
         path = Path(path)
-        return cls.from_toml(path.read_bytes().decode('utf-8'), where=str(path))
+        return cls.from_toml(decode_toml(path.read_bytes(), str(path)), where=str(path))
 
     @classmethod
     def from_toml(cls, text: str, where: str = 'decision file') -> DecisionLog:
         """Read a decision log from TOML text, as :meth:`to_toml` writes it.
         ``where`` names the source in the error messages."""
-        raw = tomllib.loads(text)
+        raw = parse_toml(text, where)
         unknown = sorted(set(raw) - {'utc_offset', 'decision'})
         if unknown:
-            raise ValueError(f"{where}: unknown key(s) {unknown}. Valid: ['utc_offset', 'decision'].")
+            raise ValueError(f"{where}: unknown key(s) {unknown}. "
+                             f"{did_you_mean(unknown, ('utc_offset', 'decision'))}")
+        if not isinstance(raw.get('decision', []), list):
+            number = next((f" line {i}:" for i, line in enumerate(text.splitlines(), start=1)
+                           if re.match(r'\s*\[\s*decision\s*\]', line)), '')
+            raise ValueError(f"{where}:{number} write [[decision]] with two brackets on each side.")
         decisions = []
         for i, d in enumerate(raw.get('decision', []), start=1):
             at = f"{where} decision {i}"
             unknown = sorted(set(d) - set(_KEYS))
             if unknown:
-                raise ValueError(f"{at}: unknown key(s) {unknown}. Valid: {list(_KEYS)}.")
+                raise ValueError(f"{at}: unknown key(s) {unknown}. {did_you_mean(unknown, _KEYS)}")
             missing = [k for k in ('variable', 'action', 'start', 'end', 'reason') if k not in d]
             if missing:
                 raise ValueError(f"{at}: missing key(s) {missing}.")
@@ -239,8 +245,9 @@ class DecisionLog:
             if d.variable in skip:
                 continue
             if d.variable not in out.columns:
+                hint = did_you_mean(d.variable, out.columns)
                 warn(f"Decision on {d.variable!r} ({d.start} to {d.end}): the variable is "
-                     f"not in the data.")
+                     f"not in the data." + (f" {hint}" if hint else ''))
                 applied.append(AppliedDecision(d, None))
                 continue
             mask = d.mask(out.index)
@@ -288,7 +295,7 @@ def add_decision(path, variable: str, action: str, start: str, end: str, reason:
             decision file. The file is then not changed.
     """
     path = Path(path)
-    text = path.read_bytes().decode('utf-8') if path.is_file() else ''
+    text = decode_toml(path.read_bytes(), str(path)) if path.is_file() else ''
     log = DecisionLog.from_toml(text, where=str(path))
     new = log.add(variable=variable, action=action, start=start, end=end, reason=reason,
                   author=author, decided=decided, value=value)
@@ -314,7 +321,7 @@ def remove_decision(path, index: int) -> DecisionLog:
             decision cannot be found in the text. The file is then not changed.
     """
     path = Path(path)
-    text = path.read_bytes().decode('utf-8')
+    text = decode_toml(path.read_bytes(), str(path))
     new = DecisionLog.from_toml(text, where=str(path)).remove(index)
     lines = text.splitlines(keepends=True)
     headers = [i for i, line in enumerate(lines) if line.lstrip().startswith('[')]
@@ -354,7 +361,7 @@ def _write_checked(path: Path, text: str, expected: DecisionLog) -> None:
     if DecisionLog.from_toml(text, where=str(path)) != expected:
         raise ValueError(f"{path}: the changed text does not give the expected decisions. "
                          f"The file is not changed. Edit it in a text editor.")
-    path.write_bytes(text.encode('utf-8'))
+    path.write_bytes(encode_toml(text, path.read_bytes() if path.is_file() else b''))
 
 
 def _toml(value) -> str:
