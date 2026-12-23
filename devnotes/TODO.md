@@ -4,6 +4,28 @@ Features diive does not support yet, collected for future releases. Bugs go in
 `CODE_REVIEW_FINDINGS.md`. When an item here is done, remove it and add a line to
 `CHANGELOG.md`.
 
+## Focus
+
+Decided by the user on 2026-12-23. diive has three main parts for now:
+
+- **Library:** correct methods, stable function names, good examples. Notebooks use the library directly.
+- **Command line** (`diive fluxchain`): runs the flux chain from a site file.
+- **GUI for the command line:** the run viewer, the site setup and the review queue. It shows a result,
+  edits the site file and the decisions, and runs the chain again.
+
+Order of the next steps:
+
+1. The reviewer points in 11.11 that can mislead a user about the results: the false extra year,
+   `changes.txt` after a partial run, the old `data.csv`.
+2. Manual decisions in the run viewer (11.12).
+3. Meteo files in another format next to EddyPro files (D1 in 11.11). The user decides the format of the
+   site file first.
+
+Paused: new GUI tabs and extensions of the other tabs, also the ideas in bundle 2, and new functions of the
+MCP server. The existing tabs and the MCP server stay, and their bugs are fixed.
+
+## Bundles
+
 Items are grouped into bundles that can be worked on together. Bundles are numbered 1, 2, ...
 and items 1.1, 1.2, ... When an item is done, remove it and keep the other numbers as they are,
 so references to them stay valid. New items get the next free number in their bundle.
@@ -28,7 +50,7 @@ Overview:
     10.5 optimum range, 10.6 causal discovery
 11. Flux chain CLI, next steps: 11.5 findings of the full-year trial, 11.6 parity runs (done),
     11.7 small CLI and GUI follow-ups, 11.9 docs build, 11.10 keep despite flag (parked),
-    11.11 easier command line (next, start here)
+    11.11 easier command line (next, start here), 11.12 manual decisions in the run viewer
 
 Bundles 6 to 10 are one line per GitHub issue. The detail is in the issue.
 
@@ -101,7 +123,7 @@ or LES group.
 
 ## 2. GUI
 
-**Bundle status:** 2.1 closes a gap between library and GUI. 2.2 to 2.5 come from a review of
+**Bundle status:** paused since 2026-12-23, see Focus. 2.1 closes a gap between library and GUI. 2.2 to 2.5 come from a review of
 GUI layout studies (2026-11-14) and change no results. 2.4 and 2.5 both build on the runners in
 `gui/widgets/worker.py`.
 
@@ -271,7 +293,7 @@ The ONEFlux `sparse_nights` case of CH-DAV 2016 (run on 2026-12-22) also matches
 RECO and GPP identical, daytime at most 2.9e-6, 146 of 146 daytime windows.
 
 ### 11.7 Small CLI and GUI follow-ups
-- MCP tool for `diive fluxchain export`.
+- MCP tool for `diive fluxchain export` (paused, see Focus).
 - Menu entry for the site setup in the main GUI window.
 - Field for `[init]` settings (for example `nighttime_threshold`) in the site setup form.
 - `set_flux_settings` (`site.py`) and `_field_docs` (`mcpserver.py`) could use `siteedit`.
@@ -307,7 +329,8 @@ The order is a recommendation. Each step can be one session.
 - [x] B1. `setup --data "data/*.csv"` fills in the site file (`write_site_from_data`), done 2026-12-23.
   CH-AWS: ready to run without an edited line. CH-HON 2024-2026: only the measured radiation is
   missing.
-- [ ] B1 rest: the MCP tool `setup_site` and the site setup of the run viewer do not use it yet.
+- [ ] B1 rest: the site setup of the run viewer does not use it yet. The MCP tool `setup_site` also does
+  not (paused, see Focus).
 - [x] B2. `run` finds the levels that must run again, per flux, and uses the other saved levels
   (`first_level_to_run`, `stepwise.py`), done 2026-12-23. `--fresh` runs all levels. Tests:
   `tests/test_run_changed_levels.py`. A change of the diive code without a new version is not found: use
@@ -371,6 +394,15 @@ The order is a recommendation. Each step can be one session.
 of `00_FPPC_IRGA72_INPUT_2016-2026.09.parquet` in
 `dataset_ch-lae_flux_product-data/workflow/30_FLUX_POST-PROCESSING_CHAIN/IRGA72`. Use copies in a
 temporary folder.
+
+### 11.12 Manual decisions in the run viewer
+
+**Status:** open (2026-12-23), second step of the focus. For a scientist this is one task: see a bad period,
+remove it, run again. Today it needs two places. The run viewer (`gui/runviewer.py`) edits the settings of
+the site file, and only the review queue tab of the main window (`gui/tabs/review.py`) writes the decision
+file. Goal: select a period in the plot of a level, give the reason, save the decision, and run again from
+the level that needs it. Use the library for the decision file (`preprocessing/decisions.py`,
+`set_decision_file` in `site.py`) and share the code with the review queue tab.
 
 ### 11.10 Keep despite flag (parked)
 A decision type that keeps records a quality test would reject. Parked on 2026-12-22.
