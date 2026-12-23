@@ -201,19 +201,26 @@ class TestCheckSetup(unittest.TestCase):
         keys = {p.key for p in check.problems}
         self.assertIn('flux.FC.gapfilling_features', keys)
         self.assertIn('flux.FC.partition_ta_f', keys)
+        self.assertIn('roles.ta_f', keys)
         self.assertIn('Input:', check.text)
         text = set_values(text, 'roles', {'ta_f': 'XX'})
         check = check_setup(self.path, text)
-        self.assertEqual(check.for_key('roles.ta_f'), ["Role 'ta_f': column 'XX' is not in the data."])
+        (text_,) = check.for_key('roles.ta_f')
+        self.assertIn("Role 'ta_f': column 'XX' is not in the data. The data have", text_)
         text = set_values(text, 'flux.FC', {'foo': 1})
         check = check_setup(self.path, text)
         (problem,) = check.problems
         self.assertEqual(problem.key, 'flux.FC')
-        self.assertIn("unknown FluxConfig field(s) ['foo']", problem.text)
-        self.assertNotIn('Valid fields', problem.text)
+        self.assertIn("unknown setting(s) ['foo']", problem.text)
         text = set_values(text, 'input', {'filetype': 'NOPE'})
         self.assertEqual([p.key for p in check_setup(self.path, text).problems],
-                         ['input.filetype'])
+                         ['input.filetype', 'flux.FC'])
+        # A suggested name is not the key of the problem
+        text = set_values(text, 'flux.FC', {'foo': None, 'mds_mod': 'diive', 'mds_mode': 5})
+        problems = check_setup(self.path, text).problems
+        self.assertEqual([p.key for p in problems],
+                         ['input.filetype', 'flux.FC', 'flux.FC.mds_mode'])
+        self.assertIn("Did you mean 'mds_mode'?", problems[1].text)
 
     def test_ready_with_roles(self):
         from diive.flux.postprocessingchain.siteedit import check_setup, role_value, set_values

@@ -195,7 +195,9 @@ from diive.flux.postprocessingchain.budget import (
 )
 from diive.preprocessing.decisions import Decision, DecisionLog
 from diive.flux.postprocessingchain.review import ReviewItem, review_queue, review_table
-from diive.flux.postprocessingchain.shortnames import short_name_df, short_name_mapping
+from diive.flux.postprocessingchain.shortnames import (
+    results_table, short_name_df, short_name_mapping,
+)
 from diive.flux.postprocessingchain.spiketest import SpikeTestResult, spike_test
 from diive.flux.postprocessingchain.sweep import META_SETTINGS, sweep
 from diive.flux.postprocessingchain.roles import Roles, RoleColumn, config_with_roles
@@ -204,7 +206,9 @@ from diive.flux.postprocessingchain.site import (
     run_site,
 )
 from diive.flux.postprocessingchain.export import export_csv
-from diive.flux.postprocessingchain.sitetemplate import write_site_template
+from diive.flux.postprocessingchain.sitetemplate import (
+    DataSetup, write_site_from_data, write_site_template,
+)
 from diive.flux.postprocessingchain.summary import format_summary, level_summary
 
 __all__ = [
@@ -243,6 +247,7 @@ __all__ = [
     # Short FLUXNET-style names of the main results
     'short_name_mapping',
     'short_name_df',
+    'results_table',
     # Synthetic spike test of the Level 3.2 settings
     'spike_test',
     'SpikeTestResult',
@@ -260,6 +265,8 @@ __all__ = [
     'run_site',
     'plan_site',
     'write_site_template',
+    'write_site_from_data',
+    'DataSetup',
     'export_csv',
     'level_summary',
     'format_summary',

@@ -23,6 +23,8 @@ stays. :func:`save_site_text` writes the text to the file.
 - :func:`role_rows` and :func:`role_value` show and write the ``[roles]`` table.
 - :func:`flux_rows` lists the ``FluxConfig`` fields of a flux by level, with
   the value in the site file, the preset value and the default value.
+- :func:`settings_text` gives these settings as text, for ``diive fluxchain
+  settings``.
 - :func:`check_setup` runs the checks of ``diive fluxchain check`` on the
   text and gives each problem with the key it belongs to
   (:class:`SetupProblem`).
@@ -58,6 +60,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
+
+from diive.core.io.tomlfile import TomlError, decode_toml, encode_toml, parse_toml
 
 #: Roles shown in the site setup: the drivers, measured and gap-filled.
 SETUP_ROLES = ('ustar', 'ta', 'ta_f', 'sw_in', 'sw_in_f', 'vpd', 'vpd_f')
@@ -263,30 +267,29 @@ def read_values(text: str) -> dict:
     Raises:
         ValueError: The text is not valid TOML.
     """
-    try:
-        return tomllib.loads(text)
-    except tomllib.TOMLDecodeError as err:
-        raise ValueError(f"The site file is not valid TOML: {err}") from None
+    return parse_toml(text, 'The site file')
 
 
 def read_site_text(path) -> str:
     """Text of the site file ``path``, with ``\\n`` line ends."""
-    return Path(path).read_bytes().decode('utf-8').replace('\r\n', '\n')
+    return decode_toml(Path(path).read_bytes(), str(path)).replace('\r\n', '\n')
 
 
 def save_site_text(path, text: str) -> None:
     """Write ``text`` to the site file ``path``.
 
-    The line ends of an existing file stay (``\\r\\n`` or ``\\n``).
+    The line ends of an existing file stay (``\\r\\n`` or ``\\n``), and its byte
+    order mark.
 
     Raises:
         ValueError: ``text`` is not valid TOML. The file is then unchanged.
     """
     read_values(text)
     path = Path(path)
-    crlf = path.is_file() and b'\r\n' in path.read_bytes()
+    old = path.read_bytes() if path.is_file() else b''
+    crlf = b'\r\n' in old
     data = text.replace('\r\n', '\n')
-    path.write_bytes((data.replace('\n', '\r\n') if crlf else data).encode('utf-8'))
+    path.write_bytes(encode_toml(data.replace('\n', '\r\n') if crlf else data, old))
 
 
 # ------------------------------------------------------------------ input
@@ -519,7 +522,8 @@ def config_field_help() -> dict:
                 and isinstance(after, ast.Expr) and isinstance(after.value, ast.Constant)
                 and isinstance(after.value.value, str)):
             text = ' '.join(after.value.value.split())
-            out[node.target.id] = text.split('. ')[0].rstrip('.') + '.'
+            first = re.split(r'(?<!e\.g)(?<!et al)\. ', text)[0]
+            out[node.target.id] = first.rstrip('.') + '.'
     return out
 
 
@@ -538,20 +542,22 @@ def flux_rows(name: str, table: Mapping | None) -> list[FieldRow]:
     """
     from diive.flux.postprocessingchain.codegen import _config_defaults, _config_from_dict
     from diive.flux.postprocessingchain.container import FluxConfig
-    from diive.flux.postprocessingchain.presets import PRESETS, apply_preset, preset_fields
+    from diive.flux.postprocessingchain.presets import (PRESETS, apply_preset, preset_fields,
+                                                         with_ustar_lines)
     from diive.flux.postprocessingchain.run_chain import config_fields_by_level
     table = dict(table or {})
     preset = table.pop('preset', None)
     defaults = _config_defaults()
     from_preset = preset_fields(preset, name) if preset in PRESETS else {}
+    given = with_ustar_lines(name, table)
     try:
-        config = _config_from_dict({'fluxcol': name, **table}, FluxConfig, source=name)
+        config = _config_from_dict({'fluxcol': name, **given}, FluxConfig, source=name)
         if preset in PRESETS:
-            config = apply_preset(config, preset, keep=table)
+            config = apply_preset(config, preset, keep=given)
         effective = {f.name: getattr(config, f.name) for f in dataclasses.fields(config)}
     except (ValueError, TypeError, KeyError):
         # The table has a value that is not valid: the simple rule
-        effective = {k: table.get(k, from_preset.get(k, d)) for k, d in defaults.items()}
+        effective = {k: given.get(k, from_preset.get(k, d)) for k, d in defaults.items()}
     help_ = config_field_help()
     rows = []
     for level, fields in config_fields_by_level().items():
@@ -562,6 +568,91 @@ def flux_rows(name: str, table: Mapping | None) -> list[FieldRow]:
                                  preset=from_preset.get(field), default=defaults.get(field),
                                  effective=effective.get(field), help=help_.get(field, '')))
     return rows
+
+
+def settings_text(site_file=None, what: str | None = None, fluxes=None) -> str:
+    """The settings of the ``[flux.*]`` tables as text, as ``diive fluxchain
+    settings`` shows them: name, value, source of the value and meaning.
+
+    Args:
+        site_file: Path of a site file, which can be incomplete. ``None``:
+            the defaults of ``FluxConfig``.
+        what: A level (``'L3.3'``) or the name of a setting. ``None``: all.
+        fluxes: Names of the ``[flux.*]`` tables. ``None``: all.
+
+    Raises:
+        FileNotFoundError: The site file does not exist.
+        ValueError: The site file is not valid TOML, it has no such flux, or
+            ``what`` is not a level or a setting.
+    """
+    from diive.core.utils.names import did_you_mean
+    from diive.flux.lowres.common import fluxbasevars_fluxnetfile
+    from diive.flux.postprocessingchain.run_chain import config_fields_by_level
+    from diive.flux.postprocessingchain.settingdefaults import setting_defaults
+    from diive.flux.postprocessingchain.site import select_fluxes
+    tables = {'FC': {}}
+    if site_file is not None:
+        if not Path(site_file).is_file():
+            raise FileNotFoundError(f"Site file not found: {site_file}")
+        tables = read_values(read_site_text(site_file)).get('flux')
+        if not isinstance(tables, dict) or not tables:
+            raise ValueError(f"{site_file} has no [flux.*] table.")
+    if fluxes and site_file is None:
+        names = select_fluxes(fluxes, fluxbasevars_fluxnetfile)
+    else:
+        names = select_fluxes(fluxes, tables, 'No [flux.*] table for')
+    levels = config_fields_by_level()
+    if what is not None:
+        level = 'L' + what.upper().removeprefix('L')
+        settings = [f for fields in levels.values() for f in fields if f != 'fluxcol']
+        if level in levels:
+            what = level
+        elif what not in settings:
+            hint = did_you_mean(what, settings, f"Levels: {', '.join(levels)}. diive fluxchain "
+                                                f"settings lists all settings.")
+            raise ValueError(f"No level or setting {what!r}. {hint}")
+    lines = [] if site_file is None else [
+        "A column setting that is not set gets its column from [roles]."]
+    for name in names:
+        table = tables.get(name, {})
+        if not isinstance(table, dict):
+            raise ValueError(f"[flux.{name}] must be a table.")
+        rows = flux_rows(name, table)
+        mode = 'ustar_bootstrap_detection_mode'  # selects a default, see setting_defaults
+        unset = setting_defaults({'fluxcol': name, **{
+            r.name: r.effective if r.name == mode else r.default for r in rows}})
+        title = 'Default settings' if site_file is None else f"Settings of [flux.{name}]"
+        if site_file is not None and table.get('preset'):
+            title += f", preset {table['preset']}"
+        lines += ([''] if lines else []) + [title]
+        shown = None
+        for row in rows:
+            if what not in (None, row.level, row.name):
+                continue
+            if row.level != shown:
+                shown = row.level
+                lines += ['', shown]
+            lines += _setting_lines(row, unset.get(row.name))
+    return '\n'.join(lines)
+
+
+def _setting_lines(row: FieldRow, unset: str | None) -> list[str]:
+    """The lines of one setting for :func:`settings_text`, up to 100 characters."""
+    default = _format(row.default) or unset or 'not set'
+    value = _format(row.effective) or unset or 'not set'
+    if row.value is not None:
+        source = f"site file, default {default}"
+    elif row.preset is not None and row.effective == row.preset:
+        source = f"preset, default {default}"
+    elif row.effective != row.default:  # see with_ustar_lines in presets.py
+        source = f"no u* filter for this flux, default {default}"
+    else:
+        source = 'default'
+    wrap = {'width': 100, 'break_long_words': False, 'break_on_hyphens': False}
+    return (textwrap.wrap(f"{row.name} = {value}  ({source})", initial_indent='  ',
+                          subsequent_indent='      ', **wrap)
+            + textwrap.wrap(re.sub(r'``|\*\*', '', row.help), initial_indent='      ',
+                            subsequent_indent='      ', **wrap))
 
 
 # ------------------------------------------------------------------ check
@@ -605,7 +696,8 @@ class SetupCheck:
         return [p.text for p in self.problems if p.key == key]
 
 
-_LIST_ITEM = re.compile(r'^\s*-\s+([A-Za-z_]\w*)\s*\((.*)\)\s*$')
+#: A line to add to the site file, from ``site_message`` in ``stepwise.py``.
+_ADD_LINE = re.compile(r'^\s+(\w+) = .*  # (.*)$')
 
 
 def _config_fields() -> list[str]:
@@ -614,12 +706,8 @@ def _config_fields() -> list[str]:
 
 
 def _short(text: str) -> str:
-    """The text without the long lists of valid fields or columns."""
-    for marker in (' Valid fields:', ' Available columns:'):
-        head, sep, _ = text.partition(marker)
-        if sep:
-            text = head.rstrip()
-    return text
+    """The text without the suggestions, whose names are not those of the problem."""
+    return re.split(r' The data have \d+ columns| Did you mean| For \S+ did you mean', text)[0]
 
 
 def _flux_key(text: str, flux: str) -> str:
@@ -635,14 +723,26 @@ def _flux_key(text: str, flux: str) -> str:
 
 
 def _flux_problems(text: str, flux: str) -> list[SetupProblem]:
-    """Problems of one flux: one per missing field when the text lists them."""
-    items = [m for m in map(_LIST_ITEM.match, text.splitlines()) if m]
-    fields = set(_config_fields())
-    if items and all(m.group(1) in fields for m in items):
-        return [SetupProblem(f"flux.{flux}.{m.group(1)}",
-                             f"{m.group(1)} is missing. It is needed for: {m.group(2)}.")
-                for m in items]
-    return [SetupProblem(_flux_key(text, flux), _short(text).strip())]
+    """Problems of one flux: one per missing field or role when the text lists them."""
+    from diive.flux.postprocessingchain.roles import ROLE_KINDS
+    lines = text.splitlines()
+    out = []
+    if text.startswith('settings are missing.'):
+        for key, reason in (m.groups() for m in map(_ADD_LINE.match, lines) if m):
+            if key not in ROLE_KINDS:
+                out.append(SetupProblem(f"flux.{flux}.{key}", f"{key} is missing: {reason}"))
+                continue
+            fields = reason.rpartition(', for ')[2].split(', ')
+            out.append(SetupProblem(f"roles.{key}", f"{flux} needs this column for "
+                                                    f"{', '.join(fields)}."))
+            out += [SetupProblem(f"flux.{flux}.{f}",
+                                 f"{f} is missing. Name the column of {key} in the roles.")
+                    for f in fields]
+    if out:
+        return out
+    if len(lines) > 1 and all(line.startswith("Role '") for line in lines):
+        return [SetupProblem(_flux_key(line, flux), line) for line in lines]
+    return [SetupProblem(_flux_key(text, flux), text.strip())]
 
 
 def _file_problems(text: str) -> list[SetupProblem]:
@@ -659,7 +759,7 @@ def _file_problems(text: str) -> list[SetupProblem]:
             continue
         table, flux, word = m.group(1), m.group(2), m.group(3)
         if flux:
-            out += [SetupProblem(p.key, _short(line)) for p in _flux_problems(line, flux)[:1]]
+            out.append(SetupProblem(_flux_key(line, flux), line))
             continue
         key = table
         if table == 'input':
@@ -715,9 +815,9 @@ def check_setup(path, text: str | None = None, until: str | None = None) -> Setu
     try:
         try:
             site = read_site_file(target)
-        except tomllib.TOMLDecodeError as err:
-            return SetupCheck(problems=(SetupProblem('', f"Not valid TOML: {err}"),),
-                              text=f"Not valid TOML: {err}")
+        except TomlError as err:
+            message = _strip_where(str(err), names)
+            return SetupCheck(problems=(SetupProblem('', message),), text=message)
         except (ValueError, KeyError, FileNotFoundError) as err:
             message = _strip_where(str(err.args[0] if isinstance(err, KeyError) else err), names)
             return SetupCheck(problems=tuple(_file_problems(message)), text=message)
@@ -764,8 +864,8 @@ def site_files(folder) -> list[Path]:
     out = []
     for p in sorted(Path(folder).glob('*.toml')):
         try:
-            raw = tomllib.loads(p.read_text(encoding='utf-8'))
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            raw = parse_toml(decode_toml(p.read_bytes(), p.name), p.name)
+        except (OSError, TomlError):
             continue
         if raw.get('workflow') == WORKFLOW or ('workflow' not in raw and 'site' in raw
                                                 and 'flux' in raw):
