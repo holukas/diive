@@ -97,7 +97,7 @@ FLUXNET files of EddyPro (`*_fluxnet_*.csv`). Each value has a comment with its 
 | UTC offset | `SW_IN_POT` of the files. diive calculates the potential radiation for each whole hour and takes the best match. |
 | File type | The header and the first timestamps |
 | Roles | The measured columns, for example `TA_1_1_1` and `SW_IN_1_1_1`. Without them, `TA_EP` and `VPD_EP` of EddyPro. diive checks the unit of the VPD with the temperature and the humidity of EddyPro. |
-| Fluxes | One table for `FC`, `LE` and `H`, if the column has values. `FCH4` and `FN2O` get a table in comments. Their u* thresholds come from the FC run. |
+| Fluxes | One table for `FC`, `LE` and `H`, if the column has values. One table for `FCH4` and `FN2O`, which use the u* thresholds of `FC`. Without `FC` in the files, this table is in comments. |
 | Storage term | `set_storage_to_zero = true` for a flux without values of the storage term |
 
 The command shows the values and lists what is missing. A missing value or column has the word
@@ -204,7 +204,22 @@ These two lines in the table give the same settings: `ustar_thresholds = [0]` an
 `ustar_labels = ["CUT_NONE"]`. `CUT_NONE` is the name of the result without u* filter.
 
 CH4 and N2O fluxes use the u* thresholds of the CO2 flux. diive does not detect thresholds for
-them. Run FC first. Then write its thresholds from the report into the table:
+them. If the site file has a `[flux.FC]` table, write no `ustar_` thresholds for them:
+
+```toml
+[flux.FC]
+preset = "diive"
+
+[flux.FCH4]
+preset = "diive"
+```
+
+The run detects the thresholds of FC first and then uses them for FCH4, with the same names of the
+u* scenarios. If the thresholds of FC change, Level 3.3 and the later levels of FCH4 also run again.
+`--flux FCH4` uses the saved thresholds of FC. If they are missing or out of date, diive tells you to
+run both fluxes.
+
+Without a `[flux.FC]` table, or to use other thresholds, give them:
 
 ```toml
 [flux.FCH4]

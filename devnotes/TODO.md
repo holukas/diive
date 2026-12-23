@@ -315,8 +315,9 @@ The order is a recommendation. Each step can be one session.
 
 **Step C: output**
 
-- [ ] CH4 and N2O use the u* thresholds of the CO2 flux (user, 2026-12-23). The chain refuses a detection
-  for them. Next: take the thresholds of FC from the same run, so that nobody copies them.
+- [x] CH4 and N2O use the u* thresholds of the CO2 flux (user, 2026-12-23). The chain refuses a detection
+  for them. A site file with `[flux.FC]` takes the thresholds of FC from the same run (`ustarshare.py`,
+  `FluxSpec.ustar_from`), done 2026-12-23. Tests: `tests/test_ustar_of_co2.py`.
 - [x] C1. `results.csv` with short names, `CUT_50` first, and `results_columns.csv` with the units
   (`results_table`, `write_results`), done 2026-12-23. The unit of FCH4, FN2O, FH2O and ET is empty.
 - [x] C2. Quiet output: one line per level and flux (`quiet_console`, `core/utils/console.py`,
@@ -342,10 +343,8 @@ The order is a recommendation. Each step can be one session.
 
 **Reported by a reviewer, not checked yet.** Reproduce first, then add a finding:
 
-- [ ] Methods text (`record.py`, `_sentences_ml`): "the data of that year and its neighbouring years" for
-  input of one year. "25% of the records" in the test set is wrong for `CUT_16` (18.4 %).
-- [ ] The spike test line gives another number of removed records than the Hampel filter in the run
-  (CH-LAE 2024 FC: 378 and 339).
+- [x] Methods text for one year and the share of the test records: confirmed and fixed (L511, L512).
+- [x] Number of records that the spike test removes: confirmed and fixed (L510).
 - [ ] A decision on FC makes L2 of LE out of date, so `--step` with both fluxes cannot take it over.
 - [ ] An old `data.csv` stays next to a newer `data.parquet`. `export --level` also writes `data.csv`.
 - [ ] Traceback for a console that cannot show a character of a path.

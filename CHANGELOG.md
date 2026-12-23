@@ -142,7 +142,8 @@ Flux chain setup and runs:
 - **Fluxes without u\* filter:** a `[flux.*]` table for LE, ET, FH2O or H without u\* lines gets no
   u\* filter, also with a preset.
 - **u\* thresholds for CH4 and N2O:** these fluxes use the thresholds of the CO2 flux. The chain
-  detects u\* thresholds only for a CO2 flux.
+  detects u\* thresholds only for a CO2 flux. In a site file with a `[flux.FC]` table, FCH4 and FN2O
+  take the thresholds of FC from the same run.
 - **Shorter input for the commands:** `--level 3.3`, `--flux fc` and `--flux FC,LE` are valid.
   `summary`, `diff`, `export` and `view --compare` also take a site file.
 - **Protection of your files:** `diive fluxchain run` writes only into a new folder or a result
