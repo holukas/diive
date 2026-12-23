@@ -3,8 +3,9 @@ POSTPROCESSINGCHAIN.SPIKETEST: SYNTHETIC SPIKE TEST FOR THE OUTLIER SETTINGS
 ============================================================================
 
 Checks the Level 3.2 outlier settings on the data they screen. Artificial
-spikes of known size are added to a copy of the Level 3.2 input (the flux
-after the Level 3.1 quality flag), the Hampel filter of the chain runs on the
+spikes of known size are added to a copy of the input of the Hampel filter (the
+flux after the Level 3.1 quality flag and after the Level 3.2 tests before the
+Hampel filter, such as the absolute limits), the Hampel filter of the chain runs on the
 copy with the same settings, and the result says how many spikes were found
 and how many real records the settings remove. The real data are not changed.
 
@@ -57,7 +58,7 @@ class SpikeTestResult:
             outlier settings). The index is the timestamp of the record.
         by_size: Spikes found per size class: ``n``, ``found``, ``rate``.
         by_period: The same for daytime and nighttime.
-        records: Records with data in the Level 3.2 input.
+        records: Records with data in the input of the Hampel filter.
         removed_real: Real records the settings remove from the data without
             spikes, as Level 3.2 does.
         removed_real_with_spikes: Real records (not spikes) removed from the
@@ -113,6 +114,8 @@ def spike_test(data, config=None, n_spikes: int | None = None, size_range: tuple
 
     Args:
         data: Chain result after Level 3.1 (Level 3.2 and later may have run).
+            If Level 3.2 ran, the records that its tests before the Hampel
+            filter removed are left out (manual removals, absolute limits).
         config: Optional ``FluxConfig``. Its ``outlier_window_length``,
             ``outlier_sigma_daytime`` and ``outlier_sigma_nighttime`` replace
             the Hampel defaults, as in ``run_chain``.
@@ -140,7 +143,7 @@ def spike_test(data, config=None, n_spikes: int | None = None, size_range: tuple
     series = data.levels.filteredseries_level31_qcf
     if series is None:
         raise RuntimeError("spike_test needs the Level 3.1 result: run run_level31() first.")
-    series = series.astype(float)
+    series = _without_earlier_tests(series.astype(float), getattr(data.levels, 'level32', None))
     night = data.fpc_df[data.meta.night_col].reindex(series.index)
 
     settings = _settings(StepwiseOutlierDetection, config, hampel)
@@ -184,6 +187,16 @@ def spike_test(data, config=None, n_spikes: int | None = None, size_range: tuple
         removed_real_with_spikes=int(real_spiked.sum()),
         removed_neighbours=int((real_spiked & neighbour & ~removed_plain).sum()),
         settings=settings, sd_doublediff=sd)
+
+
+def _without_earlier_tests(series: pd.Series, level32) -> pd.Series:
+    """``series`` without the records that the Level 3.2 tests before the first
+    Hampel filter removed. Unchanged if Level 3.2 did not run or has no Hampel filter."""
+    columns = [] if level32 is None else list(level32.flags.columns)
+    hampel = next((i for i, c in enumerate(columns) if '_OUTLIER_HAMPEL' in str(c)), 0)
+    for col in columns[:hampel]:
+        series = series.mask(level32.flags[col].reindex(series.index) == 2)
+    return series
 
 
 def _settings(cls, config, hampel: dict) -> dict:

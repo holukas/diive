@@ -104,6 +104,30 @@ class TestSpikeTest(unittest.TestCase):
         self.assertTrue(0 <= result.detection_rate <= 1)
         self.assertGreaterEqual(result.removed_real_with_spikes, result.removed_neighbours)
 
+    def test_same_records_as_level_32(self):
+        """The absolute limits of Level 3.2 come first, so the Hampel filter does not count
+        their records (L510)."""
+        import warnings
+        from test_run_chain_level import _config, _eddypro_input
+        from diive.flux.postprocessingchain import init_flux_data, run_chain, spike_test
+        df = _eddypro_input()
+        good = df.index[df['FC'].notna() & (df['FC_SSITC_TEST'] == 0)]
+        df.loc[good[50::60], 'FC'] = 90.0  # outside the limits, and spikes for the Hampel filter
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            data = init_flux_data(df=df, fluxcol='FC', site_lat=46.583056, site_lon=9.790639,
+                                  utc_offset=1)
+            data = run_chain(data, _config(), until='L3.2')
+            result = spike_test(data, config=_config())
+        flags = data.levels.level32.flags
+        limits, hampel = (int((flags[next(c for c in flags if t in c)] == 2).sum())
+                          for t in ('ABSLIM', 'HAMPEL'))
+        self.assertGreater(limits, 5)
+        self.assertEqual(result.removed_real, hampel)
+        before = data.levels.filteredseries_level31_qcf.count()
+        self.assertEqual(before - data.levels.filteredseries_level32_qcf.count(),
+                         before - result.records + result.removed_real)
+
 
 if __name__ == '__main__':
     unittest.main()
