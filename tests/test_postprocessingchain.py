@@ -3353,7 +3353,7 @@ class TestMethodsText(unittest.TestCase):
         self.assertIn('random forest models (Breiman 2001)', text)
         self.assertIn('with 12 features', text)
         self.assertIn('artificial gaps with the lengths of the real gaps (Irvin et al. 2021), '
-                      '25% of the records (random seed 42).', text)
+                      '25% of the measured records (random seed 42).', text)
         self.assertIn('XGBoost models (Chen and Guestrin 2016)', text)
         self.assertIn('on a random 25% of the records.', text)
         self.assertIn('with 12 features selected from 30.',

@@ -399,8 +399,9 @@ def _ustar(levels) -> dict | None:
     return _jsonable(out)
 
 
-def _gapfilling(levels) -> dict:
-    out = {}
+def _gapfilling(data) -> dict:
+    from diive.flux.postprocessingchain.levels._shared import middle_scenario
+    levels, out = data.levels, {}
     for method, instances in levels.level41_methods().items():
         first = next(iter(instances.values()))
         entry = {'scenarios': list(instances)}
@@ -411,6 +412,9 @@ def _gapfilling(levels) -> dict:
             candidates = [c for c in first._input_df_all.columns if c != first.target_col]
             entry.update(random_state=first.kwargs.get('random_state'),
                          test_split=first.test_split, test_size=first.test_size,
+                         # The test records are drawn from this scenario, for all scenarios
+                         test_scenario=middle_scenario(data, instances),
+                         n_years=len(first.results_yearly_),
                          n_features=len(features), n_candidate_features=len(candidates),
                          features=features)
         out[method] = entry
@@ -531,7 +535,7 @@ def run_record(data, config=None, preset: str | None = None, inputs=None) -> dic
         'storage': _storage(levels),
         'outliers': _outliers(data, config),
         'ustar': _ustar(levels),
-        'gapfilling': _gapfilling(levels),
+        'gapfilling': _gapfilling(data),
         'gapfilling_scores': _gapfilling_scores(levels),
         'gapfill_main': data.main_gapfill_method(),
         'partitioning': _partitioning(data, config),
@@ -825,9 +829,9 @@ def _sentences_ml(method: str, m: dict, lead: str) -> list[tuple[str, tuple]]:
     names = {'rf': ('random forest', 'breiman2001'), 'xgb': ('XGBoost', 'chen2016'),
              'xgbwn': ('XGBoost', 'chen2016')}
     name, key = names[method]
-    text = (f"{lead} {name} models ({_cite(key)}), one per year trained on "
-            f"the data of that year and its neighbouring years, with {m['n_features']} "
-            f"features")
+    trained = ("trained on the data of the year" if m.get('n_years') == 1 else
+               "one per year trained on the data of that year and its neighbouring years")
+    text = f"{lead} {name} models ({_cite(key)}), {trained}, with {m['n_features']} features"
     n_cand = m.get('n_candidate_features', m['n_features'])
     if n_cand > m['n_features']:
         text += f" selected from {n_cand}"
@@ -838,7 +842,11 @@ def _sentences_ml(method: str, m: dict, lead: str) -> list[tuple[str, tuple]]:
         keys += ('lloyd1994',)
     if m['test_split'] == 'gaps':
         text += (f". The test error was calculated on artificial gaps with the lengths of "
-                 f"the real gaps ({_cite('irvin2021')}), {m['test_size']:.0%} of the records")
+                 f"the real gaps ({_cite('irvin2021')}), {m['test_size']:.0%} of the measured "
+                 f"records")
+        if len(m.get('scenarios') or []) > 1 and m.get('test_scenario'):
+            text += (f" of the u* scenario {m['test_scenario']}, and on the same test records "
+                     f"for the other u* scenarios")
         keys += ('irvin2021',)
     else:
         text += f". The test error was calculated on a random {m['test_size']:.0%} of the records"

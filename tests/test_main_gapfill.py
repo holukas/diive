@@ -307,6 +307,21 @@ class TestMethodsText(unittest.TestCase):
         self.assertLess(text.index('marginal distribution'), text.index('random forest'))
         self.assertEqual(text.count('Gaps were filled with'), 1)
 
+    def test_one_year_and_more_scenarios(self):
+        from diive.flux.postprocessingchain import methods_text
+        labels = ['CUT_16', 'CUT_50', 'CUT_84']
+        xgb = {**self.GAPFILLING['xgb'], 'scenarios': labels, 'test_scenario': 'CUT_50'}
+
+        def text(n_years):
+            return methods_text({'software': {'diive': '9.9.9'}, 'gapfill_main': 'xgb',
+                                 'gapfilling': {'xgb': {**xgb, 'n_years': n_years}}})
+        self.assertIn('trained on the data of the year, with 12 features', text(1))
+        self.assertNotIn('neighbouring', text(1))
+        self.assertIn('that year and its neighbouring years', text(2))
+        # 25 % is right only for the scenario that the test records are drawn from (L511)
+        self.assertIn('25% of the measured records of the u* scenario CUT_50, and on the same '
+                      'test records for the other u* scenarios (random seed 42).', text(1))
+
     def test_mds_main(self):
         text = self._text('mds')
         self.assertTrue(text.startswith('Gaps were filled with marginal distribution'))
