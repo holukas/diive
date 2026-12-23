@@ -36,6 +36,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -374,10 +375,25 @@ def _is_date(text: str) -> bool:
         return False
 
 
+#: A date, or a date and a time. pandas reads other forms too, but "03.07.2024"
+#: as 7 March.
+_ISO_TIME = re.compile(r'\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?)?')
+
+
+def _timestamp(text) -> pd.Timestamp:
+    text = str(text).strip()
+    if _ISO_TIME.fullmatch(text):
+        try:
+            return pd.Timestamp(text)
+        except ValueError:  # for example month 13
+            pass
+    raise ValueError(f"{text!r} is not a valid date. Write YYYY-MM-DD, or YYYY-MM-DD hh:mm "
+                     f"with a time, for example 2024-07-03 or 2024-07-03 14:30.")
+
+
 def _bounds(start: str, end: str) -> tuple[pd.Timestamp, pd.Timestamp]:
     """Period as two timestamps; a bare date as end runs to the end of the day."""
-    lo = pd.Timestamp(start)
-    hi = pd.Timestamp(end)
+    lo, hi = _timestamp(start), _timestamp(end)
     if _is_date(str(end)):
         hi = hi + pd.Timedelta(days=1) - pd.Timedelta(1, 'ns')
     return lo, hi
