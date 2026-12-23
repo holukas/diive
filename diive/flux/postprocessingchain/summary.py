@@ -2,13 +2,22 @@
 POSTPROCESSINGCHAIN.SUMMARY: SHORT SUMMARY PER LEVEL
 ====================================================
 
-Short summary of each level of a chain run, from its run record only.
+Short summary of each level of a chain run, the main results of a run and the
+main changes between two runs, from the run records only.
 
 Part of the diive library: https://github.com/holukas/diive
 """
 from __future__ import annotations
 
-from diive.flux.postprocessingchain.record import _GAPFILL_NAMES, _OUTLIER_NAMES
+from statistics import median
+
+from diive.flux.postprocessingchain.record import (
+    _GAPFILL_NAMES,
+    _OUTLIER_NAMES,
+    _change_text,
+    compare_records,
+    read_records,
+)
 
 _VARIANT_NAMES = {'nt_of': 'nighttime ONEFlux', 'nt_rp': 'nighttime REddyProc',
                   'nt_dv': 'nighttime diive', 'dt_of': 'daytime ONEFlux',
@@ -348,6 +357,44 @@ def level_summary(record: dict) -> list[tuple[str, str]]:
     return out
 
 
+#: Short name of each level.
+LEVEL_NAMES = {'L2': 'quality tests', 'L3.1': 'storage term', 'L3.2': 'outliers',
+               'L3.3': 'u* filter', 'L4.1': 'gap-filling', 'L4.2': 'partitioning'}
+
+
+def level_line(data, level: str) -> str:
+    """The result of a level, for the one line per level of a run.
+
+    Args:
+        data: The ``FluxLevelData`` after the level.
+        level: The level, for example ``'L3.3'``.
+
+    Returns:
+        For example ``'8781 kept'``. The numbers are records of the flux. After
+        Level 3.3 there is one number per u* scenario, without the 40 versions
+        for the REF.
+    """
+    levels = data.levels
+    if level in ('L2', 'L3.1', 'L3.2'):
+        kept = getattr(levels, f"filteredseries_level{level[1:].replace('.', '')}_qcf").count()
+        text = f"{kept} kept"
+        if level == 'L2':
+            text = f"{kept} of {data.fpc_df[data.meta.fluxcol].count()} records kept"
+    elif level == 'L3.3':
+        kept = levels.filteredseries_level33_qcf
+        scenarios = levels.ustar_scenarios
+        labels = [k for k in getattr(scenarios, 'main_labels', None) or kept if k in kept]
+        text = ', '.join(f"{k} {kept[k].count()}" for k in labels) + ' kept'
+    elif level == 'L4.1':
+        main = data.main_gapfill_method()
+        methods = [main, *(m for m in levels.level41_methods() if m != main)]
+        text = ', '.join(_GAPFILL_NAMES.get(m, m) for m in methods)
+    else:
+        text = ', '.join(name for v, name in _VARIANT_NAMES.items()
+                         if getattr(levels, f'level42_{v}', None))
+    return text
+
+
 def format_summary(records: dict) -> str:
     """Console text of the level summaries of all fluxes, one block per flux.
 
@@ -371,3 +418,261 @@ def format_summary(records: dict) -> str:
             lines.append("  * Incomplete year or missing records.")
         blocks.append('\n'.join(lines))
     return '\n\n'.join(blocks)
+
+
+def _columns(rows: list) -> list[str]:
+    """Rows of cells as lines with aligned columns."""
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    return ['  '.join(f"{cell:<{w}}" for cell, w in zip(row, widths, strict=True)).rstrip()
+            for row in rows]
+
+
+_INCOMPLETE = "* Incomplete year or missing records. This is not an annual sum."
+
+
+def _basis(b: dict) -> str:
+    """The results that the median and the range of a budget are from."""
+    levels = b.get('levels') or {}
+    scenarios, variants = levels.get('ustar') or [], levels.get('partitioning') or []
+    parts = [f"{len(v)} {name}" for v, name in ((scenarios, 'u* scenarios'),
+                                                (variants, 'partitioning variants')) if len(v) > 1]
+    text = f"median (range) of {' and '.join(parts)}" if parts else ''
+    if len(scenarios) == 1:
+        text += (', ' if text else '') + f"u* scenario {scenarios[0]}"
+    return text
+
+
+def _share_range(counts: list, total: int) -> str:
+    """Median share of ``total`` and the range, for the counts of the u* scenarios."""
+    text = f"{median(counts) / total:.1%}"
+    if min(counts) != max(counts):
+        text += f" ({min(counts) / total:.1%} to {max(counts) / total:.1%})"
+    return text
+
+
+def _sums_rows(budget: dict) -> list[list[str]]:
+    """The sums per year of all variables of a budget, with a header row."""
+    years = dict.fromkeys(y for b in budget.values() for y in b.get('years') or {})
+    rows = [['Year', *(f"{var} ({b.get('units')})" for var, b in budget.items())]]
+    for year in years:
+        values = [(b.get('years') or {}).get(year) or {} for b in budget.values()]
+        row = [year + ('' if all(y.get('complete', True) for y in values) else ' *')]
+        for y in values:
+            cell = _sum(y.get('median'))
+            if y.get('n', 1) > 1 and y.get('min') != y.get('max'):
+                cell += f" ({_sum(y.get('min'))} to {_sum(y.get('max'))})"
+            row.append(cell)
+        rows.append(row)
+    return rows
+
+
+def results_blocks(r: dict) -> list:
+    """The main results of one flux for the start of the report: the sums per
+    year and the records that each level kept.
+
+    Args:
+        r: Run record of one flux.
+
+    Returns:
+        Report blocks, see ``diive.flux.postprocessingchain.site``.
+    """
+    blocks = []
+    budget = r.get('budget') or {}
+    if budget:
+        rows = _sums_rows(budget)
+        by_basis = {}
+        for var, b in budget.items():
+            by_basis.setdefault(_basis(b), []).append(var)
+        basis = '; '.join(f"{', '.join(names)}: {text}" for text, names in by_basis.items() if text)
+        blocks += [('p', f"Sums per year ({basis})." if basis else 'Sums per year.'),
+                   ('grid', (rows[0], rows[1:]))]
+        if any(row[0].endswith('*') for row in rows[1:]):
+            blocks.append(('p', _INCOMPLETE))
+    elif 'L4.1' in (r.get('levels') or []):
+        outname = (r.get('site') or {}).get('outname')
+        blocks.append(('p', f"No sum per year. diive does not know the unit of {outname}."))
+    rec = r.get('records') or {}
+    total = rec.get('total')
+    rows = [['All records', str(total), '']]
+    measured = (r.get('quality_rejections') or {}).get('measured')
+    if measured is not None:
+        rows.append(['Measured', str(measured), _percent(measured, total)])
+    for level in r.get('levels') or []:
+        kept = rec.get(level)
+        name = f"After {level} ({LEVEL_NAMES[level]})"
+        if isinstance(kept, dict):
+            rows += [[f"{name}, {k}", str(kept[k]), _percent(kept[k], total)]
+                     for k in _main_labels(r) if kept.get(k) is not None]
+        elif kept is not None:
+            rows.append([name, str(kept), _percent(kept, total)])
+    blocks += [('p', 'Records with a flux value:'), ('grid', (['', 'Records', 'Share'], rows))]
+    return blocks
+
+
+def _percent(n: int, total: int | None) -> str:
+    return f"{n / total:.1%}" if total else ''
+
+
+def _flux_results(r: dict) -> list[str]:
+    """Sums per year and measured records of one flux. Before Level 4.1 the
+    records that the last level kept."""
+    rec = r.get('records') or {}
+    total, kept = rec.get('total'), rec.get('L3.3') or {}
+    levels = r.get('levels') or []
+    last = levels[-1] if levels else None
+    if last not in ('L4.1', 'L4.2'):
+        if last == 'L3.3':
+            text = ', '.join(f"{k} {kept[k]}{_share(kept[k], total)}"
+                             for k in _main_labels(r) if k in kept)
+        else:
+            text = f"{rec.get(last)}{_share(rec.get(last), total)}"
+        return [f"Kept after {last}, of {_records(total)}: {text}."] if last else []
+
+    out = []
+    outname = (r.get('site') or {}).get('outname')
+    budget = r.get('budget') or {}
+    if budget:
+        by_basis = {}
+        for var, b in budget.items():
+            by_basis.setdefault(_basis(b), []).append(var)
+        out += [f"{', '.join(names)}: {basis}" for basis, names in by_basis.items() if basis]
+        out += _columns(_sums_rows(budget))
+    else:
+        out.append(f"No sum per year. diive does not know the unit of {outname}.")
+    # The same u* scenarios as for the sums
+    labels = ((budget.get(outname) or {}).get('levels') or {}).get('ustar') or _main_labels(r)
+    counts = [kept[k] for k in labels if kept.get(k) is not None]
+    if counts and total:
+        out.append(f"Measured records: {_share_range(counts, total)} of {_records(total)}.")
+    return out
+
+
+def format_results(records: dict, report=None, command: str | None = None, table=None,
+                   log=None) -> str:
+    """Console text at the end of a run: the main results per flux, the file
+    to open first and the next command.
+
+    After Level 4.1 the text gives the sum per year of the gap-filled flux,
+    and after Level 4.2 also of GPP and RECO. The value is the median over the
+    u* scenarios (and the partitioning variants), as in the report. The range
+    is in parentheses. A year with ``*`` is not complete. The measured records
+    are those that all tests and the u* filter kept, as a share of all records.
+    Before Level 4.1 the text gives the records that the last level kept.
+
+    Args:
+        records: ``{flux: record}``, as :func:`~diive.flux.postprocessingchain.record.read_records`
+            returns it.
+        report: Path of the report. ``None``: not shown.
+        command: The next command. ``None``: not shown.
+        table: Path of the CSV file with the results. ``None``: not shown.
+        log: Path of the log of the run. ``None``: not shown.
+
+    Returns:
+        Plain text, without Rich markup.
+    """
+    lines = ['Results']
+    for flux, record in records.items():
+        lines += [f"  {flux}", *(f"    {line}" for line in _flux_results(record))]
+    if any(not y.get('complete', True) for r in records.values()
+           for b in (r.get('budget') or {}).values() for y in (b.get('years') or {}).values()):
+        lines.append(f"  {_INCOMPLETE}")
+    if report is not None:
+        lines.append(f"Open first: {report}")
+    if table is not None:
+        lines.append(f"Results as a table: {table}")
+    if log is not None:
+        lines.append(f"Log of the run: {log}")
+    if command:
+        lines.append(f"Next: {command}")
+    return '\n'.join(lines)
+
+
+# Parts of the run record that the user or the computer gives, in the order of format_diff.
+_GIVEN = ('record', 'preset', 'config', 'roles', 'site', 'decisions', 'inputs', 'software')
+
+
+def _given_text(c) -> str | None:
+    """A change of a setting, an input file or a version as text. None for a
+    change of a result."""
+    part, _, name = c.key.partition('.')
+    if part not in _GIVEN:
+        return None
+    where = 'only in the new run' if c.old is None else 'only in the old run'
+    if part == 'record':
+        return where
+    if part == 'inputs':
+        return f"input {name}: " + (where if None in (c.old, c.new) else 'content changed')
+    if part == 'decisions':
+        old, new = ([{k: v for k, v in d.items() if k != 'n_records'} for d in value or []]
+                    for value in (c.old, c.new))
+        # The number of records that a decision changed is a result
+        return None if old == new else f"decisions changed ({len(old)} -> {len(new)})"
+    return _change_text(c)
+
+
+def _sum_changes(old: dict, new: dict) -> tuple[list, bool]:
+    """Table rows of the sums per year that changed, and if one of them is
+    from an incomplete year."""
+    rows, incomplete = [], False
+    for flux in [f for f in old if f in new]:
+        a, b = old[flux].get('budget') or {}, new[flux].get('budget') or {}
+        for var in dict.fromkeys([*a, *b]):
+            ya, yb = ((x.get(var) or {}).get('years') or {} for x in (a, b))
+            for year in sorted({*ya, *yb}):
+                before, after = ((y.get(year) or {}) for y in (ya, yb))
+                v, w = before.get('median'), after.get('median')
+                if v == w:
+                    continue
+                part = not (before.get('complete', True) and after.get('complete', True))
+                incomplete |= part
+                change = ['-', '-']
+                if v is not None and w is not None:
+                    change = [f"{w - v:+,.2f}", f"{(w - v) / abs(v):+.1%}" if v else '-']
+                rows.append([flux, var, year + (' *' if part else ''),
+                             (b.get(var) or a.get(var)).get('units') or '', _sum(v), _sum(w),
+                             *change])
+    return rows, incomplete
+
+
+def format_diff(old, new) -> str:
+    """The main changes between two runs: the changed settings, input files and
+    software versions, then the sums per year that changed (the median over the
+    u* scenarios, as in the report), then the number of other changes.
+
+    :func:`~diive.flux.postprocessingchain.record.format_changes` gives each change.
+
+    Args:
+        old: First run, as for :func:`~diive.flux.postprocessingchain.record.read_records`.
+        new: Second run.
+
+    Returns:
+        Plain text, without Rich markup. ``No changes.`` for equal runs.
+    """
+    old, new = read_records(old), read_records(new)
+    changes = compare_records(old, new)
+    if not changes:
+        return 'No changes.'
+    given = {}  # text -> fluxes, because most input and version changes are for all fluxes
+    texts = [(c, text) for c in changes if (text := _given_text(c)) is not None]
+    for c, text in sorted(texts, key=lambda x: _GIVEN.index(x[0].key.split('.')[0])):
+        given.setdefault(text, []).append(c.flux)
+    lines = ['Changed settings, input files and versions']
+    lines += [f"  {', '.join(fluxes)}  {text}" for text, fluxes in given.items()] or ['  None']
+
+    rows, incomplete = _sum_changes(old, new)
+    lines += ['', 'Changed sums per year (median of the u* scenarios)']
+    if rows:
+        head = ['Flux', 'Variable', 'Year', 'Unit', 'Old', 'New', 'Difference', 'Percent']
+        lines += [f"  {line}" for line in _columns([head, *rows])]
+        if incomplete:
+            lines.append(f"  {_INCOMPLETE}")
+    elif any(r.get('budget') for r in (*old.values(), *new.values())):
+        lines.append('  None')
+    else:
+        lines.append('  The runs have no sums per year. They need Level 4.1.')
+
+    n = len(changes) - len(texts) - len(rows)
+    if n:
+        lines += ['', f"{n} other change{'' if n == 1 else 's'}. Use --all to show "
+                      f"{'it' if n == 1 else 'them'}."]
+    return '\n'.join(lines)

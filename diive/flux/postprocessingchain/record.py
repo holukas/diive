@@ -1018,11 +1018,14 @@ def format_changes(changes: list[RecordChange]) -> str:
     """
     if not changes:
         return 'No changes.'
+    return '\n'.join(f"{c.flux}  {_change_text(c)}" for c in changes)
 
-    def show(value, key):
+
+def _change_text(c: RecordChange) -> str:
+    """``key: old -> new``, see :func:`format_changes`."""
+    def show(value):
         if value is None:
-            return 'default' if key.startswith('config.') else 'missing'
-        return value if key == 'record' else json.dumps(value, ensure_ascii=False)
+            return 'default' if c.key.startswith('config.') else 'missing'
+        return value if c.key == 'record' else json.dumps(value, ensure_ascii=False)
 
-    return '\n'.join(f"{c.flux}  {c.key}: {show(c.old, c.key)} -> {show(c.new, c.key)}"
-                     for c in changes)
+    return f"{c.key}: {show(c.old)} -> {show(c.new)}"
