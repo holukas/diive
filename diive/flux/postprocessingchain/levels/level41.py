@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Callable
 
 import pandas as pd
 
-from diive.core.utils.console import detail, info, rule, warn
+from diive.core.utils.console import detail, info, rule, status, warn
 from diive.flux.postprocessingchain.container import NIGHTTIME_COL, FluxLevelData
 from diive.flux.postprocessingchain.levels._rerun import (
     clear_ustar_reference,
@@ -37,6 +37,9 @@ if TYPE_CHECKING:
 
 
 _LEVEL41_IDSTR = 'L4.1'
+
+# For the status line of a run
+_METHOD_NAMES = {'rf': 'random forest', 'xgb': 'XGBoost', 'xgbwn': 'XGBoost wet nights'}
 
 
 def make_level41_engineer(
@@ -240,7 +243,8 @@ def run_level41_mds(
     fpc_df = data.fpc_df.copy()
     mds_results: dict = {}
 
-    for ustar_scen, ustar_flux in filteredseries_l33.items():
+    for i, (ustar_scen, ustar_flux) in enumerate(filteredseries_l33.items(), start=1):
+        status(f"MDS, scenario {i} of {len(filteredseries_l33)}")
         scen_df = data.full_df[list(dict.fromkeys([swin, ta, vpd, *qc_cols]))].copy()
         assert_aligned_index(scen_df, fpc_df[ustar_flux.name],
                              context=f"run_level41_mds[{ustar_scen!r}] scen_df build")
@@ -332,7 +336,9 @@ def _run_level41_ml(
     order = [middle] + [s for s in filteredseries_l33 if s != middle]
     instances = {}
     test_records = None
-    for ustar_scen in order:
+    name = _METHOD_NAMES.get(method_label, method_label)
+    for i, ustar_scen in enumerate(order, start=1):
+        status(f"{name}, preparing scenario {i} of {len(order)}")
         ustar_flux = filteredseries_l33[ustar_scen]
         assert_aligned_index(engineered, fpc_df[ustar_flux.name],
                              context=f"_run_level41_ml[{ustar_scen!r}] scen_df build")
@@ -367,7 +373,8 @@ def _run_level41_ml(
     if n_estimators_cv:
         _set_n_estimators_from_blocked_cv(instances, n_estimators_cv, verbose, middle=middle)
 
-    for ustar_scen, ustar_flux in filteredseries_l33.items():
+    for i, ustar_scen in enumerate(filteredseries_l33, start=1):
+        status(f"{name}, scenario {i} of {len(filteredseries_l33)}")
         instance = instances[ustar_scen]
         instance.fillgaps()
 

@@ -19,7 +19,15 @@ Verbosity constants (pass as ``verbose=`` to any helper):
 Part of the diive library: https://github.com/holukas/diive
 """
 
+import contextlib
+import io
+import threading
+import time
+import warnings
+from pathlib import Path
+
 from rich.console import Console
+from rich.text import Text
 
 try:  # reuse Rich's own check so diive renders the way Rich decides to
     from rich.console import _is_jupyter
@@ -66,21 +74,238 @@ class _TeeConsole(Console):
                 pass  # a broken sink must not break library output
 
     def print(self, *args, **kwargs) -> None:
-        """Print and forward the call to every registered mirror."""
-        super().print(*args, **kwargs)
+        """Print and forward the call to every registered mirror. During a
+        :func:`quiet_console` block the text goes to the log of the block."""
+        if _quiet is None:
+            super().print(*args, **kwargs)
+        else:
+            _quiet.print(super().print, args, kwargs)
         self._forward("print", args, kwargs)
 
     def log(self, *args, **kwargs) -> None:
         """Log and forward the call to every registered mirror."""
         # `log` writes directly (it does not route through `self.print`), so it
         # must forward to mirrors itself.
-        super().log(*args, **kwargs)
+        if _quiet is None:
+            super().log(*args, **kwargs)
+        else:
+            _quiet.print(super().log, args, kwargs, method="log")
         self._forward("log", args, kwargs)
 
     # NOTE: no `rule` override. Rich's `Console.rule()` renders via `self.print`,
     # which is already overridden to forward — overriding `rule` too would
     # forward each rule to mirrors twice (once as the Rule renderable via print,
     # once again here).
+
+
+#: Folder of the diive package, to tell its Python warnings from those of other packages.
+_PACKAGE = Path(__file__).resolve().parents[2]
+
+
+class QuietLog:
+    """Where the console text goes during a :func:`quiet_console` block.
+
+    All text goes to a log. The console shows only warnings, errors, the text
+    from :func:`show` and the status line. Use :func:`quiet_console` to make one.
+    """
+
+    #: Characters per line of the log.
+    WIDTH = 160
+    #: Least number of seconds between two status lines where a line cannot be
+    #: written over (a file, a pipe, a notebook).
+    EVERY = 30.0
+
+    def __init__(self, verbose: bool = False, hold: bool = False):
+        self.verbose = verbose
+        self.hold = hold
+        self.held = []  # the warnings that were not shown because of hold
+        self.showing = False
+        self._file = io.StringIO()
+        self._log = self._console(self._file)
+        self._lock = threading.RLock()
+        self._status = None  # (text, start time)
+        self._detail = ''
+        self._width = 0  # characters of the status line on the screen
+        self._last = 0.0
+        self._stop = None
+
+    def _console(self, file) -> Console:
+        return Console(file=file, width=self.WIDTH, highlight=False, color_system=None,
+                       force_terminal=False, force_jupyter=False, legacy_windows=False)
+
+    def open(self, path) -> None:
+        """Write the log to ``path`` from now on, with the text so far. A file
+        that cannot be written gives a warning, and the log stays in memory."""
+        try:
+            file = open(path, 'w', encoding='utf-8')
+        except OSError as err:
+            warn(f"The log cannot be written ({err}).")
+            return
+        with self._lock:
+            file.write(self._file.getvalue())
+            file.flush()
+            self._file = file
+            self._log = self._console(file)
+
+    def text(self) -> str:
+        """The log, as long as it is not in a file."""
+        return self._file.getvalue() if isinstance(self._file, io.StringIO) else ''
+
+    def print(self, output, args, kwargs, method: str = 'print') -> None:
+        """Write to the log, and with ``output`` to the console if the text is shown."""
+        with self._lock:
+            try:
+                getattr(self._log, method)(*args, **kwargs)
+                self._file.flush()
+            except (OSError, ValueError):
+                pass  # a full disk must not stop the run
+            if self.showing or self.verbose:
+                self._clear()
+                output(*args, **kwargs)
+                self._draw()
+
+    @contextlib.contextmanager
+    def shown(self):
+        """The text of the block goes to the console too."""
+        before, self.showing = self.showing, True
+        try:
+            yield
+        finally:
+            self.showing = before
+
+    # --- status line
+    def start(self, text: str) -> None:
+        """Show ``text`` with the time so far until :meth:`stop`. A terminal
+        writes the line again each second. Elsewhere there is one line about
+        every ``EVERY`` seconds, and none for a short step."""
+        self.stop()
+        if self.verbose:
+            return
+        self._status, self._detail = (text, time.monotonic()), ''
+        self._last = time.monotonic()
+        self._stop = threading.Event()
+        threading.Thread(target=self._tick, args=(self._stop,), daemon=True).start()
+        with self._lock:
+            self._draw()
+
+    def detail(self, text: str) -> None:
+        """What the current step does now, for the status line."""
+        with self._lock:
+            self._detail = text
+            self._draw()
+
+    def stop(self) -> None:
+        """Remove the status line."""
+        if self._stop is not None:
+            self._stop.set()
+        with self._lock:
+            self._clear()
+            self._status = self._stop = None
+
+    def _tick(self, stop) -> None:
+        while not stop.wait(1.0):
+            with self._lock:
+                if self._stop is stop:
+                    self._draw()
+
+    def _draw(self) -> None:
+        if self._status is None:
+            return
+        text, t0 = self._status
+        now = time.monotonic()
+        line = f"{text}  {self._detail + ', ' if self._detail else ''}{_elapsed(now - t0)} ..."
+        try:
+            if console.is_terminal and not console.is_dumb_terminal:
+                line = line[:max(console.width - 1, 1)]
+                console.file.write('\r' + line.ljust(self._width))
+                console.file.flush()
+                self._width = len(line)
+            elif now - self._last >= self.EVERY:
+                self._last = now
+                console.file.write(line + '\n')
+                console.file.flush()
+        except (OSError, ValueError):
+            pass  # the console is closed
+
+    def _clear(self) -> None:
+        if self._width:
+            try:
+                console.file.write('\r' + ' ' * self._width + '\r')
+                console.file.flush()
+            except (OSError, ValueError):
+                pass
+            self._width = 0
+
+    def warning(self, message, category, filename, lineno, file=None, line=None) -> None:
+        """``warnings.showwarning`` of the block. The user sees the warnings of
+        diive. The warnings of other packages go to the log only."""
+        text = f"{category.__name__}: {message} ({filename}:{lineno})"
+        with self._lock:
+            self._log.print(text, markup=False)
+        ours = _PACKAGE in Path(filename).resolve().parents
+        if ours and issubclass(category, (UserWarning, FutureWarning)) and not self.verbose:
+            from rich.markup import escape
+            warn(escape(str(message)))
+        elif self.verbose:
+            with self.shown():
+                console.print(text, markup=False)
+
+    def close(self) -> None:
+        """Stop the status line and close the log file."""
+        self.stop()
+        if not isinstance(self._file, io.StringIO):
+            self._file.close()
+
+
+#: The active :func:`quiet_console` block.
+_quiet: QuietLog | None = None
+
+
+@contextlib.contextmanager
+def quiet_console(verbose: bool = False, hold: bool = False):
+    """Keep the console short: all text goes to a log, and the console shows
+    only warnings, errors and the text from :func:`show`.
+
+    Mirrors (:func:`add_console_sink`) still get all text. A block in another
+    block uses the log of the outer one.
+
+    Args:
+        verbose: Show all text on the console too.
+        hold: Collect the warnings in ``held`` of the log and do not show them,
+            for a caller that shows them itself.
+
+    Yields:
+        The :class:`QuietLog`. Its ``open(path)`` writes the log to a file.
+    """
+    global _quiet
+    if _quiet is not None:
+        yield _quiet
+        return
+    log = QuietLog(verbose=verbose, hold=hold)
+    _quiet = log
+    try:
+        with warnings.catch_warnings():
+            warnings.showwarning = log.warning
+            yield log
+    finally:
+        log.stop()
+        _quiet = None
+        log.close()
+
+
+def show(text: str) -> None:
+    """Print plain text that a :func:`quiet_console` block shows. Outside a
+    block the same as ``console.print``. The text is not wrapped, so a path or
+    a command in it can be copied."""
+    with _quiet.shown() if _quiet is not None else contextlib.nullcontext():
+        console.print(text, markup=False, highlight=False, soft_wrap=True)
+
+
+def status(text: str) -> None:
+    """Say what a long step does now, for example ``'XGBoost, scenario 2 of 3'``.
+    Shown in the status line of a :func:`quiet_console` block, else nothing."""
+    if _quiet is not None:
+        _quiet.detail(text)
 
 
 #: Width the shared console renders at inside Jupyter. Terminals auto-detect
@@ -206,18 +431,30 @@ def success(msg: str, *, verbose: int | bool | None = None,
         console.print(f"  [green]v[/green] {msg}")
 
 
+def _print_shown(text: str, hold: str | None = None) -> None:
+    """Print a warning or an error, also in a :func:`quiet_console` block."""
+    if _quiet is None:
+        console.print(text)
+    elif hold is not None and _quiet.hold and not _quiet.verbose:
+        _quiet.held.append(Text.from_markup(hold).plain)
+        console.print(text)  # to the log only
+    else:
+        with _quiet.shown():
+            console.print(text, soft_wrap=True)
+
+
 def warn(msg: str, *, verbose: int | bool | None = None,
          min_level: int = VERBOSE_ERROR) -> None:
     """Print a warning line (yellow exclamation)."""
     if _vlevel(verbose) >= min_level:
-        console.print(f"  [yellow]![/yellow] {msg}")
+        _print_shown(f"  [yellow]![/yellow] {msg}", hold=msg)
 
 
 def error(msg: str, *, verbose: int | bool | None = None,
           min_level: int = VERBOSE_ERROR) -> None:
     """Print an error line (bold red cross)."""
     if _vlevel(verbose) >= min_level:
-        console.print(f"  [bold red]x[/bold red] {msg}")
+        _print_shown(f"  [bold red]x[/bold red] {msg}")
 
 
 def detail(msg: str, *, verbose: int | bool | None = None,
@@ -277,7 +514,6 @@ class Progress:
             every: Least number of seconds between two step lines.
             min_level: Least verbosity at which the lines appear.
         """
-        import time
         self._clock = time.monotonic
         self.label = label
         self.total = total

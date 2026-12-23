@@ -55,7 +55,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
-from diive.core.utils.console import rule
+from diive.core.utils.console import rule, status
 from diive.flux.postprocessingchain.container import FluxLevelData
 from diive.flux.postprocessingchain.levels._rerun import (
     clear_partitioning_reference,
@@ -224,7 +224,8 @@ def _run_level42(
         instances = run_instances(dict(filteredseries_l33))
     else:
         instances = {}
-        for scen, nee_meas in filteredseries_l33.items():
+        for i, (scen, nee_meas) in enumerate(filteredseries_l33.items(), start=1):
+            status(f"scenario {i} of {len(filteredseries_l33)}")
             instance = make_instance(scen, nee_meas, nee_f_by_scen.get(scen))
             instance.run()
             instances[scen] = instance
