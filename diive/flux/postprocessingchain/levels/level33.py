@@ -34,7 +34,7 @@ from diive.flux.postprocessingchain.levels._rerun import (
     cascade_reset,
     record_added_columns,
 )
-from diive.flux.lowres.common import is_energy_flux
+from diive.flux.lowres.common import is_co2_flux, is_energy_flux
 from diive.flux.lowres.ustarthreshold import (
     FlagMultipleConstantUstarThresholds,
     FlagMultipleVariableUstarThresholds,
@@ -586,7 +586,9 @@ def run_level33_ustar_detection(
             percentile (e.g. too little nighttime data).
         ValueError: If ``mode`` is not ``'cut'`` or ``'vut'``, the thresholds
             do not fit ``mode``, ``ta_col`` / ``swin_col`` are missing for the
-            detection, or ``detection_kwargs`` holds a key set by this function.
+            detection, ``detection_kwargs`` holds a key set by this function,
+            or the detection is for another flux than CO2. CH4 and N2O fluxes
+            use the thresholds of the CO2 flux.
     """
     import warnings
 
@@ -630,6 +632,10 @@ def run_level33_ustar_detection(
         source = 'given'
         rule("Level 3.3: USTAR filtering with given thresholds", verbose=verbose)
     else:
+        if not is_co2_flux(data.meta.fluxcol):
+            raise ValueError(f"The u* detection is only for a CO2 flux, not for "
+                             f"{data.meta.fluxcol!r}. For CH4 and N2O fluxes, pass the thresholds "
+                             f"of the CO2 flux as thresholds=.")
         if not ta_col or not swin_col:
             raise ValueError("The u* detection needs ta_col and swin_col. To apply known "
                              "thresholds without detection, pass thresholds=.")

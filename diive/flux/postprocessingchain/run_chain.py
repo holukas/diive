@@ -99,6 +99,19 @@ _CONFIG_FIELDS_BY_LEVEL: dict[str, tuple[str, ...]] = {
 }
 
 
+class MissingFieldsError(ValueError):
+    """``FluxConfig`` fields that the enabled features need are not set.
+
+    ``missing`` lists them, each with the reason. ``config`` is the config after
+    the preset and the roles.
+    """
+
+    def __init__(self, text: str, missing: list, config: FluxConfig):
+        super().__init__(text)
+        self.missing = tuple(missing)
+        self.config = config
+
+
 def config_fields_by_level() -> dict[str, tuple[str, ...]]:
     """The ``FluxConfig`` fields of each level of the chain.
 
@@ -375,13 +388,18 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
         _missing.append("ustar_swin_col (ustar_nighttime_only=True)")
     _invalid = _invalid_values(config, stop)
     if _ustar_runs and _filters_ustar(config):
-        from diive.flux.lowres.common import is_energy_flux
+        from diive.flux.lowres.common import is_co2_flux, is_energy_flux
         if is_energy_flux(data.meta.fluxbasevar):
             # Check here, not after L2 to L3.2 have run.
             _invalid.append(
                 f"ustar_thresholds: the u* filter is not for {config.fluxcol}, only for CO2, CH4 "
                 f"and N2O fluxes. Set ustar_thresholds = [0] and ustar_labels = [\"CUT_NONE\"], "
                 f"and do not set ustar_detection_mode. All records are then kept.")
+        elif config.ustar_detection_mode == 'bootstrap' and not is_co2_flux(config.fluxcol):
+            _invalid.append(
+                f"ustar_thresholds: diive detects u* thresholds only for a CO2 flux, not for "
+                f"{config.fluxcol}. Use the thresholds of the CO2 flux of the site. Set "
+                f"ustar_thresholds and ustar_labels to the values in the report of the CO2 flux.")
     if _invalid:
         raise ValueError("FluxConfig has invalid value(s):\n"
                          + "\n".join(f"  - {m}" for m in _invalid))
@@ -450,7 +468,7 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
             _missing.append("partition_gapfill_method='mds' (partition_reference=True: "
                             "only MDS fills the 40 REF versions the nighttime method needs)")
     if _missing:
-        raise ValueError(
+        raise MissingFieldsError(
             "FluxConfig is missing field(s) required by the enabled features:\n"
             + "\n".join(f"  - {m}" for m in _missing)
             + "\nEither set them on the FluxConfig, declare the driver roles in "
@@ -458,8 +476,8 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
               "(gapfill_main) or disable the matching extra method "
               "(gapfill_mds=False / gapfill_rf=False / gapfill_xgb=False). "
               "L3.2 cannot be disabled from run_chain — use the composable "
-              "per-level API if you genuinely need to skip outlier removal."
-        )
+              "per-level API if you genuinely need to skip outlier removal.",
+            _missing, config)
 
     # Resolve effective Level-2 test settings.
     #   - ``level2_test_settings is None``  -> use the chain defaults
@@ -560,10 +578,17 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
             _part_misses[f"partition_nee_sd={config.partition_nee_sd!r}"] = None
     _column_misses.extend(_part_misses)
     if _column_misses:
+        from diive.core.utils.names import did_you_mean
+        from diive.flux.postprocessingchain.roles import columns_hint
+        columns = data.full_df.columns
+        # The first text in quotes of each entry is the column
+        hints = [did_you_mean(m.split("'")[1], columns) if "'" in m else ''
+                 for m in _column_misses]
         raise KeyError(
             "FluxConfig references column(s) not present in data.full_df:\n"
-            + "\n".join(f"  - {m}" for m in _column_misses)
-            + f"\nAvailable columns: {list(data.full_df.columns)}"
+            + "\n".join(f"  - {m}" + (f". {h}" if h else '')
+                        for m, h in zip(_column_misses, hints, strict=True))
+            + f"\n{columns_hint(columns)}"
         )
 
     # Warn when a single threshold is passed without an explicit label —

@@ -27,7 +27,9 @@ sets the other u* fields. Thus, the given thresholds must fit the preset:
 * ``'oneflux-1.3.7'`` applies VUT and selects the REF, so it needs thresholds
   per year that include the 40 ONEFlux REF percentiles.
 
-For a list of thresholds with a VUT preset, ``run_chain`` raises an error.
+For a list of thresholds with a VUT preset, ``run_chain`` raises an error. The
+exception is a water or heat flux such as LE with ``ustar_thresholds=[0]``: the
+u* filter is not for this flux, and the preset sets no u* field.
 
 Each preset names the parity harnesses (folders in
 ``diive-data/references/``, outside the repository) that check its methods
@@ -155,9 +157,37 @@ def get_preset(name: str) -> ChainPreset:
     """Return the preset ``name``. Raises ``ValueError`` for an unknown name."""
     try:
         return PRESETS[name]
-    except KeyError:
-        raise ValueError(f"Unknown preset {name!r}. Available presets: "
-                         f"{list(PRESETS)}.") from None
+    except (KeyError, TypeError):  # TypeError: a list, for example
+        from diive.core.utils.names import did_you_mean
+        raise ValueError(f"Unknown preset {name!r}. "
+                         f"{did_you_mean(str(name), PRESETS)}") from None
+
+
+def with_ustar_lines(fluxcol: str, table: Mapping) -> dict:
+    """A ``[flux.*]`` table with the settings for no u* filter, if the flux is
+    a water or heat flux and the table has no ``ustar_*`` key.
+
+    The u* filter is only for CO2, CH4 and N2O fluxes. For another flux, such as
+    ``LE``, the table gets ``ustar_thresholds = [0]`` and ``ustar_labels =
+    ["CUT_NONE"]``. All other tables stay as they are.
+    """
+    from diive.flux.lowres.common import fluxbasevars_fluxnetfile, is_energy_flux
+    table = dict(table)
+    if (is_energy_flux(fluxbasevars_fluxnetfile.get(fluxcol, ''))
+            and not any(str(key).startswith('ustar_') for key in table)):
+        table.update(ustar_thresholds=[0], ustar_labels=['CUT_NONE'])
+    return table
+
+
+def no_ustar_filter(config: FluxConfig) -> bool:
+    """True for a water or heat flux whose given u* thresholds (a list) are
+    all 0. Level 3.3 then keeps all records."""
+    from diive.flux.lowres.common import fluxbasevars_fluxnetfile, is_energy_flux
+    thresholds = config.ustar_thresholds
+    return (is_energy_flux(fluxbasevars_fluxnetfile.get(config.fluxcol, ''))
+            and config.ustar_detection_mode == 'constant'
+            and isinstance(thresholds, (list, tuple)) and len(thresholds) > 0
+            and all(v == 0 for v in thresholds))
 
 
 def preset_fields(preset: str, fluxcol: str) -> dict:
@@ -195,6 +225,9 @@ def preset_overrides(config: FluxConfig, preset: str, keep=()) -> dict:
     does not detect them. The preset still sets all other fields, also the
     other u* fields.
 
+    For a water or heat flux with the threshold 0 (no u* filter, see
+    :func:`no_ustar_filter`), the preset sets no u* field.
+
     Args:
         config: Configuration to apply the preset to.
         preset: Preset name, see :data:`PRESETS`.
@@ -209,6 +242,9 @@ def preset_overrides(config: FluxConfig, preset: str, keep=()) -> dict:
     # Given thresholds are a decision of the user: do not replace them with
     # detected thresholds.
     user_fields = set(keep) | ({'ustar_detection_mode'} if config.ustar_thresholds else set())
+    if no_ustar_filter(config):
+        # VUT and the REF need thresholds per year, which make no sense without a filter
+        user_fields |= {name for name in defaults if name.startswith('ustar_')}
     return {name: value for name, value in preset_fields(preset, config.fluxcol).items()
             if name not in user_fields and getattr(config, name) == defaults[name]}
 

@@ -36,6 +36,24 @@ class TestPartitioningOnlyCO2(unittest.TestCase):
             self.assertFalse(le.partition_reference)
             self.assertEqual(le.gapfill_main, PRESETS[preset].fields['gapfill_main'])
 
+    def test_no_ustar_detection_for_ch4(self):
+        """CH4 and N2O fluxes use the u* thresholds of the CO2 flux."""
+        from diive.flux.postprocessingchain import run_chain, run_level33_ustar_detection
+        from diive.flux.postprocessingchain.run_chain import prepare_chain
+        df = _eddypro_input()
+        df['FCH4'], df['SCH4_SINGLE'] = df['FC'] * 0.01, 0.0
+        df['CH4_NR'], df['FCH4_SSITC_TEST'], df['FCH4_SCF'] = df['CO2_NR'], df['FC_SSITC_TEST'], df['FC_SCF']
+        df['CH4_VM97_TEST'] = df['CO2_VM97_TEST']
+        data = _start('FCH4', df)
+        kw = dict(fluxcol='FCH4', partition_method=None)
+        with self.assertRaisesRegex(ValueError, 'only for a CO2 flux, not for FCH4.*report of the CO2'):
+            prepare_chain(data, _config(**kw, ustar_detection_mode='bootstrap'))
+        given = _config(**kw, ustar_thresholds=[0.1], ustar_labels=['CUT_50'])
+        self.assertIn('L3.3', prepare_chain(data, given)['levels'])
+        done = run_chain(data, given, until='L3.2')
+        with self.assertRaisesRegex(ValueError, 'of the CO2 flux as thresholds='):
+            run_level33_ustar_detection(done, ta_col='TA_1_1_1', swin_col='SW_IN_1_1_1')
+
     def test_own_setting_is_an_error(self):
         from diive.flux.postprocessingchain.run_chain import prepare_chain
         le = dict(fluxcol='LE', ustar_thresholds=[0], ustar_labels=['CUT_NONE'])
