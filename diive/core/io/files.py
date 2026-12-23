@@ -17,7 +17,7 @@ from pandas import Series, DataFrame, read_parquet
 
 from diive.core.times.times import (TimestampSanitizer, validate_timestamp_naming, DetectFrequency,
                                     continuous_timestamp_freq)
-from diive.core.utils.console import info, detail
+from diive.core.utils.console import info, detail, warn
 
 #: Allowed names for a timestamp index in a diive parquet file.
 ALLOWED_TIMESTAMP_NAMES = ['TIMESTAMP_END', 'TIMESTAMP_MIDDLE', 'TIMESTAMP_START']
@@ -186,7 +186,8 @@ def load_parquet(filepath: str or Path, output_middle_timestamp: bool = True,
 
 def load_parquet_many(filepaths: list, output_middle_timestamp: bool = True,
                       sanitize_timestamp: bool = True,
-                      progress_callback: Optional[Callable[[str, int, int, object], None]] = None) -> DataFrame:
+                      progress_callback: Optional[Callable[[str, int, int, object], None]] = None,
+                      messages: Optional[list] = None) -> DataFrame:
     """Load several parquet files and merge them into one DataFrame.
 
     Each file is read with :func:`load_parquet` and merged with the running
@@ -211,10 +212,13 @@ def load_parquet_many(filepaths: list, output_middle_timestamp: bool = True,
             ``'reading'`` (before a file is read) or ``'done'`` (after it has
             been merged); ``done`` is the count of finished files and ``total``
             the number of files.
+        messages: Optional list that gets the text of each warning about
+            records that are in more than one file with other values.
 
     Returns:
         The merged DataFrame.
     """
+    from diive.core.io.filereader import overlap_message
     merged = None
     total = len(filepaths)
     for idx, filepath in enumerate(filepaths):
@@ -222,7 +226,15 @@ def load_parquet_many(filepaths: list, output_middle_timestamp: bool = True,
             progress_callback('reading', idx, total, filepath)
         df = load_parquet(filepath=filepath, output_middle_timestamp=output_middle_timestamp,
                           sanitize_timestamp=sanitize_timestamp)
-        merged = df if merged is None else merged.combine_first(df)
+        if merged is None:
+            merged = df
+        else:
+            message = overlap_message(merged, df, filepath)
+            if message:
+                warn(message)
+                if messages is not None:
+                    messages.append(message)
+            merged = merged.combine_first(df)
         if progress_callback:
             progress_callback('done', idx + 1, total, filepath)
     if sanitize_timestamp and merged is not None and merged.index.freq is None:

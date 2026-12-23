@@ -282,6 +282,9 @@ class MultiDataFileReader:
         self.filepaths = filepaths
         self.output_middle_timestamp = output_middle_timestamp
         self.progress_callback = progress_callback
+        #: Texts about records that were removed or are in more than one file
+        #: with other values. They are also shown as warnings.
+        self.messages_ = []
 
         # Collect data from all files listed in filepaths
         self._data_df, self._metadata_df = self._get_incoming_data()
@@ -315,9 +318,15 @@ class MultiDataFileReader:
             if self.progress_callback:
                 self.progress_callback('reading', idx, total, filepath)
             try:
-                incoming_data_df, incoming_metadata_df = \
-                    ReadFileType(filepath=filepath, filetypeconfig=self.filetypeconfig,
-                                 output_middle_timestamp=self.output_middle_timestamp).get_filedata()
+                reader = ReadFileType(filepath=filepath, filetypeconfig=self.filetypeconfig,
+                                      output_middle_timestamp=self.output_middle_timestamp)
+                incoming_data_df, incoming_metadata_df = reader.get_filedata()
+                self.messages_ += reader.messages_
+                if isinstance(data_df, DataFrame):
+                    message = overlap_message(data_df, incoming_data_df, filepath)
+                    if message:
+                        warn(message)
+                        self.messages_.append(message)
                 data_df, metadata_df = \
                     self._merge_with_existing(incoming_data_df=incoming_data_df, data_df=data_df,
                                               incoming_metadata_df=incoming_metadata_df, metadata_df=metadata_df)
@@ -349,6 +358,27 @@ class MultiDataFileReader:
         return data_df, metadata_df
 
 
+def overlap_message(existing: DataFrame, incoming: DataFrame, filepath) -> str | None:
+    """Text about records of ``incoming`` that have other values than the same
+    records in ``existing``. ``combine_first`` keeps the values of ``existing``.
+    None if there are no such records. Only numeric columns are compared.
+    """
+    index = existing.index.intersection(incoming.index)
+    if index.empty:
+        return None
+    cols = [c for c in incoming.select_dtypes('number').columns
+            if c in existing.columns and pd.api.types.is_numeric_dtype(existing[c])]
+    a, b = existing.loc[index, cols], incoming.loc[index, cols]
+    other = (a != b) & a.notna() & b.notna()
+    n = int(other.any(axis=1).sum())
+    if not n:
+        return None
+    names = [str(c) for c in other.columns[other.any()]]
+    shown = ', '.join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else '')
+    return (f"{Path(filepath).name}: {n} of its records are also in an earlier file, with "
+            f"other values ({shown}). The values of the earlier file are used.")
+
+
 class ReadFileType:
     """Read a single data file using the settings of a filetype configuration."""
 
@@ -378,6 +408,8 @@ class ReadFileType:
         self.filepath = Path(filepath)
         self.data_nrows = data_nrows
         self.output_middle_timestamp = output_middle_timestamp
+        #: Texts about records that were removed, also shown as warnings.
+        self.messages_ = []
 
         if filetype:
             # Read settins for specified filetype
@@ -414,6 +446,7 @@ class ReadFileType:
             compression=self.filetypeconfig['FILE']['COMPRESSION']
         )
         data_df, metadata_df = datafilereader.get_data()
+        self.messages_ = datafilereader.messages_
         return data_df, metadata_df
 
 
@@ -500,6 +533,8 @@ class DataFileReader:
         self.data_df = pd.DataFrame()
         self.metadata_df = pd.DataFrame()
         self.generated_missing_header_cols_list = []
+        #: Texts about records that were removed, also shown as warnings.
+        self.messages_ = []
 
         self._read()
 
@@ -536,9 +571,16 @@ class DataFileReader:
 
         # Sanitize timestamp
         if self.timestamp_idx_col:
-            self.data_df = TimestampSanitizer(data=self.data_df,
-                                              output_middle_timestamp=self.output_middle_timestamp,
-                                              nominal_freq=self.data_freq).get()
+            sanitizer = TimestampSanitizer(data=self.data_df,
+                                           output_middle_timestamp=self.output_middle_timestamp,
+                                           nominal_freq=self.data_freq)
+            self.data_df = sanitizer.get()
+            n_removed = sanitizer.get_status()['rows_removed_nat']
+            if n_removed:
+                message = (f"{self.filepath.name}: {n_removed} record(s) removed, because "
+                           f"their timestamp cannot be read.")
+                warn(message)
+                self.messages_.append(message)
 
         # Make data numeric
         self.data_df = convert_data_to_numeric(df=self.data_df)
