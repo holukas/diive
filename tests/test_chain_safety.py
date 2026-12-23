@@ -177,7 +177,7 @@ class TestUnfinishedRun(_SiteCase):
             return mock.patch('diive.flux.postprocessingchain.run_chain.run_chain_level', func)
 
         # An error in L2 keeps all saved levels
-        args = ('run', self._site(), '--out', out, '--until', 'L3.3', '--no-figures')
+        args = ('run', self._site(), '--out', out, '--until', 'L3.3', '--no-figures', '--fresh')
         with fail_at('L2'):
             self.assertEqual(self._cli(*args)[0], 1)
         self.assertEqual(_chain_files(out), files)
@@ -187,7 +187,7 @@ class TestUnfinishedRun(_SiteCase):
             code, text = self._cli(*args)
         self.assertEqual(code, 1)
         self.assertRegex(text, r'no memory left .*continue with: diive fluxchain run .*run\.diive '
-                               r'--level L3\.2 --until L3\.3')
+                               r'--until L3\.3(?! --fresh)')
         for command in (('summary', out), ('diff', out, out)):
             code, text = self._cli(*command)
             self.assertEqual(code, 0)
@@ -195,7 +195,7 @@ class TestUnfinishedRun(_SiteCase):
         self.assertIn('did not finish', read_result(out).unfinished)
 
         # The run continues as the message says
-        self._run('run.diive', level='L3.2', until='L3.3')
+        self._run('run.diive', until='L3.3')
         self.assertIsNone(read_result(out).unfinished)
         self.assertNotIn('did not finish', self._cli('summary', out)[1])
 

@@ -183,18 +183,20 @@ def check_site_file(site_file: str, fluxes: list[str] | None = None,
 
 
 def run_site_file(site_file: str, fluxes: list[str] | None = None,
-                  until: str | None = None) -> dict:
+                  until: str | None = None, fresh: bool = False) -> dict:
     """Run the chain from a site file, as ``diive fluxchain run``, and summarize the
-    result. Can take minutes to hours, depending on the data and settings.
+    result. Can take minutes, depending on the data and settings.
 
-    Each level is saved in the result folder. :func:`run_site_levels` can
-    then run a level again from the saved levels.
+    Each level is saved in the result folder. The next run uses the saved
+    levels that are up to date and runs only the levels that changed. With
+    ``fresh=True`` it runs all levels. :func:`run_site_levels` runs given levels
+    again.
 
     Returns:
         Dict with ``folder`` (the result folder) and the summary of
         :func:`read_results`.
     """
-    folder = _run_site(site_file, fluxes=fluxes, until=until)
+    folder = _run_site(site_file, fluxes=fluxes, until=until, fresh=fresh)
     return {'folder': str(folder), **read_results(str(folder))}
 
 
@@ -243,7 +245,9 @@ def run_site_levels(site_file: str, level: str, until: str | None = None,
     ran = set(CHAIN_LEVELS[first:last + 1])
     records = read_records(_record_path(str(folder)))
     if fluxes is not None:
-        records = {n: r for n, r in records.items() if n in fluxes}
+        from diive.flux.postprocessingchain.site import select_fluxes
+        names = select_fluxes(fluxes, records)
+        records = {n: r for n, r in records.items() if n in names}
     levels = {flux: {lv: text for lv, text in level_summary(record) if lv in ran}
               for flux, record in records.items()}
     shown = {flux: {**record, 'levels': [lv for lv in record.get('levels') or [] if lv in ran]}
@@ -270,11 +274,9 @@ def summarize_levels(folder: str, fluxes: list[str] | None = None) -> dict:
     if not records or not all(isinstance(r, dict) and 'levels' in r for r in records.values()):
         raise ValueError(f"{folder}: not a run record of diive fluxchain run.")
     if fluxes is not None:
-        unknown = [n for n in fluxes if n not in records]
-        if unknown:
-            raise ValueError(f"No record for flux {unknown} in {folder}. "
-                             f"Available: {list(records)}.")
-        records = {n: records[n] for n in fluxes}
+        from diive.flux.postprocessingchain.site import select_fluxes
+        records = {n: records[n] for n in
+                   select_fluxes(fluxes, records, f"{folder}: No record for flux")}
     return {'fluxes': {flux: dict(level_summary(r)) for flux, r in records.items()},
             'text': format_summary(records)}
 
@@ -304,7 +306,7 @@ def read_results(folder: str) -> dict:
 
 def diff_runs(old: str, new: str) -> str:
     """What changed between two runs (settings, versions, inputs, thresholds,
-    record counts, annual sums), as ``diive fluxchain diff``.
+    record counts, annual sums), as ``diive fluxchain diff --all``.
 
     Args:
         old: Result folder or ``record.json`` of the first run.
@@ -384,7 +386,9 @@ def _read(path: str, filetype: str | None):
         from diive.core.io.files import load_parquet
         return load_parquet(filepath=path)
     if filetype not in list_filetypes():
-        raise ValueError(f"Unknown filetype {filetype!r}. See list_filetypes.")
+        from diive.core.utils.names import did_you_mean
+        raise ValueError(f"Unknown filetype {filetype!r}. See list_filetypes. "
+                         f"{did_you_mean(filetype, list_filetypes())}")
     from diive.core.io.filereader import MultiDataFileReader
     return MultiDataFileReader(filepaths=[path], filetype=filetype).data_df
 

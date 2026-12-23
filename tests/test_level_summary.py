@@ -185,6 +185,151 @@ class TestLevelSummary(unittest.TestCase):
         self.assertIn('  L4.1  Main method: MDS', text)
         self.assertEqual(text.count('  L2    '), 2)
 
+    def test_format_results(self):
+        """The text at the end of a run: sums per year, measured records, report, command."""
+        from diive.flux.postprocessingchain.summary import format_results
+        text = format_results({'FC': self.rec41}, report='report.html', command='diive next')
+        n = self.rec41['records']
+        y = self.rec41['budget']['NEE']['years']['2021']
+        share = f"{n['L3.3']['CUT_50'] / n['total']:.1%}"
+        self.assertEqual(text.splitlines(), [
+            'Results', '  FC', '    NEE: u* scenario CUT_50', '    Year    NEE (gC m-2)',
+            f"    2021 *  {y['median']:,.2f}",
+            f"    Measured records: {share} of {n['total']} records.",
+            '  * Incomplete year or missing records. This is not an annual sum.',
+            'Open first: report.html', 'Next: diive next'])
+
+    def test_format_results_scenarios_and_partitioning(self):
+        """Median and range, GPP and RECO, complete years, on a record changed by hand."""
+        from diive.flux.postprocessingchain.summary import format_results
+        rec = copy.deepcopy(self.rec41)
+        rec['levels'].append('L4.2')
+        rec['records'].update({'total': 1000, 'L3.3': {'CUT_16': 600, 'CUT_50': 500, 'CUT_84': 300}})
+
+        def budget(second, median, n=3):
+            year = {'median': median, 'min': median - 10, 'max': median + 5, 'n': n, 'complete': True}
+            return {'units': 'gC m-2', 'years': {'2021': year},
+                    'levels': {'ustar': ['CUT_16', 'CUT_50', 'CUT_84'], **second}}
+
+        variants = {'partitioning': ['nt_dv', 'dt_dv']}
+        rec['budget'] = {'NEE': budget({'gapfilling': ['mds']}, -100.0),
+                         'GPP': budget(variants, 1400.0, 6), 'RECO': budget(variants, 1300.0, 6)}
+        text = format_results({'FC': rec})
+        self.assertIn('NEE: median (range) of 3 u* scenarios\n', text)
+        self.assertIn('GPP, RECO: median (range) of 3 u* scenarios and 2 partitioning variants', text)
+        self.assertRegex(text, r'2021 +-100\.00 \(-110\.00 to -95\.00\) +1,400\.00 '
+                               r'\(1,390\.00 to 1,405\.00\) +1,300\.00')
+        self.assertIn('Measured records: 50.0% (30.0% to 60.0%) of 1000 records.', text)
+        self.assertNotIn('*  ', text)
+        self.assertNotIn('Incomplete', text)
+        # A flux without a known unit has no sums
+        rec['budget'], rec['levels'] = {}, rec['levels'][:-1]
+        self.assertIn('No sum per year. diive does not know the unit of NEE.',
+                      format_results({'FC': rec}))
+
+    def test_format_results_before_gapfilling(self):
+        from diive.flux.postprocessingchain.summary import format_results
+        n = self.rec33['records']
+        text = format_results({'FC': self.rec33})
+        self.assertIn(f"Kept after L3.3, of {n['total']} records: CUT_50 {n['L3.3']['CUT_50']} (", text)
+        self.assertNotIn('Year', text)
+        rec = copy.deepcopy(self.rec33)
+        rec['levels'] = ['L2']
+        self.assertIn(f"Kept after L2, of {n['total']} records: {n['L2']} (", format_results({'FC': rec}))
+
+    def _cli(self, *args):
+        from diive.cli import main
+        from diive.core.utils import console
+        with console.console.capture() as capture:
+            code = main(['fluxchain', *map(str, args)])
+        return code, capture.get()
+
+    def test_run_ends_with_results(self):
+        """The results are the last text of a run. The next command continues or opens the viewer."""
+        site, out = self.tmp / 'CH-AWS.toml', self.tmp / 'my run.diive'
+        args = ('run', site, '--out', out, '--no-figures')
+        code, text = self._cli(*args, '--until', 'L3.3')
+        self.assertEqual(code, 0)
+        self.assertNotIn('Summary per level', text)
+        end = text[text.index('\nResults\n'):]
+        self.assertIn('Kept after L3.3', end)
+        self.assertIn(f"Open first: {out.resolve() / 'report.html'}\n", end)
+        self.assertRegex(end, r'Next: diive fluxchain run \S*CH-AWS\.toml --out "[^"]*my run\.diive"'
+                              r'\n')
+        code, text = self._cli(*args, '--level', 'L4.1')
+        self.assertEqual(code, 0)
+        self.assertRegex(text, r'Next: diive fluxchain view "[^"]*my run\.diive"\n')
+
+    def test_step_shows_the_results_once(self):
+        from unittest import mock
+        args = ('run', self.tmp / 'CH-AWS.toml', '--out', self.tmp / 'step.diive', '--no-figures',
+                '--step')
+        with mock.patch('builtins.input', side_effect=['c', 'q']):
+            code, text = self._cli(*args)
+        self.assertEqual(code, 0)
+        self.assertEqual(text.count('\nResults\n'), 1)
+        self.assertIn('Kept after L3.1', text[text.index('\nResults\n'):])
+        self.assertIn('Continue with:', text)
+        self.assertNotIn('Next:', text)  # one command to continue is enough
+        with mock.patch('builtins.input', side_effect=['c']):
+            text = self._cli(*args, '--until', 'L2')[1]
+        self.assertRegex(text, r'Next: diive fluxchain run \S*CH-AWS\.toml --out \S+\n')
+
+    def test_format_diff(self):
+        from diive.flux.postprocessingchain.record import compare_records
+        from diive.flux.postprocessingchain.summary import format_diff
+        old = {'FC': self.rec41, 'LE': copy.deepcopy(self.rec41)}
+        self.assertEqual(format_diff(old, copy.deepcopy(old)), 'No changes.')
+        new = copy.deepcopy(old)
+        for rec in new.values():
+            rec['software']['diive'] = 'x'
+        fc = new['FC']
+        fc['config']['ustar_thresholds'] = [0.12]
+        fc['records']['L3.3']['CUT_50'] -= 1
+        y = fc['budget']['NEE']['years']['2021']
+        before = y['median'] = 100.0
+        old['FC'] = copy.deepcopy(old['FC'])
+        old['FC']['budget']['NEE']['years']['2021']['median'] = before
+        y['median'] = 90.0
+        text = format_diff(old, new)
+        lines = text.splitlines()
+        self.assertEqual(lines[1], '  FC  config.ustar_thresholds: [0.1] -> [0.12]')
+        self.assertIn('  FC, LE  software.diive: ', lines[2])
+        self.assertRegex(text, r'FC +NEE +2021 \* +gC m-2 +100\.00 +90\.00 +-10\.00 +-10\.0%\n')
+        self.assertIn('This is not an annual sum.', text)
+        # config, 2 versions and the median are shown
+        self.assertIn(f"{len(compare_records(old, new)) - 4} other change", text)
+
+    def test_format_diff_inputs_decisions_and_fluxes(self):
+        from diive.flux.postprocessingchain.summary import format_diff
+        old, new = {'FC': copy.deepcopy(self.rec33)}, {'FC': copy.deepcopy(self.rec33)}
+        decision = {'variable': 'FC', 'action': 'remove', 'n_records': 5}
+        old['FC']['decisions'], new['FC']['decisions'] = [decision], [{**decision, 'n_records': 4}]
+        text = format_diff(old, new)
+        self.assertIn('versions\n  None\n', text)  # n_records is a result
+        self.assertIn('The runs have no sums per year.', text)
+        self.assertIn('1 other change. Use --all to show it.', text)
+        new['FC']['decisions'] = [decision, decision]
+        new['FC']['inputs'][0]['sha256'] = 'changed'
+        new['LE'] = self.rec33
+        text = format_diff(old, new)
+        self.assertIn('FC  decisions changed (1 -> 2)', text)
+        self.assertRegex(text, r'FC  input .*\.csv: content changed')
+        self.assertIn('LE  only in the new run', text)
+        self.assertNotIn('other change', text)
+
+    def test_cli_diff(self):
+        code, text = self._cli('diff', self.out41, self.out41)
+        self.assertEqual((code, text.strip()), (0, 'No changes.'))
+        code, text = self._cli('diff', self.out33, self.out41)
+        self.assertEqual(code, 0)
+        self.assertRegex(text, r'NEE +2021 \* +gC m-2 +- +-?[\d.]+ +- +-\n')
+        self.assertNotIn('gapfill_main: ', text)
+        code, text = self._cli('diff', self.out33, self.out41, '--all')
+        self.assertEqual(code, 0)
+        self.assertIn('FC  gapfill_main: missing -> "mds"', text)
+        self.assertEqual(self._cli('diff', self.out33, self.tmp / 'nope', '--all')[0], 1)
+
     def test_report_section(self):
         for name in ('report.md', 'report.html'):
             text = (self.out41 / name).read_text(encoding='utf-8')
