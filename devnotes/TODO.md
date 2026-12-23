@@ -15,10 +15,9 @@ Decided by the user on 2026-12-23. diive has three main parts for now:
 
 Order of the next steps:
 
-1. The reviewer points in 11.11 that can mislead a user about the results: the false extra year,
-   `changes.txt` after a partial run, the old `data.csv`.
-2. Manual decisions in the run viewer (11.12).
-3. Meteo files in another format next to EddyPro files (D1 in 11.11). The user decides the format of the
+1. Done 2026-12-23: the reviewer points in 11.11 that can mislead a user about the results (L513 to L518).
+2. Done 2026-12-24: manual decisions in the run viewer (11.12).
+3. Next: meteo files in another format next to EddyPro files (D1 in 11.11). The user decides the format of the
    site file first.
 
 Paused: new GUI tabs and extensions of the other tabs, also the ideas in bundle 2, and new functions of the
@@ -368,15 +367,14 @@ The order is a recommendation. Each step can be one session.
 
 - [x] Methods text for one year and the share of the test records: confirmed and fixed (L511, L512).
 - [x] Number of records that the spike test removes: confirmed and fixed (L510).
-- [ ] A decision on FC makes L2 of LE out of date, so `--step` with both fluxes cannot take it over.
-- [ ] An old `data.csv` stays next to a newer `data.parquet`. `export --level` also writes `data.csv`.
+- [x] A decision on FC makes L2 of LE out of date: confirmed and fixed (L516).
+- [x] An old `data.csv` next to a newer `data.parquet`, `export --level`: confirmed and fixed (L515).
 - [ ] Traceback for a console that cannot show a character of a path.
 - [ ] The report, `record.json` and `project.json` hold full local paths, with the user name of the
   computer.
-- [ ] The last records of an EddyPro year file make a false extra year (CH-HON: 2 records in 2026) with
-  a u* note and a partitioning warning.
-- [ ] `changes.txt` compares with the last partial run, so a changed setting can be missing in it.
-- [ ] The figure titles say "Cumulative NEE_L3.1" for the gap-filled NEE of L4.1.
+- [x] The false extra year: confirmed and fixed (L513).
+- [x] `changes.txt` after a partial run: confirmed and fixed (L514).
+- [x] The figure titles "Cumulative NEE_L3.1": confirmed and fixed (L517).
 
 **Loose ends**
 
@@ -397,7 +395,10 @@ temporary folder.
 
 ### 11.12 Manual decisions in the run viewer
 
-**Status:** open (2026-12-23), second step of the focus. For a scientist this is one task: see a bad period,
+**Status:** done 2026-12-24 (`gui/widgets/decision_panel.py`, `RunViewer.run_changed`). Shared with the
+review queue tab: the fields and the table of the decisions. Test:
+`test_gui.py::test_run_viewer_decisions`. Open: the review queue itself is only in the main window, and its re-run starts
+from L2 for each decision (`run_changed` would run less). The goal was: for a scientist this is one task: see a bad period,
 remove it, run again. Today it needs two places. The run viewer (`gui/runviewer.py`) edits the settings of
 the site file, and only the review queue tab of the main window (`gui/tabs/review.py`) writes the decision
 file. Goal: select a period in the plot of a level, give the reason, save the decision, and run again from

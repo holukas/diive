@@ -463,6 +463,15 @@ To change a setting of the `[flux.*]` table and run again:
 You cannot run a level again while an earlier level is out of date. Run from the earlier level
 first.
 
+To remove a bad period, click **Decisions** above the plot:
+
+1. Drag with the mouse over the period in the time series plot. For a driver, first select it in
+   **Variable**.
+2. Type the reason and click **Save decision**. The viewer writes the decision into the decision
+   file of the site.
+3. Click **Run again**. diive runs only the levels that need the decision, and the viewer compares
+   the new result with the result before.
+
 To use the other tools of diive on the data of a level, select the level and click **Open L3.2 in
 the GUI** (the button names the selected level). The main window of diive opens the input data
 with the columns of the levels up to the selected level. For example, L3.2 gives the flags of
@@ -564,7 +573,7 @@ diive fluxchain export CH-LAE/CH-LAE_fluxchain.diive --flux FC --level L4.1
 ```
 
 `--flux NAME` and `--level LEVEL` write only the level files of this flux or level, and set
-`--levels`. `data.csv` is always written. The command does not write the tables of the levels
+`--levels`. With `--level`, the command does not write `data.csv`. The command does not write the tables of the levels
 that are not on the timestamps of the data (for example the scores) and the trained models.
 
 (cli-settings-order)=
@@ -669,11 +678,11 @@ for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`, or into the folder of
 | `report.md`, `report.html` | The report: first the sums per year, the records per level and the cumulative sums of each flux. Then the changes since the earlier run, the input, a summary per level, the settings, a methods paragraph with references, and the annual sums with their range |
 | `run.log` | All text of the last run, also the text that the console does not show. After an error, it has the full Python error message. |
 | `figures/` | The figures of the report (annual budget and cumulative sums of each flux), as PNG files. `report.md` links them, `report.html` contains them. Not written with `--no-figures`. |
-| `changes.txt` | Only after a run into an existing result folder: the changes since the earlier run |
+| `changes.txt` | Only after a run into an existing result folder: the changes since the last run with the same levels |
 | `history/` | Only after a run into an existing result folder: the `record.json` and the report (`.md`, `.html`) of the earlier runs |
 | `chain/<flux>/` | The saved result of each level, for `--level` and `--step`. The input data of the levels are in `data.parquet`. |
 | `unfinished.json` | Only while a run is not finished, or after it stopped with an error: the level, the error and the command to continue |
-| `data.csv`, `chain_<flux>_<level>.csv` | Only after `diive fluxchain export`: the data as CSV files |
+| `data.csv`, `chain_<flux>_<level>.csv` | Only after `diive fluxchain export`: the data as CSV files. The next run that changes the results renames them to `*_old.csv`, because they have the data of the earlier run. |
 
 The file `report.html` contains its figures, so you can send this file alone.
 
@@ -695,7 +704,9 @@ times are in the time zone of the data. Write a date as `2024-07-03`, or with a 
 `2024-07-03 14:30`. diive refuses other forms such as `03.07.2024`. A date without a time covers the
 full day. A decision on a
 column also changes the columns that diive calculates from it: a column with a converted unit
-(`VPD_F_kPa` from `VPD_F`) and the columns in `[input.derived]`.
+(`VPD_F_kPa` from `VPD_F`) and the columns in `[input.derived]`. A decision on a flux with its own
+`[flux.*]` table applies only to that flux. It applies to another flux only if that flux uses the
+column, for example as a driver of the gap-filling.
 
 ```toml
 [[decision]]

@@ -70,7 +70,8 @@ Quality control and outliers:
   removes a period or sets it to a value, with variable, reason, author and date.
   `init_flux_data(decisions=...)` and the site file apply the decisions on every run. The flux
   removals run as the first Level 3.2 test. A decision on a column also changes the columns that
-  the chain calculates from it, for example VPD in kPa from VPD in hPa. Dates have the form
+  the chain calculates from it, for example VPD in kPa from VPD in hPa. In a site file, a decision on
+  a flux applies only to that flux. Dates have the form
   `2024-07-03`. Other forms such as `03.07.2024` are refused. A decision that matches no data gives
   a warning. The record, the methods text and the report list the decisions
   ([#465](https://github.com/holukas/diive/issues/465)).
@@ -261,6 +262,9 @@ Run viewer:
   site. You fill in its site file: site, input files, roles, and the fluxes with their settings by
   level. The viewer checks the file and shows each problem next to its value. Then it saves the
   file with its comments and runs it (`siteedit`).
+- **Manual decisions in the run viewer:** select a bad period of the flux or of a driver in the plot,
+  give a reason and save the decision into the decision file of the site. **Run again** runs only the
+  levels that need it.
 - **Change settings and run again:** the viewer shows the settings of the site file as they are
   now, and marks the settings and levels that changed after the run (`check_site()`). It saves
   changed values into the `[flux.*]` table of the site file and keeps its comments
@@ -420,6 +424,11 @@ Other:
 
 ### Fixed
 
+- **Reading files, empty timestamp:** one empty timestamp no longer makes the whole file unreadable.
+- **False extra year:** the last file of a year can hold the first records of the next year. Annual
+  budgets, the run record and the report no longer show less than one day of records as a year. The
+  records stay in the data.
+- **Cumulative plots:** the title and the axis of gap-filled fluxes show `NEE`, not `NEE_L3.1`.
 - **Reading files:** a warning gives the number of records that diive removes because their timestamp
   cannot be read, and the number of records that are in more than one file with other values. The data
   do not change.
