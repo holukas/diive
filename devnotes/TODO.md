@@ -17,8 +17,7 @@ Order of the next steps:
 
 1. Done 2026-12-23: the reviewer points in 11.11 that can mislead a user about the results (L513 to L518).
 2. Done 2026-12-24: manual decisions in the run viewer (11.12).
-3. Next: meteo files in another format next to EddyPro files (D1 in 11.11). The user decides the format of the
-   site file first.
+3. Done 2026-12-24: meteo files in another format next to EddyPro files (`[[input.source]]`, D1 in 11.11).
 
 Paused: new GUI tabs and extensions of the other tabs, also the ideas in bundle 2, and new functions of the
 MCP server. The existing tabs and the MCP server stay, and their bugs are fixed.
@@ -353,14 +352,14 @@ The order is a recommendation. Each step can be one session.
 
 **Step D: larger**
 
-- [ ] D1. Meteo files in another format next to EddyPro files, for example one `[[input.source]]` table
-  per format. Today only a CSV file in the EddyPro FLUXNET format works next to EddyPro files
-  (`TIMESTAMP_END` as YYYYMMDDhhmm, FLUXNET names). First step: put this in the docs.
+- [x] D1. Meteo files in another format next to EddyPro files: one `[[input.source]]` table per format
+  (`inputsource.py`), done 2026-12-24. Tests: `tests/test_input_source.py`.
+- [ ] D1 rest: `setup --data` accepts only files of one type, and the site setup of the viewer shows no
+  `[[input.source]]` tables (it uses them). Other time resolutions stop with an error.
 - [ ] D2. Variants of a run: `run SITE --variant NAME --set FC.outlier_sigma_daytime=4`.
 
 **Decide first (user)**
 
-- D1: format of the site file for more than one input format.
 - The commands keep `plan` as a second name of `check`. Drop it?
 
 **Reported by a reviewer, not checked yet.** Reproduce first, then add a finding:
@@ -370,8 +369,8 @@ The order is a recommendation. Each step can be one session.
 - [x] A decision on FC makes L2 of LE out of date: confirmed and fixed (L516).
 - [x] An old `data.csv` next to a newer `data.parquet`, `export --level`: confirmed and fixed (L515).
 - [ ] Traceback for a console that cannot show a character of a path.
-- [ ] The report, `record.json` and `project.json` hold full local paths, with the user name of the
-  computer.
+- [x] The report, `record.json` and `project.json` hold full local paths, with the user name of the
+  computer: fixed 2026-12-24 (`core/utils/paths.py`, `tests/test_shared_paths.py`).
 - [x] The false extra year: confirmed and fixed (L513).
 - [x] `changes.txt` after a partial run: confirmed and fixed (L514).
 - [x] The figure titles "Cumulative NEE_L3.1": confirmed and fixed (L517).

@@ -135,6 +135,10 @@ Flux chain setup and runs:
 - **Site file from the data:** `diive fluxchain setup --data "data/*.csv"` (`write_site_from_data()`)
   fills in the site file from the input files: file type, coordinates, UTC offset, drivers and
   fluxes. It marks what the files do not have.
+- **Result folders without personal paths:** the reports and records give the names of the input files,
+  not the user name or the folders of the computer.
+- **Input files in another format:** an `[[input.source]]` table in the site file adds the columns of
+  other files, for example meteo data as CSV or parquet, to the EddyPro files.
 - **List of the settings:** `diive fluxchain settings` (`settings_text()`) shows each setting of the
   `[flux.*]` tables with its value, default and meaning.
 - **Help for errors in the site file:** `check` and `run` show the problems of all tables at once,

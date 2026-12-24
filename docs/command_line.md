@@ -102,11 +102,11 @@ FLUXNET files of EddyPro (`*_fluxnet_*.csv`). Each value has a comment with its 
 
 The command shows the values and lists what is missing. A missing value or column has the word
 `MISSING` in the site file. The most frequent case is incoming shortwave radiation, because many
-EddyPro files do not have it. The u* detection, the gap-filling and the partitioning need it. Add a
-file with the measured radiation to `files` in `[input]`, and name the column in `[roles]`. If the
-input has the radiation under another name, only name the column. For a CSV file, use the same
-format as the EddyPro FLUXNET file: a column `TIMESTAMP_END` as YYYYMMDDhhmm and FLUXNET names, for
-example `SW_IN_1_1_1`. Without radiation, the chain runs only with `--until L3.2`.
+EddyPro files do not have it. The u* detection, the gap-filling and the partitioning need it. Add the
+file with the measured radiation as `[[input.source]]` (see
+[Add files in another format](#add-files-in-another-format)), and name the column in `[roles]`. If
+the input has the radiation under another name, only name the column. Without radiation, the chain
+runs only with `--until L3.2`.
 
 - Give a pattern in quotes, or more than one file. The paths are relative to the current folder.
   The site file has them relative to its own folder. With a pattern, the site file also finds the
@@ -116,7 +116,8 @@ example `SW_IN_1_1_1`. Without radiation, the chain runs only with `--until L3.2
   of this ID, for example `CH-LAE.toml`.
 - diive leaves the UTC offset empty if two offsets fit almost equally, for example with few records
   or with an offset such as +5:30.
-- All files must have the same file type. diive does not accept the full output of EddyPro
+- All files of `--data` must have the same file type. Add files in another format to the site file
+  after the setup, as `[[input.source]]`. diive does not accept the full output of EddyPro
   (`*_full_output_*`), because the chain needs the columns of the FLUXNET output.
 
 ### 2. Fill in the site file
@@ -163,6 +164,8 @@ The tables of the site file:
   `decisions` gives the decision file.
 - `[input.derived]` (optional): new columns from other columns, with
   `new = from * factor + offset`. Example: `VPD_kPa = { from = "VPD_EP", factor = 0.1 }`.
+- `[[input.source]]` (optional): files in another format, for example meteo data. See
+  [Add files in another format](#add-files-in-another-format).
 - `[init]` (optional): settings of the start of the chain, the optional arguments of
   `init_flux_data`. Example: `nighttime_threshold = 20`.
 - `[roles]` (optional): the columns of the drivers and their units. The chain needs u*
@@ -226,6 +229,46 @@ Without a `[flux.FC]` table, or to use other thresholds, give them:
 ustar_thresholds = [0.08, 0.12, 0.17]
 ustar_labels = ["CUT_16", "CUT_50", "CUT_84"]
 ```
+
+#### Add files in another format
+
+All files in `[input]` have the same file type. For files in another format, for example meteo data
+next to EddyPro files, add an `[[input.source]]` table with two brackets on each side. Use one table
+per format:
+
+```toml
+[[input.source]]
+files = ["meteo/meteo_*.csv"]    # glob patterns, relative to the site file
+timestamp = "TIMESTAMP"          # the time column
+timestamp_is = "end"             # start, middle or end of the averaging period
+
+[roles]
+convention = "fluxnet"
+sw_in = "SW_IN"                  # a column of the meteo files
+```
+
+| Key | Content |
+|---|---|
+| `files` | The files, as in `[input]`. |
+| `timestamp` | Name of the time column of a CSV file. Date and time in two columns: `["DATE", "TIME"]`. |
+| `timestamp_is` | The part of the averaging period that the timestamp gives: `"start"`, `"middle"` or `"end"`. |
+| `timestamp_format` | Necessary only if diive cannot read the timestamp. Example: `"%d.%m.%Y %H:%M"`. diive reads `2024-07-01 00:30`, `2024-07-01T00:30`, `2024-07-01 0030` and `202407010030`, also with seconds. |
+| `filetype` | A diive filetype or `"PARQUET"`, in place of the three `timestamp` keys. |
+| `columns` | The columns to use, for example `["SW_IN", "TA"]`. Without this key, diive uses all columns. |
+
+A CSV file has one row with the column names. A second row with the units is possible. The columns
+are separated by a comma, a semicolon or a tab. Numbers have a decimal point.
+
+Rules for the data:
+
+- The timestamps have the UTC offset of `[site]`. diive cannot find a wrong UTC offset or a wrong
+  `timestamp_is` in all cases.
+- The time resolution is the same as in `[input]`. diive does not calculate means.
+- The period stays the period of `[input]`. diive does not use records before or after it.
+- A column can be in one input only. If a column is in two inputs, diive stops and shows its name.
+  Select the columns with `columns`.
+
+`diive fluxchain check` shows how many records of `[input]` have values from each table.
 
 #### List the settings
 
@@ -593,7 +636,8 @@ file. With a folder that has no site file, **New site** starts in this folder.
    files as `diive fluxchain setup`. To change a site file that you have, click **Open site file**.
 2. In **Site**, type the latitude, the longitude and the UTC offset.
 3. In **Input**, click **Add files** and select the input files, or click **Add pattern** and
-   type a glob pattern. Select the filetype. The site setup reads the files and shows the number
+   type a glob pattern. Select the filetype. Write files in another format as `[[input.source]]` in
+   the site file with a text editor. The site setup reads the files and shows the number
    of records, the period and the number of columns.
 4. In **Roles**, select the column of each driver and its unit. With **Find the FLUXNET names**,
    a role without a column uses the FLUXNET name. **Found in the input** shows the column of each
@@ -685,6 +729,13 @@ for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`, or into the folder of
 | `data.csv`, `chain_<flux>_<level>.csv` | Only after `diive fluxchain export`: the data as CSV files. The next run that changes the results renames them to `*_old.csv`, because they have the data of the earlier run. |
 
 The file `report.html` contains its figures, so you can send this file alone.
+
+The result folder does not show the user name of your computer. The report and
+`record.json` give an input file relative to the folder of the site file, or only its name if it is
+in another folder. In `run.log`, `project.json` and the copies of the site file and the decision
+file, `~` replaces your home folder. These files can contain other folders, for example
+`D:/data`. You can also write `~/` in the paths of a site file. A result folder from an earlier
+version gets the new paths with the next run, but the files in `history/` do not change.
 
 A run into the result folder of an earlier run compares the new records with the old records.
 The changes go into `changes.txt` and into the report, after the results. The old `record.json` and the
