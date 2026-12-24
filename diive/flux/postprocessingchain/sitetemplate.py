@@ -14,20 +14,24 @@ names each placeholder that is still empty.
 :func:`write_site_from_data` (``diive fluxchain setup --data``) reads the input
 files and fills in the site file. Each value has a comment with its source. The
 values that are not in the files stay for you to fill in, with the word
-``MISSING`` in the comment.
+``MISSING`` in the comment. Files without fluxes, for example meteo data, go into
+``[[input.source]]`` tables (see ``setupsources.py``).
 
 Part of the diive library: https://github.com/holukas/diive
 """
 from __future__ import annotations
 
-import csv
 import glob
 import os
 import re
+import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from diive.flux.postprocessingchain.setupsources import (SETUP_FLUXES, driver_columns,
+                                                         read_flux_files, read_sources,
+                                                         sort_files)
 from diive.flux.postprocessingchain.site import format_setting
 
 #: File name of the site file when no site ID is given.
@@ -261,9 +265,6 @@ def _write_files(folder, site_file: str, site_text: str, force: bool) -> list[Pa
 
 # ------------------------------------------------------------------ site file from data
 
-#: Fluxes that ``setup --data`` looks for, in the order of the site file.
-SETUP_FLUXES = ('FC', 'LE', 'H', 'FCH4', 'FN2O')
-
 #: Site ID of the form of the FLUXNET networks, for example ``CH-LAE``.
 _SITE_ID = re.compile(r'(?<![A-Za-z0-9])[A-Z]{2}-(?=[0-9]{0,2}[A-Za-z])[A-Za-z0-9]{3}(?![A-Za-z0-9])')
 
@@ -317,6 +318,11 @@ def write_site_from_data(folder, data, site_id: str | None = None,
       best hour is not clearly worse.
     - Site ID: ``site_id``, else the ID in the file names (form ``CH-LAE``),
       if they have only one.
+    - Files without fluxes, for example meteo data: one ``[[input.source]]``
+      table per format with the columns for the drivers. The time column of a
+      CSV file must have a name with ``TIME`` or ``DATE``, or be the first
+      column. If the files do not tell if the timestamps give the start or the
+      end of the averaging period, ``timestamp_is`` stays empty.
     - ``FCH4`` and ``FN2O`` use the u* thresholds of ``FC``. Without values of
       ``FC`` in the files, they get a table in comments.
 
@@ -337,7 +343,8 @@ def write_site_from_data(folder, data, site_id: str | None = None,
         ValueError: The file type is not known or not for the chain, or the files cannot be read.
     """
     folder = Path(folder).resolve()
-    patterns, files = _data_files([data] if isinstance(data, (str, Path)) else data, folder)
+    patterns = _data_files([data] if isinstance(data, (str, Path)) else data, folder)
+    files = list(dict.fromkeys(f for found in patterns.values() for f in found))
     id_source = ''
     if site_id is None:
         ids = {i for f in files for i in _SITE_ID.findall(f.name)}
@@ -346,16 +353,15 @@ def write_site_from_data(folder, data, site_id: str | None = None,
             id_source = 'from the file names'
     site_id, site_file = _site_names(site_id)
     _existing_files(folder, site_file, force)  # before the files are read
-    filetype = _detect_filetype(files)
-    if filetype.startswith('EDDYPRO-FULL-OUTPUT'):
-        raise ValueError("The input is the full output of EddyPro. The chain needs the FLUXNET "
-                         "output of EddyPro (*_fluxnet_*.csv).")
-    df = _read_data(files, filetype)
+    filetype, files, groups, unused = sort_files(files)
+    df = read_flux_files(files, filetype)
 
     n = f"{len(files)} file" + ('' if len(files) == 1 else 's')
     found = [f"{n}, {filetype}, {len(df)} records, {df.index[0]:%Y-%m-%d %H:%M} to "
              f"{df.index[-1]:%Y-%m-%d %H:%M}"]
     missing, notes = [], []
+    df, groups, origin, more = read_sources(df, groups)
+    unused += more
     text = SITE_TEMPLATE.format(site_id=_toml_string(site_id or ''))
     head, _, flux_part = text.partition('# One table per flux')
     fc_table = ('# One table per flux' + flux_part).partition('# Example for an energy flux')[0]
@@ -387,7 +393,7 @@ def write_site_from_data(folder, data, site_id: str | None = None,
     if offset is None:
         missing.append(f"UTC offset ({source.removeprefix('MISSING: ')}): write utc_offset in "
                        f"[site].")
-    head = head.replace('files = []\n', f"files = {format_setting(patterns)}\n")
+    head = head.replace('files = []\n', f"files = {format_setting(_patterns_of(files, patterns, folder))}\n")
     head = head.replace('filetype = "EDDYPRO-FLUXNET-CSV-30MIN"\n',
                         f"filetype = {format_setting(filetype)}  # from the header and the timestamps\n")
 
@@ -398,7 +404,7 @@ def write_site_from_data(folder, data, site_id: str | None = None,
                   '# ustar = "USTAR"']
         missing.append("u* (USTAR): name its column in [roles].")
     for kind in _DRIVERS:
-        lines, lost = _role_lines(df, kind, gaps)
+        lines, lost = _role_lines(df, kind, gaps, origin)
         roles += lines
         if lost:
             missing.append(lost)
@@ -407,6 +413,26 @@ def write_site_from_data(folder, data, site_id: str | None = None,
             found.append(', '.join(line.split('  #')[0] for line in lines
                                    if not line.startswith('#')))
     head = head.replace(_CONVENTION, _CONVENTION + '\n'.join(roles) + '\n')
+    values = tomllib.loads('\n'.join(roles)).values()
+    named = {v['column'] if isinstance(v, dict) else v for v in values}
+    tables = []
+    for group in groups:
+        columns = [c for c in group.source.columns if c in named]
+        if not columns:
+            unused.append(f"Not used: {group.label()}. Other files have better columns for the "
+                          f"drivers.")
+            continue
+        tables.append(_source_table(group, columns, _patterns_of(group.files, patterns, folder)))
+        found.append(f"{group.label()}: {', '.join(columns)}  ([[input.source]])")
+        if group.source.filetype is None and group.source.timestamp_is is None:
+            missing.append(f"timestamp of {group.label()}: write timestamp_is = \"start\" or "
+                           f"\"end\" in [[input.source]], the part of the averaging period that "
+                           f"the timestamp gives.")
+    if tables:
+        start = head.index(_SOURCE_EXAMPLE[0])
+        stop = head.index(_SOURCE_EXAMPLE[1], start) + len(_SOURCE_EXAMPLE[1])
+        head = head[:start] + '\n'.join(tables) + head[stop:]
+    notes += unused
 
     if last:
         notes.append(f"Missing drivers: name their columns in [roles], or first add their "
@@ -441,10 +467,10 @@ def _has_values(df, column: str) -> bool:
     return column in df.columns and bool(df[column].notna().any())
 
 
-def _data_files(data: Iterable, folder: Path) -> tuple[list[str], list[Path]]:
-    """The patterns for ``[input] files`` (relative to ``folder``, with
-    ``/``) and the files that they match."""
-    patterns, files = [], []
+def _data_files(data: Iterable, folder: Path) -> dict[str, list[Path]]:
+    """The patterns for ``files`` (relative to ``folder``, with ``/``) and the
+    files that each of them matches."""
+    out = {}
     for item in data:
         path = Path(item)
         if path.is_dir():
@@ -456,85 +482,69 @@ def _data_files(data: Iterable, folder: Path) -> tuple[list[str], list[Path]]:
         if not matches:
             raise FileNotFoundError(f"No file matches {str(item)!r} (from the folder "
                                     f"{Path.cwd()}).")
-        full = path.resolve()
-        try:
-            text = os.path.relpath(full, folder)
-        except ValueError:  # another drive (Windows)
-            text = str(full)
         # The name of a file is not a pattern, also with [ ] in it
-        text = Path(glob.escape(text) if path.is_file() else text).as_posix()
-        if text not in patterns:
-            patterns.append(text)
-        files += [m.resolve() for m in matches if m.resolve() not in files]
-    if not files:
+        text = _relative(Path(glob.escape(str(path.resolve()))) if path.is_file()
+                         else path.resolve(), folder)
+        out.setdefault(text, [m.resolve() for m in matches])
+    if not out:
         raise ValueError("Give at least one input file or pattern.")
-    return patterns, files
+    return out
 
 
-def _detect_filetype(files: list[Path]) -> str:
-    """The file type that all ``files`` have."""
-    from diive.configs.filetypes import get_filetypes
-    from diive.core.io.filereader import ConfigFileReader
-    configs = {name: ConfigFileReader(path, validation='filetype').read()
-               for name, path in sorted(get_filetypes().items()) if path.suffix == '.yml'}
-    found = {}
-    for file in files:
-        if file.suffix.lower() == '.parquet':
-            filetype = 'PARQUET'
-        else:
-            filetype = next((n for n, c in configs.items() if _is_filetype(file, c)), None)
-        if filetype is None:
-            raise ValueError(f"{file.name}: the file type is not known. Give only files with "
-                             f"fluxes, for example \"data/*_fluxnet_*.csv\". For another file "
-                             f"type, use diive fluxchain setup without --data and write files "
-                             f"and filetype in [input].")
-        found.setdefault(filetype, file.name)
-    if len(found) > 1:
-        raise ValueError("The input files have more than one file type: "
-                         + ', '.join(f"{t} ({name})" for t, name in found.items())
-                         + ". Give files of one type, and add the other files as "
-                         "[[input.source]] in the site file.")
-    return next(iter(found))
-
-
-def _is_filetype(file: Path, config: dict) -> bool:
-    """True if the first rows of ``file`` have the timestamp and the time
-    resolution of a filetype definition."""
-    from datetime import datetime
-    from itertools import islice
-    from pandas import Timedelta
-    from pandas.tseries.frequencies import to_offset
-    stamp, data = config['TIMESTAMP'], config['DATA']
-    if config['FILE']['COMPRESSION'] or not file.match(config['FILE']['EXTENSION']):
-        return False
+def _relative(path: Path, folder: Path) -> str:
+    """``path`` relative to ``folder``, with ``/``."""
     try:
-        with open(file, encoding='utf-8', errors='replace', newline='') as f:
-            rows = list(islice(csv.reader(f, delimiter=data['DELIMITER']), 30))
-        rows = [r for i, r in enumerate(rows) if i not in data['SKIP_ROWS']]
-        names = rows[data['VARNAMES_ROW']]
-        columns = [c if isinstance(c, int) else names.index(c) for c in stamp['INDEX_COLUMN']]
-        times = []
-        for r in rows[max(data['HEADER_ROWS']) + 1:]:
-            try:
-                times.append(datetime.strptime(' '.join(r[c] for c in columns),
-                                               stamp['DATETIME_FORMAT']))
-            except (ValueError, IndexError):  # the reader removes such a row and warns
-                continue
-        steps = sorted(b - a for a, b in zip(times, times[1:], strict=False))
-        return Timedelta(to_offset(data['FREQUENCY'])) == steps[len(steps) // 2]
-    except (OSError, ValueError, IndexError, TypeError, csv.Error):
-        return False
+        return Path(os.path.relpath(path, folder)).as_posix()
+    except ValueError:  # another drive (Windows)
+        return path.as_posix()
 
 
-def _read_data(files: list[Path], filetype: str):
-    """All ``files`` as one table, with the columns that the chain
-    calculates itself (``SW_IN_POT``)."""
-    names = [str(f) for f in files]
-    if filetype == 'PARQUET':
-        from diive.core.io.files import load_parquet_many
-        return load_parquet_many(names)
-    from diive.core.io.filereader import MultiDataFileReader
-    return MultiDataFileReader(filepaths=names, filetype=filetype).data_df
+def _patterns_of(files: list[Path], patterns: dict, folder: Path) -> list[str]:
+    """The patterns for some of the input files. A pattern that also matches
+    other files is replaced by a narrower one, or by the names of the files."""
+    out = []
+    for pattern, matches in patterns.items():
+        own = [f for f in matches if f in files]
+        if len(own) == len(matches):
+            out.append(pattern)
+            continue
+        for parent in dict.fromkeys(f.parent for f in own):
+            here = [f for f in own if f.parent == parent]
+            narrow = Path(glob.escape(str(parent))) / f"*_fluxnet_*{here[0].suffix}"
+            if {Path(m).resolve() for m in glob.glob(str(narrow))} == set(here):
+                out.append(_relative(narrow, folder))
+            else:
+                out += [_relative(Path(glob.escape(str(f))), folder) for f in here]
+    return list(dict.fromkeys(out))
+
+
+#: First and last line of the ``[[input.source]]`` example of the template.
+_SOURCE_EXAMPLE = ('# Optional: files in another format',
+                   '# timestamp_is = "end"     # start, middle or end of the averaging period\n')
+
+
+def _source_table(group, columns: list[str], patterns: list[str]) -> str:
+    """The ``[[input.source]]`` table of one group of files."""
+    source = group.source
+    lines = ['# Files in another format. The UTC offset must be the same as in [site].',
+             '[[input.source]]', f"files = {format_setting(patterns)}"]
+    if source.filetype:
+        lines.append(f"filetype = {format_setting(source.filetype)}")
+    else:
+        stamp = list(source.timestamp) if len(source.timestamp) > 1 else source.timestamp[0]
+        lines.append(f"timestamp = {format_setting(stamp)}")
+        lines.append(f"timestamp_is = {format_setting(source.timestamp_is)}  # {group.reason}"
+                     if source.timestamp_is else
+                     '# The part of the averaging period that the timestamp gives.\n'
+                     'timestamp_is = ""  # MISSING: write "start" or "end"')
+        if source.timestamp_format:
+            lines.append(f"timestamp_format = {format_setting(source.timestamp_format)}")
+    others = [n for n in group.names if n not in columns and n not in source.timestamp]
+    if others:
+        lines.append(f"# Also in the files: {', '.join(others[:10])}"
+                     + (f" and {len(others) - 10} more" if len(others) > 10 else ''))
+    lines.append(f"columns = {format_setting(columns)}")
+    return '\n'.join(lines) + '\n'
 
 
 def _location(df) -> tuple[float | None, float | None, str]:
@@ -577,18 +587,31 @@ def _utc_offset(df, lat, lon) -> tuple[int | None, str]:
                     f"radiation, next best {other:+d} h: {second:.0f} W m-2")
 
 
-def _role_lines(df, kind: str, gaps: dict) -> tuple[list[str], str]:
+def _role_lines(df, kind: str, gaps: dict, origin: dict | None = None
+                ) -> tuple[list[str], str]:
     """The ``[roles]`` lines of one kind of driver, and the text for the
     console if the files do not have it (else ``''``). The number of missing
-    records of a gap-filled role goes into ``gaps``."""
+    records of a gap-filled role goes into ``gaps``. ``origin`` has the columns
+    of the ``[[input.source]]`` files and the name of their file. For them, also
+    names that are not FLUXNET names count."""
     from diive.flux.postprocessingchain.roles import qualified_matches
     from diive.flux.postprocessingchain.siteedit import role_value
     name, column, eddypro = _DRIVERS[kind]
     measured = [c for c in [column, *qualified_matches(column, df.columns)] if _has_values(df, c)]
-    measured.sort(key=lambda c: -int(df[c].notna().sum()))  # stable: the first one on a tie
+    origin = origin or {}
+    exact = set(measured)
+    others, gapfilled = ([c for c in found if _has_values(df, c)]
+                         for found in driver_columns(kind, origin))
+    measured = measured or others
+
+    def by_count(columns):
+        return sorted(columns, key=lambda c: -int(df[c].notna().sum()))  # stable on a tie
+
+    measured, gapfilled = by_count(measured), by_count(gapfilled)
     if not measured and eddypro and _has_values(df, eddypro):
         measured = [eddypro]
-    filled = f"{column}_F" if _has_values(df, f"{column}_F") else (measured or [None])[0]
+    filled = f"{column}_F" if _has_values(df, f"{column}_F") else (gapfilled or measured
+                                                                   or [None])[0]
     if filled is None:
         levels = 'the gap-filling (L4.1) and the partitioning (L4.2)'
         if kind != 'vpd':
@@ -618,8 +641,12 @@ def _role_lines(df, kind: str, gaps: dict) -> tuple[list[str], str]:
                 comment += f". Also in the files: {', '.join(measured[1:])}"
         elif filled in gaps:
             comment = f"not gap-filled: {gaps[filled]} of {len(df)} records are missing"
-        elif col in measured:
-            comment = 'no gaps'
+        else:
+            comment = 'no gaps' if col in measured else 'gap-filled'
+        if col in origin:
+            comment += f", from {origin[col]}"
+            if col not in exact and col != f"{column}_F":
+                comment += '. Check the column, its name is not a FLUXNET name'
         value = role_value(role, col, unit, 'fluxnet')
         lines.append(f"{role} = {format_setting(value)}  # {comment}")
     return lines, ''

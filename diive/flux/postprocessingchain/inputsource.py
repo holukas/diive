@@ -20,7 +20,7 @@ One table per format::
 
 A source adds columns to the records of ``[input]``. The period stays the one
 of ``[input]``. The timestamps must have the same UTC offset and the same time
-resolution. A column can be in one input only.
+resolution. A column can have values in one input only.
 
 Part of the diive library: https://github.com/holukas/diive
 """
@@ -161,7 +161,7 @@ def parse_sources(tables, problems: list) -> tuple[InputSource, ...]:
 
 # ------------------------------------------------------------------ read
 
-def _csv_config(source: InputSource, file: Path) -> dict:
+def csv_config(source: InputSource, file: Path) -> dict:
     """Settings of the file reader for a CSV file with one header row, and an
     optional row with units. The delimiter, the timestamp format and the time
     resolution come from the first rows."""
@@ -273,7 +273,7 @@ def add_source(df: pd.DataFrame, source: InputSource, paths: list, skip=()
     try:
         config = None
         if source.filetype is None:
-            configs = [_csv_config(source, Path(p)) for p in paths]
+            configs = [csv_config(source, Path(p)) for p in paths]
             config = configs[0]
             other = next((i for i, c in enumerate(configs) if c != config), None)
             if other is not None:
@@ -291,7 +291,8 @@ def add_source(df: pd.DataFrame, source: InputSource, paths: list, skip=()
     text = f"{len(new.columns)} column(s) from {names}: values in {n_in} of {len(df)} records"
     if n_all > n_in:
         text += f" ({n_all - n_in} records outside the period of [input] are not used)"
-    out = pd.concat([df, new.reindex(df.index)], axis=1)
+    out = pd.concat([df.drop(columns=[c for c in new.columns if c in df.columns]),
+                     new.reindex(df.index)], axis=1)
     out.index = df.index  # keeps the frequency
     return out, text, messages, records
 
@@ -321,7 +322,8 @@ def _checked(df: pd.DataFrame, new: pd.DataFrame, source: InputSource, skip) -> 
     else:
         new = new.drop(columns=[c for c in new.columns if c in _TIME_COLUMNS
                                 or (c in skip and c in df.columns)])
-    double = [str(c) for c in new.columns if c in df.columns]
+    # A column without values in the other input is not a second one
+    double = [str(c) for c in new.columns if c in df.columns and df[c].notna().any()]
     if double:
         shown = ', '.join(double[:5]) + (f" and {len(double) - 5} more" if len(double) > 5
                                          else '')

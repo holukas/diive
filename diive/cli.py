@@ -107,9 +107,10 @@ def _parser() -> argparse.ArgumentParser:
                        help='Overwrite an existing site file and README.md. An existing '
                             'decisions.toml stays as it is.')
     setup.add_argument('--data', nargs='+', metavar='FILES',
-                       help='Input files, for example "data/*.csv". Fill in the site file '
-                            'from them: file type, coordinates, UTC offset, drivers and '
-                            'fluxes. Write FOLDER before --data.')
+                       help='Input files, for example "data/*.csv" "meteo/*.csv". Fill in the '
+                            'site file from them: file type, coordinates, UTC offset, drivers '
+                            'and fluxes. Meteo files can have another format. Write FOLDER '
+                            'before --data.')
     settings = sub.add_parser(
         'settings', help='List the settings of the [flux.*] tables: value, default, meaning.')
     settings.add_argument('what', nargs='*', metavar='SITE_FILE | LEVEL | NAME',

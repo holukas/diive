@@ -53,6 +53,20 @@ class TestSetValues(unittest.TestCase):
         self.assertNotIn('a.csv', text)
         self.assertEqual(tomllib.loads(text)['input']['files'], ['c.csv'])
 
+    def test_source_tables(self):
+        from diive.flux.postprocessingchain.siteedit import set_source
+        text = self.TEXT.replace('# One table', '[[input.source]]\nfiles = ["m.csv"]\n'
+                                 'timestamp_is = ""  # MISSING: write "start" or "end"\n\n'
+                                 '[[input.source]]\nfiles = ["n.csv"]  # second\n\n# One table')
+        new = set_source(text, 0, {'timestamp_is': 'end', 'columns': ['TA']})
+        self.assertIn('timestamp_is = "end"\ncolumns = ["TA"]\n\n[[input.source]]', new)
+        new = set_source(new, 1, {'files': ['o.csv']})
+        self.assertIn('files = ["o.csv"]  # second\n\n# One table per flux\n[flux.FC]', new)
+        self.assertEqual([s['files'] for s in tomllib.loads(new)['input']['source']],
+                         [['m.csv'], ['o.csv']])
+        with self.assertRaisesRegex(ValueError, 'no .* table 3'):
+            set_source(text, 2, {'columns': None})
+
     def test_remove_key_and_flux_table(self):
         from diive.flux.postprocessingchain.siteedit import set_values
         text = set_values(self.TEXT, 'flux.FC', {'preset': None, 'gapfill_mds': True})

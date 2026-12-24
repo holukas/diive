@@ -186,6 +186,8 @@ def set_values(text: str, table: str, values: Mapping) -> str:
         if found:
             i = found[0]
             stop, comment = _value_lines(lines, i, end)
+            if comment.startswith('# MISSING'):  # of a site file from setup --data
+                comment = ''
             indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
             lines[i:stop] = [] if new is None else [
                 indent + new + (f"  {comment}" if comment else '')]
@@ -200,6 +202,31 @@ def set_values(text: str, table: str, values: Mapping) -> str:
     except tomllib.TOMLDecodeError as err:
         raise ValueError(f"[{table}]: the change gives a file that is not valid TOML "
                          f"({err}).") from None
+    return out
+
+
+def set_source(text: str, number: int, values: Mapping) -> str:
+    """Set or remove keys of one ``[[input.source]]`` table, as :func:`set_values`.
+
+    Args:
+        text: Text of the site file.
+        number: Position of the table, 0 for the first one.
+        values: ``{key: value}``. ``None`` removes the key.
+
+    Raises:
+        ValueError: There is no such table, or the new text is not valid TOML.
+    """
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines)
+              if re.match(r'\s*\[\[\s*input\s*\.\s*source\s*\]\]', line)]
+    if not 0 <= number < len(starts):
+        raise ValueError(f"The site file has no [[input.source]] table {number + 1}.")
+    start = starts[number]
+    end = next((i for i in range(start + 1, len(lines)) if _table_name(lines[i])), len(lines))
+    block = set_values('\n'.join(['[source]', *lines[start + 1:end]]), 'source', values)
+    lines[start + 1:end] = block.split('\n')[1:]
+    out = '\n'.join(lines) + ('\n' if text.endswith('\n') else '')
+    read_values(out)
     return out
 
 
