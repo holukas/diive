@@ -1332,13 +1332,17 @@ The site setup is a page of the run viewer. Open it with `diive fluxchain view` 
 argument, a site file, or a folder without a result). On the result page of the run
 viewer, **Site setup** opens the site file of the run.
 
-1. Click **New site**, select a folder and type the site ID. The site setup writes the
-   site file, `decisions.toml` and `README.md`, as `diive fluxchain setup` does. To
-   change a site file that you have, click **Open site file**.
+1. Click **New site**, select a folder, type the site ID and select the input files: the
+   fluxes and, if you have them, the meteo files. The site setup writes the site file,
+   `decisions.toml` and `README.md`, as `diive fluxchain setup --data` does, and shows
+   what is missing. Without input files (**Cancel**), the site file is empty. To change
+   a site file that you have, click **Open site file**.
 2. **Site**: type the latitude, the longitude and the UTC offset.
 3. **Input**: click **Add files** (or **Add pattern** for a glob pattern) and select
    the filetype. The site setup reads the files and shows the records, the period and
-   the number of columns. The columns then fill the boxes of the roles.
+   the number of columns. The columns then fill the boxes of the roles. A table shows
+   the files in another format, for example meteo data. Double-click a value to change
+   it, for example **Timestamp is** (`start`, `middle` or `end`).
 4. **Roles**: select the column and the unit of each driver. With **Find the FLUXNET
    names**, a role without a column uses its FLUXNET name (for example `TA_F` or
    `TA_F_1_1_1`). **Found in the input** shows the column that the role uses.

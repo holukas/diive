@@ -59,6 +59,7 @@ from concurrent.futures import CancelledError, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 
 from PySide6.QtCore import QObject, Signal
+from rich.markup import escape
 
 from diive.core.utils.console import error
 
@@ -109,7 +110,7 @@ class WorkerRunner(QObject):
             # The short message goes to the per-tab status label via `failed`;
             # the full type+traceback goes to the diive console so it lands in
             # the Log tab (its sink marshals to the GUI thread via a Qt signal).
-            error(f"Background task failed:\n{traceback.format_exc()}")
+            error(escape(f"Background task failed:\n{traceback.format_exc()}"))  # keep [input]
             self._finished.emit(False, err)
             return
         self._finished.emit(True, result)

@@ -3,7 +3,7 @@ GUI.SITESETUP: SITE SETUP PAGE OF THE RUN VIEWER
 ================================================
 
 The page of the run viewer (``diive fluxchain view``) that sets up a site
-before the first run: make a new site from the template, fill in the site,
+before the first run: make a new site from the input files or from the template, fill in the site,
 the input files, the roles and the fluxes, check the site file, save it and
 run it.
 
@@ -16,7 +16,8 @@ run it (signal ``runRequested``). The run viewer then shows the run and its
 result folder.
 
 The library does the work (:mod:`diive.flux.postprocessingchain.siteedit`,
-:func:`~diive.flux.postprocessingchain.sitetemplate.write_site_template`).
+:func:`~diive.flux.postprocessingchain.sitetemplate.write_site_template` and
+:func:`~diive.flux.postprocessingchain.sitetemplate.write_site_from_data`).
 This module only shows what it gives.
 
 Part of the diive library: https://github.com/holukas/diive
@@ -79,6 +80,9 @@ _SITE_FIELDS = (('id', 'Site ID', 'for example CH-LAE'),
                 ('lon', 'Longitude', 'decimal degrees, -180 to 180, east is positive'),
                 ('utc_offset', 'UTC offset', 'whole hours, -12 to 12, the same for all data'))
 
+#: Keys of an ``[[input.source]]`` table that the page shows, with their titles.
+_SOURCE_COLUMNS = (('files', 'Files'), ('timestamp_is', 'Timestamp is'), ('columns', 'Columns'))
+
 _UNTIL = ('L2', 'L3.1', 'L3.2', 'L3.3', 'L4.1', 'L4.2')
 
 
@@ -86,6 +90,12 @@ def _read_input_payload(path: str, files: list, filetype: str, derived: dict, so
     """Read the input files (worker thread). Pure."""
     from diive.flux.postprocessingchain.siteedit import read_input
     return path, read_input(path, files, filetype, derived, source)
+
+
+def _new_site_payload(folder: str, site_id: str | None, data: list):
+    """Write the files of a new site, filled in from the input files (worker thread). Pure."""
+    from diive.flux.postprocessingchain.sitetemplate import write_site_from_data
+    return write_site_from_data(folder, data, site_id=site_id)
 
 
 def _check_payload(path: str, text: str, until: str | None):
@@ -173,6 +183,9 @@ class SiteSetup(QWidget):
         self._input_runner = LatestRunner(self)  # read the input files
         self._input_runner.done.connect(self._on_input_read)
         self._input_runner.failed.connect(self._on_input_failed)
+        self._new_runner = LatestRunner(self)    # make a new site from the input files
+        self._new_runner.done.connect(self._on_site_made)
+        self._new_runner.failed.connect(self._on_new_failed)
         self._errors = {}        # {key: QLabel} for the check problems
         self._editors = {}       # {key: widget} with a red border on a problem
 
@@ -188,8 +201,9 @@ class SiteSetup(QWidget):
         self.path_label.setWordWrap(False)
         top.addWidget(self.path_label, stretch=1)
         self.new_btn = QPushButton("New site...")
-        self.new_btn.setToolTip("Write the templates for a new site into a folder: the site "
-                                "file, decisions.toml and README.md (as diive fluxchain setup)")
+        self.new_btn.setToolTip("Write the files for a new site into a folder: the site file, "
+                                "decisions.toml and README.md. Select the input files to fill in "
+                                "the site file from them (as diive fluxchain setup --data).")
         self.new_btn.clicked.connect(self._choose_new)
         top.addWidget(self.new_btn)
         open_btn = QPushButton("Open site file...")
@@ -206,6 +220,11 @@ class SiteSetup(QWidget):
         self.banner.setWordWrap(True)
         self.banner.setTextFormat(Qt.TextFormat.PlainText)
         outer.addWidget(self.banner)
+        self.setup_note = _muted_label("")  # what the input files of a new site do not have
+        self.setup_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.setup_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setup_note.setVisible(False)
+        outer.addWidget(self.setup_note)
         self._errors[''] = _error_label()  # problems of the whole file
         outer.addWidget(self._errors[''])
 
@@ -312,6 +331,26 @@ class SiteSetup(QWidget):
         box.addLayout(row)
         self._errors['input.files'] = _error_label()
         box.addWidget(self._errors['input.files'])
+
+        self.sources_label = QLabel("Files in another format ([[input.source]])")
+        box.addWidget(self.sources_label)
+        self.sources_table = QTableWidget(0, len(_SOURCE_COLUMNS))
+        self.sources_table.setHorizontalHeaderLabels([t for _, t in _SOURCE_COLUMNS])
+        self.sources_table.verticalHeader().setVisible(False)
+        self.sources_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch)
+        self.sources_table.setMaximumHeight(110)
+        self.sources_table.setToolTip(
+            "Double-click to change a value. Timestamp is: start, middle or end, the part of the "
+            "averaging period that the timestamp gives. Columns: the columns to use, separated "
+            "by commas. Add or remove a table in the site file with a text editor.")
+        self.sources_table.itemChanged.connect(self._on_source_edited)
+        box.addWidget(self.sources_table)
+        self.sources_label.setVisible(False)
+        self.sources_table.setVisible(False)
+        self._errors['input.source'] = _error_label()
+        box.addWidget(self._errors['input.source'])
+        self._editors['input.source'] = self.sources_table
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
@@ -475,7 +514,8 @@ class SiteSetup(QWidget):
     @property
     def busy(self) -> bool:
         """True while the input is read or the site file is checked."""
-        return self._runner.is_busy or self._input_runner.is_busy
+        return (self._runner.is_busy or self._input_runner.is_busy
+                or self._new_runner.is_busy)
 
     @property
     def check_result(self):
@@ -514,11 +554,24 @@ class SiteSetup(QWidget):
                                            "The site file is then CH-LAE.toml.")
         if not ok:
             return
-        self.create_site(folder, site_id.strip() or None)
+        data, _ = QFileDialog.getOpenFileNames(
+            self, "Input files: fluxes and meteo data (Cancel: empty site file)", folder,
+            "Data files (*.csv *.dat *.txt *.parquet);;All files (*)")
+        self.create_site(folder, site_id.strip() or None, data)
 
-    def create_site(self, folder, site_id: str | None = None) -> bool:
-        """Write the templates for a new site into ``folder`` and open its
-        site file. Returns False if the files exist or the ID is not valid."""
+    def create_site(self, folder, site_id: str | None = None, data=None) -> bool:
+        """Write the files for a new site into ``folder`` and open its site file.
+
+        With the input files ``data``, the site file is filled in from them in
+        the background. Without them it is the template. Returns False if the
+        files exist or the ID is not valid."""
+        if data:
+            self.new_btn.setEnabled(False)
+            self.body.setEnabled(False)
+            self.banner_state('busy', "Reading the input files for the new site file...")
+            self._new_runner.submit(_new_site_payload, str(folder), site_id,
+                                    [str(p) for p in data])
+            return True
         from diive.flux.postprocessingchain.sitetemplate import write_site_template
         try:
             paths = write_site_template(folder, site_id=site_id)
@@ -530,6 +583,19 @@ class SiteSetup(QWidget):
             QMessageBox.warning(self, "New site", str(err))
             return False
         return self.open_site(paths[0])
+
+    def _on_site_made(self, made) -> None:
+        self.new_btn.setEnabled(True)
+        self.open_site(made.paths[0])
+        lines = ["The site file is filled in from the input files. Compare the values with your site."]
+        lines += [f"Missing: {t}" for t in made.missing] + list(made.notes)
+        self.setup_note.setText('\n'.join(lines))
+        self.setup_note.setVisible(True)
+
+    def _on_new_failed(self, message: str) -> None:
+        self.new_btn.setEnabled(True)
+        self._update_state()
+        QMessageBox.warning(self, "New site", message)
 
     def _choose_open(self) -> None:
         if not self._ask_discard():
@@ -554,6 +620,7 @@ class SiteSetup(QWidget):
         self._path = Path(path).resolve()
         self._folder = self._path.parent
         self._text = self._saved = text
+        self.setup_note.setVisible(False)
         self._check = self._checked = None
         self._preview, self._input_note = None, ''
         self._fill()
@@ -592,6 +659,7 @@ class SiteSetup(QWidget):
             if idx >= 0:
                 self.filetype_combo.setCurrentIndex(idx)
             self.decisions_edit.setText(str(inp.get('decisions', '')))
+            self._fill_sources(inp.get('source'))
             roles = raw.get('roles')
             self.convention_box.setChecked(bool(roles) and roles.get('convention') == 'fluxnet')
             current = self.flux_combo.currentText()
@@ -605,6 +673,24 @@ class SiteSetup(QWidget):
             self._filling = False
         self._fill_roles()
         self._fill_flux()
+
+    def _fill_sources(self, sources) -> None:
+        """One row per ``[[input.source]]`` table. Without one, the table is hidden."""
+        sources = [s for s in sources if isinstance(s, dict)] if isinstance(sources, list) else []
+        self.sources_table.setRowCount(len(sources))
+        for row, source in enumerate(sources):
+            for col, (key, _) in enumerate(_SOURCE_COLUMNS):
+                value = source.get(key, '')
+                fixed = key == 'timestamp_is' and 'filetype' in source
+                if fixed:
+                    value = f"as {source['filetype']}"
+                item = QTableWidgetItem(', '.join(map(str, value)) if isinstance(value, list)
+                                        else str(value))
+                if fixed:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.sources_table.setItem(row, col, item)
+        self.sources_label.setVisible(bool(sources))
+        self.sources_table.setVisible(bool(sources))
 
     def _add_list_item(self, text: str) -> QListWidgetItem:
         item = QListWidgetItem(text)
@@ -815,6 +901,28 @@ class SiteSetup(QWidget):
             finally:
                 self._filling = False
             self._write_files()
+
+    def _on_source_edited(self, item) -> None:
+        if not self._filling:
+            self.set_source_value(item.row(), _SOURCE_COLUMNS[item.column()][0], item.text())
+
+    def set_source_value(self, number: int, key: str, text: str) -> bool:
+        """Write ``files``, ``timestamp_is`` or ``columns`` of one
+        ``[[input.source]]`` table, 0 for the first one. An empty text for
+        ``columns`` uses all columns."""
+        from diive.flux.postprocessingchain.siteedit import set_source
+        value = text.strip()
+        if key != 'timestamp_is':
+            value = [t.strip() for t in text.split(',') if t.strip()] or None
+        try:
+            self._text = set_source(self._text, number, {key: value})
+        except ValueError as err:
+            QMessageBox.warning(self, "Site setup", str(err))
+            self._fill()  # show the old value again
+            return False
+        self._update_state()
+        self.read_input()
+        return True
 
     def _on_filetype_changed(self, _idx: int) -> None:
         if self._path is not None and self._apply('input', {

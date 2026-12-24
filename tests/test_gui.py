@@ -10838,6 +10838,53 @@ def test_site_setup_new_site_check_and_save(app, tmp_path):
     viewer.close()
 
 
+def test_site_setup_from_flux_and_meteo_files(app, tmp_path, monkeypatch):
+    """A new site from flux and meteo files: the site file is filled in, and the part of the
+    period that the meteo timestamps give is typed into the table of the other formats."""
+    import pandas as pd
+    from PySide6.QtWidgets import QMessageBox
+    from diive.gui.sitesetup import SiteSetup
+    raw = pd.read_csv(_aws_file(), dtype=str, keep_default_na=False)
+    fluxes, meteo = tmp_path / "eddypro_CH-AWS_fluxnet.csv", tmp_path / "meteo.csv"
+    raw.drop(columns="SW_IN_1_1_1").to_csv(fluxes, index=False)
+    end = pd.to_datetime(raw["TIMESTAMP_END"], format="%Y%m%d%H%M", errors="coerce")
+    pd.DataFrame({"TIME": end.dt.strftime("%Y-%m-%d %H:%M"), "Rg": raw["SW_IN_1_1_1"],
+                  "RH": raw["RH_1_1_1"]})[end.notna()].to_csv(meteo, index=False)
+    setup = SiteSetup()
+    assert setup.sources_table.isHidden() and setup.setup_note.isHidden()
+    assert setup.create_site(tmp_path, None, [fluxes, meteo])
+    assert setup.busy and not setup.new_btn.isEnabled()
+    _wait_for_setup(setup)
+    assert setup.path == (tmp_path / "CH-AWS.toml").resolve() and setup.new_btn.isEnabled()
+    assert "Missing: timestamp of meteo.csv" in setup.setup_note.text()
+    assert not setup.sources_table.isHidden()
+    assert [setup.sources_table.item(0, c).text() for c in range(3)] == ["meteo.csv", "", "Rg"]
+    assert "timestamp_is" in setup.preview_label.text()  # cannot be read yet
+    setup.check()
+    _wait_for_setup(setup)
+    assert "timestamp_is must be" in setup._errors["input.source"].text()
+
+    setup.sources_table.item(0, 1).setText("end")
+    assert 'timestamp_is = "end"\n' in setup.text  # without the comment MISSING
+    _wait_for_setup(setup)
+    assert "Rg" in setup.columns and "RH" not in setup.columns
+    setup.check()
+    _wait_for_setup(setup)
+    assert setup.check_result.ok, setup.check_result.text
+    assert setup._errors["input.source"].text() == ""
+    assert setup.set_source_value(0, "columns", "Rg, RH")
+    _wait_for_setup(setup)
+    assert "RH" in setup.columns
+
+    # The files of the site exist now: a message, and the open site file stays
+    shown = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: shown.append(args[-1]))
+    setup.create_site(tmp_path, None, [fluxes])
+    _wait_for_setup(setup)
+    assert "file(s) exist" in shown[0]
+    assert setup.path.name == "CH-AWS.toml" and setup.body.isEnabled()
+
+
 def test_site_setup_runs_the_site_file(app, tmp_path):
     """Save and run in the site setup runs the chain to L3.3 and shows the result."""
     from diive.gui.runviewer import RunViewer
