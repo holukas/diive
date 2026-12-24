@@ -2678,7 +2678,7 @@ mds_vpd = "VPD_kPa"
         folder = run_site(self._site())
         record = json.loads((folder / 'record.json').read_text(encoding='utf-8'))['FC']
         path = read_site_file(self._site()).input_paths()[0]
-        self.assertEqual(record['inputs'], [{'path': str(path), 'bytes': path.stat().st_size,
+        self.assertEqual(record['inputs'], [{'path': path.name, 'bytes': path.stat().st_size,
                                              'sha256': file_sha256(path)}])
         self.assertEqual(record['config']['mds_vpd'], 'VPD_kPa')
         self.assertEqual(record['site']['utc_offset'], 1)

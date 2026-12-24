@@ -43,6 +43,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from diive.core.utils.paths import file_names, names_in_folder
 from diive.flux.postprocessingchain.budget import chain_budgets, short_years
 
 RECORD_VERSION = 1
@@ -465,7 +466,7 @@ def _without_years(value, years: set):
 
 
 def run_record(data, config=None, preset: str | None = None, inputs=None,
-               ustar_from: str | None = None) -> dict:
+               ustar_from: str | None = None, folder=None) -> dict:
     """Record of how a chain result was made, as a JSON-safe dict.
 
     The record reads the settings from the level objects of ``data``, so it
@@ -477,10 +478,12 @@ def run_record(data, config=None, preset: str | None = None, inputs=None,
         config: The ``FluxConfig`` of the run (after the preset), if there is
             one. Its non-default fields go into the record.
         preset: Name of the preset the run used, if any.
-        inputs: Paths of the input files. Their size and SHA-256 go into the
-            record.
+        inputs: Paths of the input files. Their name, size and SHA-256 go into
+            the record, but not the folders of the computer.
         ustar_from: The flux that gave the u* thresholds, for example ``'FC'``
             for a CH4 flux. It goes into ``ustar`` as ``flux``.
+        folder: Folder of the site file. An input file in it has its path
+            relative to this folder in the record.
 
     Returns:
         Dict with the keys ``record_version``, ``created``, ``software``,
@@ -512,6 +515,7 @@ def run_record(data, config=None, preset: str | None = None, inputs=None,
         leave them out). A
         level that did not run gives None or an empty value.
     """
+    inputs = list(inputs or [])
     meta = data.meta
     levels = data.levels
     records = {
@@ -530,8 +534,8 @@ def run_record(data, config=None, preset: str | None = None, inputs=None,
         'record_version': RECORD_VERSION,
         'created': datetime.now().isoformat(timespec='seconds'),
         'software': _versions(),
-        'inputs': [{'path': str(p), 'bytes': Path(p).stat().st_size, 'sha256': file_sha256(p)}
-                   for p in (inputs or [])],
+        'inputs': [{'path': name, 'bytes': Path(p).stat().st_size, 'sha256': file_sha256(p)}
+                   for p, name in zip(inputs, names_in_folder(inputs, folder), strict=True)],
         'site': _jsonable({
             'fluxcol': meta.fluxcol, 'outname': meta.outname, 'lat': meta.site_lat,
             'lon': meta.site_lon, 'utc_offset': meta.utc_offset,
@@ -1002,9 +1006,12 @@ def _flatten(value, prefix: str = '') -> dict:
 
 
 def _comparable(record: dict) -> dict:
-    """Record with the input files keyed by path, so a changed file shows as one key."""
+    """Record with the input files keyed by name, so a changed file shows as one
+    key. A file in another folder is the same file."""
     record = {k: v for k, v in record.items() if k not in _IGNORED}
-    record['inputs'] = {i['path']: i['sha256'] for i in record.get('inputs') or []}
+    inputs = record.get('inputs') or []
+    record['inputs'] = {name: i['sha256'] for i, name
+                        in zip(inputs, file_names(i['path'] for i in inputs), strict=True)}
     return record
 
 

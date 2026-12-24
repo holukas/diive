@@ -129,6 +129,8 @@ from rich.markup import escape
 from diive.core.io.tomlfile import decode_toml, encode_toml, parse_toml
 from diive.core.utils.console import _elapsed, info, quiet_console, show, warn
 from diive.core.utils.names import did_you_mean
+from diive.core.utils.paths import (expand_home, hide_home, names_in_folder, read_stored_path,
+                                    stored_path)
 from diive.flux.postprocessingchain.container import FluxConfig
 from diive.flux.postprocessingchain.inputsource import (PARQUET, add_source, check_filetype,
                                                         file_patterns, parse_sources, read_files)
@@ -198,6 +200,7 @@ class SiteFile:
         base = self.path.parent
         found = []
         for pattern in patterns:
+            pattern = expand_home(pattern)
             p = Path(pattern)
             matches = (sorted(Path(p.anchor).glob(str(p.relative_to(p.anchor))))
                        if p.is_absolute() else sorted(base.glob(pattern)))
@@ -269,7 +272,7 @@ def _folder_message(folder: Path) -> str:
     if (folder / CHAIN_DIR).is_dir() or (folder / 'record.json').is_file():
         try:
             run = json.loads((folder / 'project.json').read_text(encoding='utf-8'))
-            used = run['extras']['diive_run']['site_file']
+            used = read_stored_path(run['extras']['diive_run']['site_file'], folder)
         except (OSError, ValueError, KeyError, TypeError):
             used = None
         return (f"{folder} is a result folder. Give the site file (.toml)"
@@ -343,7 +346,7 @@ def read_site_file(path) -> SiteFile:
 
     decisions = None
     if 'decisions' in inp:
-        decisions = (path.parent / str(inp['decisions'])).resolve()
+        decisions = (path.parent / expand_home(str(inp['decisions']))).resolve()
         if not decisions.is_file():
             problems.append(f"[input]: decision file {inp['decisions']!r} not found "
                             f"(relative to {path.parent}).")
@@ -1118,6 +1121,13 @@ def _with_later_levels(runs: dict, outdir: Path) -> set:
             and not run.dropped and set(saved_levels(run.folder)) - set(run.data.level_ids)}
 
 
+def _copy_bytes(path: Path) -> bytes:
+    """The content of a site file or decision file for its copy in the result
+    folder: with ``~`` for the home folder, which has the user name."""
+    return hide_home(path.read_bytes().decode('utf-8', 'surrogateescape')
+                     ).encode('utf-8', 'surrogateescape')
+
+
 def _is_current(site: SiteFile, outdir: Path, runs: dict, figures: bool) -> bool:
     """True if the result folder is complete and from the same site file and
     decision file, so a run without a level to run has nothing to write."""
@@ -1130,8 +1140,12 @@ def _is_current(site: SiteFile, outdir: Path, runs: dict, figures: bool) -> bool
     copies = [(site.path, outdir / 'site.toml')]
     if site.decisions is not None:
         copies.append((site.decisions, outdir / 'decisions.toml'))
-    if any(not b.is_file() or a.read_bytes() != b.read_bytes() for a, b in copies):
+    if any(not b.is_file() or _copy_bytes(a) != b.read_bytes() for a, b in copies):
         return False
+    run_file = json.loads((outdir / 'project.json').read_text(encoding='utf-8'))
+    if ((run_file.get('extras') or {}).get('diive_run') or {}).get(
+            'site_file') != stored_path(site.path, outdir):
+        return False  # another folder, or full paths of an older version
     records = _previous_records(outdir)
     if any(records.get(name, {}).get('levels') != list(run.data.level_ids)
            for name, run in runs.items()):
@@ -1456,12 +1470,17 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
                             'seconds': run.seconds, 'figures': images,
                             'record': run_record(data, config=config, preset=spec.preset,
                                                  inputs=site.input_paths(),
-                                                 ustar_from=spec.ustar_from)})
+                                                 ustar_from=spec.ustar_from,
+                                                 folder=site.path.parent)})
     for name, (data, record) in (kept or {}).items():
         if combined is None:
             combined = data.full_df.copy()
         new = [c for c in data.fpc_df.columns if c not in combined.columns]
         combined = pd.concat([combined, data.fpc_df[new]], axis=1)
+        inputs = record.get('inputs') or []  # a record of an older version has full paths
+        names = names_in_folder((i['path'] for i in inputs), site.path.parent)
+        record = {**record, 'inputs': [{**i, 'path': n} for i, n
+                                       in zip(inputs, names, strict=True)]}
         blocks_runs.append({'name': name, 'preset': record.get('preset'), 'config': None,
                             'levels': list(data.level_ids), 'columns': new, 'seconds': 0.0,
                             'figures': _saved_figures(outdir, name), 'record': record,
@@ -1471,7 +1490,7 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
     extras = {
         'site': {'name': site.site_id, 'latitude': site.lat, 'longitude': site.lon,
                  'utc_offset': site.utc_offset, 'configured': True},
-        'diive_run': {'site_file': str(site.path),
+        'diive_run': {'site_file': stored_path(site.path, outdir),
                       'fluxes': [b['name'] for b in blocks_runs], 'until': until,
                       'started': started.isoformat(timespec='seconds'),
                       'report': 'report.md', 'record': 'record.json'},
@@ -1489,9 +1508,9 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
     datas = {**{name: run.data for name, run in runs.items()},
              **{name: data for name, (data, _) in (kept or {}).items()}}
     write_results(outdir, {b['name']: datas[b['name']] for b in blocks_runs})
-    shutil.copyfile(site.path, outdir / 'site.toml')
+    (outdir / 'site.toml').write_bytes(_copy_bytes(site.path))
     if site.decisions is not None:
-        shutil.copyfile(site.decisions, outdir / 'decisions.toml')
+        (outdir / 'decisions.toml').write_bytes(_copy_bytes(site.decisions))
     (outdir / 'record.json').write_text(json.dumps(records, indent=2, ensure_ascii=False) + '\n',
                                         encoding='utf-8')
     if changes is not None:
@@ -2015,19 +2034,20 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
             ('diive version', __version__),
             ('Started', started.isoformat(sep=' ', timespec='seconds')),
             ('Run time', f"{seconds:.1f} s"),
-            ('Site file', str(site.path)),
+            ('Site file', site.path.name),
             *([('Stopped after', until)] if until else []),
         ]),
         ('h2', 'Input'),
         ('table', [
             ('Filetype', site.filetype),
-            *((s.where, f"{', '.join(s.files)}: {s.text()}") for s in site.sources),
+            *((s.where, f"{', '.join(Path(f).name for f in s.files)}: {s.text()}")
+              for s in site.sources),
             ('Records', f"{len(df)}, {idx.min()} to {idx.max()}" if len(df) else '0'),
             ('Time resolution', str(getattr(idx, 'freqstr', None) or 'not detected')),
             ('Columns', str(len(df.columns))),
         ]),
         ('p', 'Files:'),
-        ('list', [str(p) for p in site.input_paths()]),
+        ('list', names_in_folder(site.input_paths(), site.path.parent)),
     ]
     if site.derived:
         blocks += [('p', 'Derived columns:'),

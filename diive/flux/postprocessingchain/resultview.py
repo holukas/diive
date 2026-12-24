@@ -40,6 +40,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from diive.core.utils.paths import hide_home, read_stored_path
 from diive.flux.postprocessingchain.levelstore import LEVELS, load_levels, saved_levels
 from diive.flux.postprocessingchain.stepwise import CHAIN_DIR, read_steps, unfinished_message
 
@@ -193,7 +194,8 @@ def read_result(folder) -> ResultFolder:
             summary=summary, diive_version=steps.get('diive_version'))
     report = folder / 'report.html'
     return ResultFolder(folder=folder, site_id=site_id, started=run.get('started'),
-                        site_file=run.get('site_file'),
+                        site_file=(read_stored_path(run['site_file'], folder)
+                                   if run.get('site_file') else None),
                         report=report if report.is_file() else None, fluxes=fluxes,
                         site=dict(site), unfinished=unfinished_message(folder))
 
@@ -303,7 +305,8 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
     copy = Path(result.folder) / 'site.toml'
     if copy.is_file() and 'L2' in flux.saved:
         try:
-            old, new = (parse_toml(decode_toml(Path(p).read_bytes(), str(p)), str(p))
+            # The copy has ~ for the home folder
+            old, new = (parse_toml(hide_home(decode_toml(Path(p).read_bytes(), str(p))), str(p))
                         for p in (copy, result.site_file))
         except (OSError, TomlError):
             old = new = {}

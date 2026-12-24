@@ -29,6 +29,8 @@ from pathlib import Path
 from rich.console import Console
 from rich.text import Text
 
+from diive.core.utils.paths import hide_home
+
 try:  # reuse Rich's own check so diive renders the way Rich decides to
     from rich.console import _is_jupyter
 except ImportError:  # pragma: no cover - private API renamed/removed
@@ -155,7 +157,9 @@ class QuietLog:
         """Write to the log, and with ``output`` to the console if the text is shown."""
         with self._lock:
             try:
-                getattr(self._log, method)(*args, **kwargs)
+                # The user shares the log with the result folder
+                getattr(self._log, method)(
+                    *(hide_home(a) if isinstance(a, str) else a for a in args), **kwargs)
                 self._file.flush()
             except (OSError, ValueError):
                 pass  # a full disk must not stop the run
@@ -241,7 +245,7 @@ class QuietLog:
         diive. The warnings of other packages go to the log only."""
         text = f"{category.__name__}: {message} ({filename}:{lineno})"
         with self._lock:
-            self._log.print(text, markup=False)
+            self._log.print(hide_home(text), markup=False)
         ours = _PACKAGE in Path(filename).resolve().parents
         if ours and issubclass(category, (UserWarning, FutureWarning)) and not self.verbose:
             from rich.markup import escape

@@ -63,6 +63,7 @@ import time
 import warnings
 from pathlib import Path
 
+from diive.core.utils.paths import expand_home, hide_home
 from diive.flux.postprocessingchain.run_chain import (
     CHAIN_LEVELS,
     MissingFieldsError,
@@ -140,6 +141,7 @@ def next_command(site, runs: dict, outdir, fluxes=None) -> str:
 def mark_unfinished(outdir, **values) -> None:
     """Write ``unfinished.json`` in the result folder: a run started, and the
     report and the data are not written yet (see :func:`unfinished_message`)."""
+    values = {k: hide_home(v) if isinstance(v, str) else v for k, v in values.items()}
     Path(outdir).mkdir(parents=True, exist_ok=True)
     (Path(outdir) / UNFINISHED_FILE).write_text(json.dumps(values, indent=1) + '\n',
                                                 encoding='utf-8')
@@ -182,7 +184,8 @@ def unfinished_message(outdir) -> str | None:
                 f"for {fluxes}.")
     else:
         out += "\nThere is no report and no data.parquet yet."
-    return out + f"\nCorrect the problem, then continue with: {state.get('command')}"
+    return expand_home(
+        out + f"\nCorrect the problem, then continue with: {state.get('command')}")
 
 
 _ROLE_TEXTS = {'ta': 'air temperature', 'sw_in': 'incoming radiation', 'vpd': 'VPD'}
