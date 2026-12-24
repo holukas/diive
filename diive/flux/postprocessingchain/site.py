@@ -26,6 +26,11 @@ Site file::
     [input.derived]                            # optional: new column = from * factor + offset
     VPD_kPa = { from = "VPD_EP", factor = 0.1 }
 
+    [[input.source]]                           # optional: files in another format
+    files = ["meteo/meteo_*.csv"]
+    timestamp = "TIMESTAMP"                    # the time column
+    timestamp_is = "end"                       # start, middle or end of the averaging period
+
     [init]                                     # optional: init_flux_data settings
     nighttime_threshold = 20
 
@@ -54,6 +59,8 @@ fields (as written by ``FluxConfig.to_toml``) plus ``preset``. ``[roles]`` is
 read with ``Roles.from_dict`` and passed to ``init_flux_data(roles=...)``:
 ``run_chain`` then fills the empty column fields of each flux from the roles.
 Units are converted only where ``[roles]`` or ``[input.derived]`` declare it.
+Each ``[[input.source]]`` table adds the columns of files in another format, for
+example meteo data, to the records of ``[input]`` (see ``inputsource.py``).
 ``decisions`` names a decision file (see ``diive.preprocessing.decisions``),
 passed to ``init_flux_data(decisions=...)`` for every flux.
 ``[output]`` ``save_models = false`` leaves the trained models of the L4.1
@@ -123,16 +130,15 @@ from diive.core.io.tomlfile import decode_toml, encode_toml, parse_toml
 from diive.core.utils.console import _elapsed, info, quiet_console, show, warn
 from diive.core.utils.names import did_you_mean
 from diive.flux.postprocessingchain.container import FluxConfig
+from diive.flux.postprocessingchain.inputsource import (PARQUET, add_source, check_filetype,
+                                                        file_patterns, parse_sources, read_files)
 from diive.flux.postprocessingchain.roles import Roles
 
 #: Folder in the result folder for the records of earlier runs.
 HISTORY_DIR = 'history'
 
-#: Filetype name for diive parquet input (read with ``load_parquet_many``).
-PARQUET = 'PARQUET'
-
 _SITE_KEYS = ('id', 'lat', 'lon', 'utc_offset')
-_INPUT_KEYS = ('files', 'filetype', 'derived', 'decisions')
+_INPUT_KEYS = ('files', 'filetype', 'derived', 'decisions', 'source')
 _DERIVED_KEYS = ('from', 'factor', 'offset')
 _OUTPUT_KEYS = ('save_models',)
 _TOP_KEYS = ('workflow', 'site', 'input', 'init', 'roles', 'flux', 'output')
@@ -175,13 +181,23 @@ class SiteFile:
     roles: Roles | None = None
     decisions: Path | None = None
     save_models: bool = True
+    #: The ``[[input.source]]`` tables.
+    sources: tuple = ()
 
     def input_paths(self) -> list[Path]:
-        """Files that match the ``files`` patterns, sorted. A pattern without a
-        match raises ``FileNotFoundError``."""
+        """Files that match the ``files`` patterns, sorted, then the files of the
+        ``[[input.source]]`` tables. A pattern without a match raises
+        ``FileNotFoundError``."""
+        found = self.matching_files(self.files)
+        for source in self.sources:
+            found += [m for m in self.matching_files(source.files) if m not in found]
+        return found
+
+    def matching_files(self, patterns) -> list[Path]:
+        """Files that match ``patterns`` (relative to the site file), sorted."""
         base = self.path.parent
         found = []
-        for pattern in self.files:
+        for pattern in patterns:
             p = Path(pattern)
             matches = (sorted(Path(p.anchor).glob(str(p.relative_to(p.anchor))))
                        if p.is_absolute() else sorted(base.glob(pattern)))
@@ -275,7 +291,6 @@ def read_site_file(path) -> SiteFile:
         ValueError: The file is not valid TOML, or it has missing, unknown or
             wrong values. The message lists the problems of all tables.
     """
-    from diive.configs.filetypes import get_filetypes
     from diive.flux.postprocessingchain.codegen import _config_from_dict, _init_defaults
     from diive.flux.postprocessingchain.presets import (apply_preset, get_preset,
                                                          with_ustar_lines)
@@ -308,21 +323,10 @@ def read_site_file(path) -> SiteFile:
     problems += _unknown_keys(inp, _INPUT_KEYS, '[input]')
     if 'files' not in inp or 'filetype' not in inp:
         problems.append("[input]: needs 'files' and 'filetype'.")
-    files = inp.get('files', ['-'])
-    files = (files,) if isinstance(files, str) else tuple(files) if isinstance(files, list) else ()
-    if not files or not all(isinstance(f, str) and f.strip() for f in files):
-        problems.append("[input] files: give at least one file name or glob pattern, "
-                        "relative to the site file")
-    elif any(c < ' ' for f in files for c in f):
-        problems.append("[input] files: a backslash has a special meaning in text in quotes. "
-                        "Write the path with /, for example \"C:/data/*.csv\"")
-    filetypes = sorted(k for k, v in get_filetypes().items() if v.suffix == '.yml')
+    files = file_patterns(inp, '[input]', problems)
     filetype = inp.get('filetype', PARQUET)
-    if filetype not in (*filetypes, PARQUET):
-        hint = did_you_mean(str(filetype), (PARQUET, *filetypes),
-                            "The site setup (diive fluxchain view) lists the file types. "
-                            "EddyPro FLUXNET files have \"EDDYPRO-FLUXNET-CSV-30MIN\".")
-        problems.append(f"[input]: unknown filetype {filetype!r}. {hint}")
+    check_filetype(filetype, '[input]', problems)
+    sources = parse_sources(inp.get('source', []), problems)
     derived = {}
     for name, spec in _table(inp, 'derived', problems, 'input.').items():
         w = f"[input.derived] {name}"
@@ -412,7 +416,7 @@ def read_site_file(path) -> SiteFile:
                     files=files, filetype=filetype,
                     derived=MappingProxyType(derived), init=MappingProxyType(dict(init)),
                     fluxes=MappingProxyType(fluxes), roles=roles, decisions=decisions,
-                    save_models=save_models)
+                    save_models=save_models, sources=sources)
 
 
 def format_setting(value) -> str:
@@ -620,7 +624,8 @@ def ensure_decision_file(path) -> Path:
 
 
 def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
-    """Read the input files of ``site`` and add the derived columns.
+    """Read the input files of ``site``, add the columns of the
+    ``[[input.source]]`` tables and the derived columns.
 
     Columns that ``init_flux_data`` calculates itself (``SW_IN_POT``,
     ``DAYTIME``, ``NIGHTTIME``) are removed from the input.
@@ -631,20 +636,19 @@ def load_site_input(site: SiteFile) -> tuple[pd.DataFrame, list[str]]:
     return _load_input(site)[:2]
 
 
-def _load_input(site: SiteFile) -> tuple[pd.DataFrame, list[str], list[str], list[dict]]:
+def _load_input(site: SiteFile) -> tuple[pd.DataFrame, list[str], list[str], list[dict], list[str]]:
     """:func:`load_site_input`, the warnings of the file readers, for example
-    about records without a readable timestamp, and the records and gaps of each
-    file (:func:`~diive.core.io.filereader.file_records`)."""
+    about records without a readable timestamp, the records and gaps of each
+    file (:func:`~diive.core.io.filereader.file_records`), and one line per
+    ``[[input.source]]`` table."""
     from diive.flux.postprocessingchain.codegen import _RESERVED
-    paths = site.input_paths()
-    messages, records = [], []
-    if site.filetype == PARQUET:
-        from diive.core.io.files import load_parquet_many
-        df = load_parquet_many([str(p) for p in paths], messages=messages, records=records)
-    else:
-        from diive.core.io.filereader import MultiDataFileReader
-        reader = MultiDataFileReader(filepaths=[str(p) for p in paths], filetype=site.filetype)
-        df, messages, records = reader.data_df, reader.messages_, reader.file_records_
+    df, messages, records = read_files(site.matching_files(site.files), site.filetype)
+    added = []
+    for source in site.sources:
+        df, text, more, files = add_source(df, source, site.matching_files(source.files),
+                                           skip=_RESERVED)
+        added.append(text)
+        messages, records = messages + more, records + files
     for name, spec in site.derived.items():
         if name in df.columns:
             raise ValueError(f"{site.path} [input.derived]: column {name!r} is already "
@@ -656,7 +660,7 @@ def _load_input(site: SiteFile) -> tuple[pd.DataFrame, list[str], list[str], lis
                            f"{did_you_mean(str(spec['from']), df.columns, columns_hint(df.columns))}")
         df[name] = df[spec['from']] * spec['factor'] + spec['offset']
     removed = [c for c in _RESERVED if c in df.columns]
-    return df.drop(columns=removed), removed, messages, records
+    return df.drop(columns=removed), removed, messages, records, added
 
 
 def flux_decisions(site: SiteFile, name: str, log=None):
@@ -883,9 +887,11 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log) -> P
     started = datetime.now()
     tic = time.time()
     show(f"diive fluxchain run: {site.site_id}")
-    df, removed = load_site_input(site)
+    df, removed, _, _, added = _load_input(site)
     show(f"Input: {len(site.input_paths())} file(s), {len(df)} records"
          + (f", {df.index.min():%Y-%m-%d} to {df.index.max():%Y-%m-%d}" if len(df) else ''))
+    for text in added:
+        show(f"Input: {text}")
     # Check every flux before anything runs or is written.
     runs, skipped = {}, {}
     # The flux that gives the u* thresholds first
@@ -1537,6 +1543,8 @@ class SitePlan:
     role_values: Mapping = MappingProxyType({})
     #: Records and gaps of each input file, see ``file_records`` in ``diive.core.io.filereader``.
     file_records: tuple = ()
+    #: One line per ``[[input.source]]`` table: its columns and records.
+    sources: tuple = ()
 
     @property
     def ok(self) -> bool:
@@ -1558,6 +1566,7 @@ class SitePlan:
             lines.append(f"  {self.records} records, {self.period[0]} to {self.period[1]}, "
                          f"{self.columns} columns")
             lines.append(f"  Time resolution: {self.resolution or 'not detected'}")
+            lines += [f"  {text}" for text in self.sources]
         if self.roles:
             lines.append("Roles:")
             for m in self.roles:
@@ -1841,18 +1850,18 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
         problems.append(str(err))
 
     files = []
-    for pattern in site.files:
+    for pattern in (*site.files, *(p for s in site.sources for p in s.files)):
         try:
-            found = tuple(dataclasses.replace(site, files=(pattern,)).input_paths())
+            found = tuple(site.matching_files((pattern,)))
         except FileNotFoundError:
             found = ()
             problems.append(f"no file matches {pattern!r}")
         files.append((pattern, found))
 
-    df, found_warnings, records = None, [], []
+    df, found_warnings, records, added = None, [], [], []
     if not problems or all(found for _, found in files):
         try:
-            df, _, found_warnings, records = _load_input(site)
+            df, _, found_warnings, records, added = _load_input(site)
         except (ValueError, KeyError, FileNotFoundError) as err:
             problems.append(str(err.args[0] if isinstance(err, KeyError) else err))
 
@@ -1896,7 +1905,7 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
                     decisions=tuple(decisions.values()), fluxes=MappingProxyType(plans),
                     problems=tuple(problems), resolution=_resolution(idx),
                     warnings=tuple(found_warnings), role_values=MappingProxyType(role_values),
-                    file_records=tuple(records))
+                    file_records=tuple(records), sources=tuple(added))
 
 
 # ------------------------------------------------------------------ report
@@ -2012,6 +2021,7 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
         ('h2', 'Input'),
         ('table', [
             ('Filetype', site.filetype),
+            *((s.where, f"{', '.join(s.files)}: {s.text()}") for s in site.sources),
             ('Records', f"{len(df)}, {idx.min()} to {idx.max()}" if len(df) else '0'),
             ('Time resolution', str(getattr(idx, 'freqstr', None) or 'not detected')),
             ('Columns', str(len(df.columns))),

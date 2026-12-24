@@ -252,8 +252,9 @@ class MultiDataFileReader:
     merged results after construction.
     """
 
-    def __init__(self, filepaths: list, filetype: str, output_middle_timestamp: bool = True,
-                 progress_callback: Optional[Callable[[str, int, int, object], None]] = None):
+    def __init__(self, filepaths: list, filetype: str = None, output_middle_timestamp: bool = True,
+                 progress_callback: Optional[Callable[[str, int, int, object], None]] = None,
+                 filetypeconfig: dict = None):
         """
         Args:
             filepaths: List of file paths to read. All must be the same
@@ -270,6 +271,8 @@ class MultiDataFileReader:
                 been merged); ``done`` is the count of finished files and
                 ``total`` the number of files. Empty (skipped) files still emit a
                 ``'done'`` event so the count stays consistent.
+            filetypeconfig: Filetype settings as dict, as read from a filetype
+                YAML file. Used only if *filetype* is not given.
 
         Raises:
             ValueError: If ``filepaths`` is empty, or if all given files are
@@ -277,8 +280,10 @@ class MultiDataFileReader:
         """
 
         # Getting configs for filetype
-        configfilepath = get_filetypes()[filetype]
-        self.filetypeconfig = ConfigFileReader(configfilepath=configfilepath, validation='filetype').read()
+        if filetype:
+            configfilepath = get_filetypes()[filetype]
+            filetypeconfig = ConfigFileReader(configfilepath=configfilepath, validation='filetype').read()
+        self.filetypeconfig = filetypeconfig
         self.filepaths = filepaths
         self.output_middle_timestamp = output_middle_timestamp
         self.progress_callback = progress_callback

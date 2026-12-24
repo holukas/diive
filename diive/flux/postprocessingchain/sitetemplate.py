@@ -71,6 +71,13 @@ decisions = "decisions.toml"
 # [input.derived]
 # VPD_kPa = {{ from = "VPD_EP", factor = 0.1 }}
 
+# Optional: files in another format, for example meteo data next to EddyPro files.
+# Use one table per format. The UTC offset and the time resolution must be the same.
+# [[input.source]]
+# files = ["meteo/meteo_*.csv"]
+# timestamp = "TIMESTAMP"  # the time column
+# timestamp_is = "end"     # start, middle or end of the averaging period
+
 # Optional: settings of the chain start.
 # [init]
 # Potential radiation (W m-2) below this value is night. Default 20.
@@ -402,8 +409,8 @@ def write_site_from_data(folder, data, site_id: str | None = None,
     head = head.replace(_CONVENTION, _CONVENTION + '\n'.join(roles) + '\n')
 
     if last:
-        notes.append(f"Missing drivers: name their columns in [roles], or first add a file that "
-                     f"has them to files in [input]. Without them, the chain runs only with "
+        notes.append(f"Missing drivers: name their columns in [roles], or first add their "
+                     f"files as [[input.source]]. Without them, the chain runs only with "
                      f"--until {last}.")
     if gaps:
         notes.append(f"Drivers with missing records (of {len(df)}): "
@@ -485,7 +492,8 @@ def _detect_filetype(files: list[Path]) -> str:
     if len(found) > 1:
         raise ValueError("The input files have more than one file type: "
                          + ', '.join(f"{t} ({name})" for t, name in found.items())
-                         + ". Give files of one type.")
+                         + ". Give files of one type, and add the other files as "
+                         "[[input.source]] in the site file.")
     return next(iter(found))
 
 
@@ -592,8 +600,7 @@ def _role_lines(df, kind: str, gaps: dict) -> tuple[list[str], str]:
                  f"# It is necessary for {levels}.",
                  *([f"#{hint}"] if hint else []),
                  '# If the files have it under another name, remove the "#" below and correct the',
-                 '# column. If not, add a file that has it to "files" above, in the same file type',
-                 '# (for a CSV file: TIMESTAMP_END as YYYYMMDDhhmm and FLUXNET names).',
+                 '# column. If not, add the file that has it as [[input.source]] above.',
                  *([] if kind == 'vpd' else [f'# {kind} = "{column}_1_1_1"']),
                  f'# {kind}_f = "{column}_1_1_1"']
         return lines, f"{name} ({column}), necessary for {levels}.{hint}"

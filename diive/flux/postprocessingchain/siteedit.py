@@ -325,7 +325,8 @@ class InputPreview:
         return ', '.join(parts)
 
 
-def read_input(site_path, files, filetype: str, derived: Mapping | None = None) -> InputPreview:
+def read_input(site_path, files, filetype: str, derived: Mapping | None = None,
+               source: list | None = None) -> InputPreview:
     """Read the input files as ``diive fluxchain run`` reads them.
 
     Args:
@@ -335,6 +336,7 @@ def read_input(site_path, files, filetype: str, derived: Mapping | None = None) 
         filetype: A diive filetype, or ``'PARQUET'``.
         derived: The ``[input.derived]`` table, ``{name: {from, factor,
             offset}}``. Its columns are added.
+        source: The ``[[input.source]]`` tables. Their columns are added.
 
     Returns:
         An :class:`InputPreview`.
@@ -343,6 +345,7 @@ def read_input(site_path, files, filetype: str, derived: Mapping | None = None) 
         FileNotFoundError: A pattern matches no file.
         ValueError: No pattern is given, or the files cannot be read.
     """
+    from diive.flux.postprocessingchain.inputsource import parse_sources
     from diive.flux.postprocessingchain.site import SiteFile, _resolution, load_site_input
     patterns = (files,) if isinstance(files, str) else tuple(files or ())
     if not patterns:
@@ -350,10 +353,14 @@ def read_input(site_path, files, filetype: str, derived: Mapping | None = None) 
     spec = {name: MappingProxyType({'from': d['from'], 'factor': float(d.get('factor', 1.0)),
                                     'offset': float(d.get('offset', 0.0))})
             for name, d in (derived or {}).items() if isinstance(d, Mapping) and 'from' in d}
+    problems = []
+    sources = parse_sources(source or [], problems)
+    if problems:
+        raise ValueError(' '.join(problems))
     site = SiteFile(path=Path(site_path).resolve(), site_id='', lat=math.nan, lon=math.nan,
                     utc_offset=0, files=patterns, filetype=filetype,
                     derived=MappingProxyType(spec), init=MappingProxyType({}),
-                    fluxes=MappingProxyType({}))
+                    fluxes=MappingProxyType({}), sources=sources)
     df, _ = load_site_input(site)
     idx = df.index
     return InputPreview(files=tuple(site.input_paths()), columns=tuple(str(c) for c in df.columns),
@@ -759,7 +766,7 @@ def _file_problems(text: str) -> list[SetupProblem]:
     lines = [line for line in lines if line and not line.endswith('fill in or correct:')]
     out = []
     for line in lines:
-        m = re.search(r'\[(site|input\.derived|input|init|roles|flux\.([^\]]+))\]:?\s*(\w+)?', line)
+        m = re.search(r'\[(site|input\.derived|input\.source|input|init|roles|flux\.([^\]]+))\]:?\s*(\w+)?', line)
         if m is None:
             m_role = re.search(r"Role '(\w+)'", line)
             out.append(SetupProblem(f"roles.{m_role.group(1)}" if m_role else '', line))
@@ -834,6 +841,8 @@ def check_setup(path, text: str | None = None, until: str | None = None) -> Setu
             key = 'input.files' if p.startswith('no file matches') else ''
             if not key and '[input.derived]' in p:
                 key = 'input.derived'
+            if not key and '[[input.source]]' in p:
+                key = 'input.source'
             problems.append(SetupProblem(key, _strip_where(p, names)))
         for flux in plan.fluxes.values():
             for p in flux.problems:

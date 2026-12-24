@@ -82,10 +82,10 @@ _SITE_FIELDS = (('id', 'Site ID', 'for example CH-LAE'),
 _UNTIL = ('L2', 'L3.1', 'L3.2', 'L3.3', 'L4.1', 'L4.2')
 
 
-def _read_input_payload(path: str, files: list, filetype: str, derived: dict):
+def _read_input_payload(path: str, files: list, filetype: str, derived: dict, source: list):
     """Read the input files (worker thread). Pure."""
     from diive.flux.postprocessingchain.siteedit import read_input
-    return path, read_input(path, files, filetype, derived)
+    return path, read_input(path, files, filetype, derived, source)
 
 
 def _check_payload(path: str, text: str, until: str | None):
@@ -965,7 +965,8 @@ class SiteSetup(QWidget):
         self.preview_label.setText("Reading the input files...")
         derived = inp.get('derived') if isinstance(inp.get('derived'), dict) else {}
         self._input_runner.submit(_read_input_payload, str(self._path), files,
-                                  self.filetype_combo.currentText(), derived)
+                                  self.filetype_combo.currentText(), derived,
+                                  inp.get('source') or [])
 
     def _on_input_read(self, payload) -> None:
         path, preview = payload
