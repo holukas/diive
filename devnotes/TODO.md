@@ -327,7 +327,7 @@ The order is a recommendation. Each step can be one session.
 - [x] B1. `setup --data "data/*.csv"` fills in the site file (`write_site_from_data`), done 2026-12-23.
   CH-AWS: ready to run without an edited line. CH-HON 2024-2026: only the measured radiation is
   missing.
-- [ ] B1 rest: the site setup of the run viewer does not use it yet. The MCP tool `setup_site` also does
+- [x] B1 rest: **New site** in the run viewer uses it, done 2026-12-25. The MCP tool `setup_site` does
   not (paused, see Focus).
 - [x] B2. `run` finds the levels that must run again, per flux, and uses the other saved levels
   (`first_level_to_run`, `stepwise.py`), done 2026-12-23. `--fresh` runs all levels. Tests:
@@ -354,8 +354,10 @@ The order is a recommendation. Each step can be one session.
 
 - [x] D1. Meteo files in another format next to EddyPro files: one `[[input.source]]` table per format
   (`inputsource.py`), done 2026-12-24. Tests: `tests/test_input_source.py`.
-- [ ] D1 rest: `setup --data` accepts only files of one type, and the site setup of the viewer shows no
-  `[[input.source]]` tables (it uses them). Other time resolutions stop with an error.
+- [x] D1 rest: `setup --data` sorts flux and meteo files (`setupsources.py`), and the site setup of the
+  viewer shows the `[[input.source]]` tables, done 2026-12-25. Tests: `tests/test_setup_sources.py`.
+- [ ] Not possible yet: add a meteo file to an existing site file in the site setup, and meteo data in
+  another time resolution (for example 10 min).
 - [ ] D2. Variants of a run: `run SITE --variant NAME --set FC.outlier_sigma_daytime=4`.
 
 **Decide first (user)**

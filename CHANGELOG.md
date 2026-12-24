@@ -139,6 +139,8 @@ Flux chain setup and runs:
   not the user name or the folders of the computer.
 - **Input files in another format:** an `[[input.source]]` table in the site file adds the columns of
   other files, for example meteo data as CSV or parquet, to the EddyPro files.
+  `diive fluxchain setup --data` and **New site** in the run viewer write these tables and suggest
+  the columns for radiation, air temperature and VPD.
 - **List of the settings:** `diive fluxchain settings` (`settings_text()`) shows each setting of the
   `[flux.*]` tables with its value, default and meaning.
 - **Help for errors in the site file:** `check` and `run` show the problems of all tables at once,

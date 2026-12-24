@@ -102,11 +102,28 @@ FLUXNET files of EddyPro (`*_fluxnet_*.csv`). Each value has a comment with its 
 
 The command shows the values and lists what is missing. A missing value or column has the word
 `MISSING` in the site file. The most frequent case is incoming shortwave radiation, because many
-EddyPro files do not have it. The u* detection, the gap-filling and the partitioning need it. Add the
-file with the measured radiation as `[[input.source]]` (see
-[Add files in another format](#add-files-in-another-format)), and name the column in `[roles]`. If
-the input has the radiation under another name, only name the column. Without radiation, the chain
-runs only with `--until L3.2`.
+EddyPro files do not have it. The u* detection, the gap-filling and the partitioning need it. Give the
+files with the measured radiation together with the EddyPro files:
+
+```bash
+diive fluxchain setup CH-LAE --data "CH-LAE/data/*_fluxnet_*.csv" "CH-LAE/meteo/*.csv"
+```
+
+diive finds the files with the fluxes and writes one `[[input.source]]` table for each other format
+(see [Add files in another format](#add-files-in-another-format)):
+
+- diive finds the columns for radiation, air temperature and VPD by their names, for example `SW_IN`,
+  `SWin_1_1_1`, `Rg_1_1_1`, `TA_LAE_MS` or `VPD_1_1_1`. If the name is not a FLUXNET name, the comment
+  in the site file tells you to check the column.
+- For the `_f` roles, diive prefers gap-filled columns, for example `SW_IN_F` or `SW_IN_gfXG`.
+- The end of the name of the time column (`_START`, `_MIDDLE` or `_END`) gives `timestamp_is`. diive
+  also finds `"middle"` from the times. In other cases, `timestamp_is` is empty and has the word
+  `MISSING`. Write `"start"` or `"end"`.
+- A file that diive cannot use has a line that starts with `Not used` and gives the reason. Examples
+  are a file without a column for the drivers and a file with another time resolution.
+
+If the input has the radiation under a name that diive does not know, name the column in `[roles]`.
+Without radiation, the chain runs only with `--until L3.2`.
 
 - Give a pattern in quotes, or more than one file. The paths are relative to the current folder.
   The site file has them relative to its own folder. With a pattern, the site file also finds the
@@ -116,8 +133,7 @@ runs only with `--until L3.2`.
   of this ID, for example `CH-LAE.toml`.
 - diive leaves the UTC offset empty if two offsets fit almost equally, for example with few records
   or with an offset such as +5:30.
-- All files of `--data` must have the same file type. Add files in another format to the site file
-  after the setup, as `[[input.source]]`. diive does not accept the full output of EddyPro
+- All files with fluxes must have the same file type. diive does not use the full output of EddyPro
   (`*_full_output_*`), because the chain needs the columns of the FLUXNET output.
 
 ### 2. Fill in the site file
@@ -265,8 +281,8 @@ Rules for the data:
   `timestamp_is` in all cases.
 - The time resolution is the same as in `[input]`. diive does not calculate means.
 - The period stays the period of `[input]`. diive does not use records before or after it.
-- A column can be in one input only. If a column is in two inputs, diive stops and shows its name.
-  Select the columns with `columns`.
+- A column can have values in one input only. If a column has values in two inputs, diive stops and
+  shows its name. Select the columns with `columns`.
 
 `diive fluxchain check` shows how many records of `[input]` have values from each table.
 
@@ -632,12 +648,15 @@ diive fluxchain view
 that is not a result folder. With a folder that has one site file, the site setup opens this
 file. With a folder that has no site file, **New site** starts in this folder.
 
-1. Click **New site**. Select a folder and type the site ID. The site setup writes the same three
-   files as `diive fluxchain setup`. To change a site file that you have, click **Open site file**.
+1. Click **New site**. Select a folder, type the site ID and select the input files: the fluxes and,
+   if you have them, the meteo files. The site setup writes the same three files as
+   `diive fluxchain setup --data` and shows what is missing. Without input files (**Cancel**), the
+   site file is empty. To change a site file that you have, click **Open site file**.
 2. In **Site**, type the latitude, the longitude and the UTC offset.
 3. In **Input**, click **Add files** and select the input files, or click **Add pattern** and
-   type a glob pattern. Select the filetype. Write files in another format as `[[input.source]]` in
-   the site file with a text editor. The site setup reads the files and shows the number
+   type a glob pattern. Select the filetype. A table shows the files in another format
+   (`[[input.source]]`). Double-click a value to change it, for example **Timestamp is**. To add such
+   files later, use a text editor. The site setup reads the files and shows the number
    of records, the period and the number of columns.
 4. In **Roles**, select the column of each driver and its unit. With **Find the FLUXNET names**,
    a role without a column uses the FLUXNET name. **Found in the input** shows the column of each
