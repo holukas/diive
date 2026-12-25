@@ -418,7 +418,8 @@ def _tstd_oneflux(vals, ddof):
     return np.float32(np.sqrt(np.float64(var) * (n / (n - ddof))))
 
 
-def _uncert_via_gapfill(nee, rg, ta, vpd, hr, nperday, longest_marginal_gap=60):
+def _uncert_via_gapfill(nee, rg, ta, vpd, hr, nperday, longest_marginal_gap=60,
+                        rows=None):
     """Reichstein-style marginal-distribution look-up gap-fill of NEE.
 
     Returns ``nee_fs_unc`` (the per-record standard deviation of the look-up
@@ -441,7 +442,8 @@ def _uncert_via_gapfill(nee, rg, ta, vpd, hr, nperday, longest_marginal_gap=60):
     within 336 records of the trailing edge.
 
     The SD uses ONEFlux's own ``tstd`` arithmetic (:func:`_tstd_oneflux`), not
-    ``np.std``.
+    ``np.std``. ``rows`` (boolean) is False where the data have no row: no SD is
+    computed there, and nothing reads it.
     """
     def to_nan(x):
         x = np.asarray(x)
@@ -452,7 +454,7 @@ def _uncert_via_gapfill(nee, rg, ta, vpd, hr, nperday, longest_marginal_gap=60):
         to_nan(nee), to_nan(rg), to_nan(ta), to_nan(vpd), np.asarray(hr), nperday,
         min_samples=10, swin_tol=(20.0, _RG_TOL), ta_tol=_TA_TOL, vpd_tol=_VPD_TOL,
         ddof=1, fill_all=True, longest_marginal_gap=longest_marginal_gap,
-        edge='clip', sd_func=_tstd_oneflux,
+        edge='clip', sd_func=_tstd_oneflux, predict=rows,
     )
     sd = res['sd']
     return np.where(np.isfinite(sd), sd, NAN)
@@ -974,13 +976,14 @@ def _partition_year_shared(nees, julday, verbose=1, nee_f_first=None, **kwargs):
 
 def _partition_one_year(nee, ta, sw_in, ta_f, sw_in_f, vpd, julday, hr, nperday,
                         verbose=1, reject_alpha_at_start=False, nee_f_first=None,
-                        year=None, zero_dark_gpp=False):
+                        year=None, zero_dark_gpp=False, rows=None):
     """Run the ONEFlux daytime partitioning for one year of -9999-sentinel arrays.
 
     ``nee_f_first`` is the gap-filled NEE of the year's first record (or None),
     ``year`` only names the year in warnings. ``zero_dark_gpp`` sets GPP to 0
     where ONEFlux divides 0 by 0 in the dark (``mode='diive'``, see
-    ``_gpp_vpd``).
+    ``_gpp_vpd``). ``rows`` is False where the data have no row (see
+    ``_full_year``), or None if there is no such record.
 
     Raises ``_BrokenWindow`` at the first fit without covariance, with
     ``day_range`` as whole days; ``_partition_year_shared`` handles the rerun.
@@ -993,7 +996,8 @@ def _partition_one_year(nee, ta, sw_in, ta_f, sw_in_f, vpd, julday, hr, nperday,
     window_counts = out['_window_counts'] = new_counts()
 
     # Stage A: per-record NEE uncertainty (sigd). ONEFlux stores it as float32.
-    nee_fs_unc = _uncert_via_gapfill(nee, sw_in, ta, vpd, hr, nperday).astype(np.float32)
+    nee_fs_unc = _uncert_via_gapfill(nee, sw_in, ta, vpd, hr, nperday,
+                                     rows=rows).astype(np.float32)
 
     measured = _notnan(nee)
     D = dict(
@@ -1334,6 +1338,34 @@ class DaytimePartitioningDiive(DaytimePartitioningOneFlux):
     _ZERO_DARK_GPP = True
 
 
+def _full_year(index, year: int, dt: pd.Timedelta):
+    """The full grid of ``year`` and the position of each record on it.
+
+    ONEFlux gets each year as a full year. ``_estimate_parasets`` counts the
+    window centres from 1 January and uses them as record positions, so a year
+    that starts later, or that lacks rows, needs the rows that are missing.
+
+    Args:
+        index: The timestamps of one year, sorted.
+        year: The calendar year.
+        dt: Time between two records.
+
+    Returns:
+        ``(grid, positions)``, or None if the timestamps do not fit on one
+        grid (duplicates or an irregular time step).
+    """
+    midnight = pd.Timestamp(year=int(year), month=1, day=1, tz=index.tz)
+    after = pd.Timestamp(year=int(year) + 1, month=1, day=1, tz=index.tz)
+    if dt <= pd.Timedelta(0):
+        return None
+    grid = pd.date_range(midnight + (index[0] - midnight) % dt, after, freq=dt,
+                         inclusive='left')
+    positions = grid.get_indexer(index)
+    if (positions < 0).any() or (np.diff(positions) <= 0).any():
+        return None
+    return grid, positions
+
+
 def _run_shared(parts: dict) -> None:
     """Run ``{label: DaytimePartitioningOneFlux}`` year by year with shared removed days.
 
@@ -1357,10 +1389,6 @@ def _run_shared(parts: dict) -> None:
     dt_min = np.median(np.diff(index.values).astype('timedelta64[m]').astype(float))
     nperday = int(round(24 * 60 / dt_min)) if dt_min > 0 else 48
 
-    # END-convention hour (diive may use MIDDLE-stamped index); ONEFlux hr
-    # is on the 0.0 / 0.5 grid -> derive from the period end.
-    end = index + pd.Timedelta(minutes=int(dt_min / 2))
-
     # Hourly data: ONEFlux partitions the daytime on a half-hourly grid.
     # library.create_data_structures (library.py:1264-1287) repeats every
     # record of a year with fewer than 17000 records, which in its pipeline
@@ -1376,16 +1404,7 @@ def _run_shared(parts: dict) -> None:
     # library.py:1267): the nighttime partitioning runs on the hourly records.
     duplicate = nperday == 24
     if duplicate:
-        end_first = (end - pd.Timedelta(minutes=30)).values
-        end = pd.DatetimeIndex(np.column_stack([end_first, end.values]).ravel())
         nperday = 48
-    years_grid = np.repeat(years, 2) if duplicate else years
-
-    def on_grid(a):
-        return np.repeat(a, 2) if duplicate else a
-
-    hr_all = (end.hour + np.where(end.minute == 0, 0.0, 0.5)).to_numpy().astype(np.float32)
-    julday_all = end.dayofyear.to_numpy().astype(np.float32)
 
     vpd_factor = 10.0 if first.vpd_in_kpa else 1.0
     verbose = first.verbose
@@ -1397,8 +1416,32 @@ def _run_shared(parts: dict) -> None:
 
     for year in np.unique(years):
         ym = years == year
-        yg = years_grid == year
-        julday = julday_all[yg]
+        full = _full_year(index[ym], year, pd.Timedelta(minutes=dt_min))
+        if full is None:
+            warn(f"Daytime partitioning ({first._NAME}): the timestamps of {year} "
+                 f"are not on a regular grid. The results can be wrong.",
+                 verbose=verbose)
+            full = index[ym], np.arange(ym.sum())
+        grid, positions = full
+
+        def on_grid(a):
+            """The records of the year on its full grid, with missing rows as NaN."""
+            out = np.full(len(grid), np.nan)
+            out[positions] = a[ym]
+            return np.repeat(out, 2) if duplicate else out
+
+        rows = np.zeros(len(grid), dtype=bool)
+        rows[positions] = True
+        rows = None if rows.all() else np.repeat(rows, 2) if duplicate else rows
+
+        # END-convention hour (diive may use MIDDLE-stamped index); ONEFlux hr
+        # is on the 0.0 / 0.5 grid -> derive from the period end.
+        end = grid + pd.Timedelta(minutes=int(dt_min / 2))
+        if duplicate:
+            end_first = (end - pd.Timedelta(minutes=30)).values
+            end = pd.DatetimeIndex(np.column_stack([end_first, end.values]).ravel())
+        hr = (end.hour + np.where(end.minute == 0, 0.0, 0.5)).to_numpy().astype(np.float32)
+        julday = end.dayofyear.to_numpy().astype(np.float32)
         # The END timestamp of a year's last record already belongs to the
         # next year, so its day-of-year wraps to 1 and the record would be
         # pooled into the January windows. ONEFlux repairs the same wrap in
@@ -1407,22 +1450,23 @@ def _run_shared(parts: dict) -> None:
             julday = julday.copy()
             julday[-1] = julday[-2] + 1
         # The gap-filled NEE of each series' first record of the year, the
-        # one value of nee_f that ONEFlux's daytime partitioning reads.
+        # one value of nee_f that ONEFlux's daytime partitioning reads. In a
+        # year that starts later it is the first record of the data.
         nee_f_first = {label: (_to_sentinel(p._inputs['nee_f'].to_numpy()[ym][:1])[0]
                                if 'nee_f' in p._inputs else None)
                        for label, p in parts.items()}
         outs, ranges = _partition_year_shared(
-            nees={label: _to_sentinel(on_grid(p._inputs['nee'].to_numpy()[ym]))
+            nees={label: _to_sentinel(on_grid(p._inputs['nee'].to_numpy()))
                   for label, p in parts.items()},
             nee_f_first=nee_f_first, year=int(year),
-            ta=_to_sentinel(on_grid(df['ta'].to_numpy()[ym])),
-            sw_in=_to_sentinel(on_grid(df['sw_in'].to_numpy()[ym])),
-            ta_f=_to_sentinel(on_grid(df['ta_f'].to_numpy()[ym])),
-            sw_in_f=_to_sentinel(on_grid(df['sw_in_f'].to_numpy()[ym])),
-            vpd=_to_sentinel(on_grid(df['vpd'].to_numpy()[ym] * vpd_factor)),
-            julday=julday, hr=hr_all[yg], nperday=nperday,
+            ta=_to_sentinel(on_grid(df['ta'].to_numpy())),
+            sw_in=_to_sentinel(on_grid(df['sw_in'].to_numpy())),
+            ta_f=_to_sentinel(on_grid(df['ta_f'].to_numpy())),
+            sw_in_f=_to_sentinel(on_grid(df['sw_in_f'].to_numpy())),
+            vpd=_to_sentinel(on_grid(df['vpd'].to_numpy() * vpd_factor)),
+            julday=julday, hr=hr, nperday=nperday,
             verbose=verbose, reject_alpha_at_start=first.reject_alpha_at_start,
-            zero_dark_gpp=first._ZERO_DARK_GPP)
+            zero_dark_gpp=first._ZERO_DARK_GPP, rows=rows)
         removed[int(year)] = ranges
         for label, out in outs.items():
             window_counts[label][int(year)] = out.get('_window_counts', new_counts())
@@ -1431,7 +1475,8 @@ def _run_shared(parts: dict) -> None:
                 # keeps it. Window parameters sit at even grid records
                 # ((day_begin + 2) * 48 with day_begin a multiple of 2), so
                 # none is lost.
-                results[label].loc[ym, col] = out[col][::2] if duplicate else out[col]
+                values = out[col][::2] if duplicate else out[col]
+                results[label].loc[ym, col] = values[positions]
 
     for label, p in parts.items():
         tag = f'_DT_{p._TAG}'

@@ -985,7 +985,8 @@ def plot_gapfilled_cumulative(data, gain: float = 1, units: str = "",
         cp.figure_title(fig, f"Cumulative gap-filled {flux}, all series", subtitle)
     else:
         n = len(series_info)
-        fig, axes = plt.subplots(1, n, figsize=(min(18, 5.2 * n + 1), 6), sharey=True,
+        # At least as wide as the text below the title
+        fig, axes = plt.subplots(1, n, figsize=(max(11, min(18, 5.2 * n + 1)), 6), sharey=True,
                                  layout='constrained', squeeze=False)
         month_starts = [1, 32, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335]
         month_names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct',

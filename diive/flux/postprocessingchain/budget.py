@@ -13,9 +13,10 @@ only the main gap-filling method of the run
 (:meth:`~diive.flux.postprocessingchain.container.FluxLevelData.main_gapfill_method`),
 so its range is the spread over the u* scenarios. ``methods='all'`` adds the
 extra methods as a second source of spread. The annual sums of every method
-that ran are in ``method_sums`` for comparison. Per year the budget gives the median,
-the lowest and the highest member, and the share of the variance across the
-members from each source. The shares are the main effects of the full grid:
+that ran are in ``method_sums`` for comparison. Per year the budget gives the sum
+of the main member (``main``: the REF scenario or the 50th percentile, with the main
+gap-filling method or the first variant), the median, the lowest and the highest member, and
+the share of the variance across the members from each source. The shares are the main effects of the full grid:
 the variance of the means over one source (the other source averaged), divided
 by the variance of all members. The rest is the interaction of the two
 sources. The choices are varied together, not added in quadrature, because
@@ -92,7 +93,8 @@ class AnnualBudget:
             ``ustar``, the second source, ``column`` (the ``fpc_df`` column),
             ``sum`` and ``unfilled`` (records the sum skips because they are
             missing).
-        table: One row per year, with ``median``, ``min``, ``max``, ``n``
+        table: One row per year, with ``main`` (sum of ``main_member``, not
+            for a sweep), ``median``, ``min``, ``max``, ``n``
             (members), ``share_<source>`` for both sources and
             ``share_interaction`` (fractions of the variance, NaN when a
             member has no sum or all members are equal) and ``complete``
@@ -112,6 +114,10 @@ class AnnualBudget:
         method_sums_scenario: The u* scenario of ``method_sums``: the one the
             REF maps to, else the percentile nearest to 50, else the middle
             scenario.
+        main_member: The member of the column ``main``, ``{'ustar': ...,
+            <second source>: ...}``. The u* scenario is chosen as for
+            ``method_sums_scenario``. It is the same for NEE, GPP and RECO, so
+            their main sums belong together. ``None`` for a sweep.
     """
     variable: str
     units: str
@@ -122,6 +128,7 @@ class AnnualBudget:
     random_member: dict | None = None
     method_sums: pd.DataFrame | None = None
     method_sums_scenario: str | None = None
+    main_member: dict | None = None
 
     def level_means(self, year: int) -> dict:
         """Mean annual sum per level of each source in ``year``, the other
@@ -147,10 +154,14 @@ class AnnualBudget:
                 'shares': {k[len('share_'):]: _round(row[k], 3)
                            for k in self.table.columns if k.startswith('share_')},
             }
+            if self.main_member is not None:
+                years[str(year)]['main'] = _round(row['main'], decimals)
             if self.random_member is not None:
                 years[str(year)]['random_sd'] = _round(row['random_sd'], decimals)
         out = {'units': self.units, 'levels': {k: list(v) for k, v in self.levels.items()},
                'years': years}
+        if self.main_member is not None:
+            out['main_member'] = dict(self.main_member)
         if self.random_member is not None:
             out['random_error'] = {'method': 'PAS20', 'sigma': 1, 'records': 'measured',
                                    'member': dict(self.random_member)}
@@ -212,13 +223,16 @@ class AnnualBudget:
                 text += f", {share:.0%} of the variance"
             ax.annotate(text, (hi, y), xytext=(6, 0), textcoords='offset points',
                         va='center', fontsize=9, color=cp.INK, annotation_clip=False)
-        ax.axvline(row['median'], color=cp.INK, linewidth=1.2, linestyle='--')
+        name, value = 'median', row['median']
+        if self.main_member is not None:
+            name, value = self.main_member['ustar'], row['main']
+        ax.axvline(value, color=cp.INK, linewidth=1.2, linestyle='--')
         ax.set_yticks(range(len(bars)), [b[0] for b in reversed(bars)])
         ax.set_xlabel(f"Annual {self.variable}{f' ({self.units})' if self.units else ''}")
         ax.use_sticky_edges = False
         ax.margins(x=0.35)
         cp.style_axes(ax, grid_axis='x')
-        title = (f"{self.variable} {year}: median {row['median']:,.0f}{u}, "
+        title = (f"{self.variable} {year}: {name} {value:,.0f}{u}, "
                  f"{int(row['n'])} members")
         if not row['complete']:
             title += " (incomplete year)"
@@ -333,6 +347,11 @@ def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: s
     members = pd.DataFrame(rows)
 
     table = _budget_table(members, ('ustar', second), df.index)
+    main_level = data.main_gapfill_method() if second == 'gapfilling' else None
+    main = {'ustar': _reference_scenario(data, scenarios),
+            second: main_level if main_level in chosen else chosen[0]}
+    own = members[(members['ustar'] == main['ustar']) & (members[second] == main[second])]
+    table.insert(0, 'main', own.set_index('year')['sum'].reindex(table.index))
     sums_by_method, sums_scenario = None, None
     if second == 'gapfilling':
         sums_by_method, sums_scenario = _method_sums(data, found, gain)
@@ -347,21 +366,17 @@ def annual_budget(data, variable: str | None = None, gain: float = 1.0, units: s
     return AnnualBudget(variable=var, units=units, sources=('ustar', second),
                         levels={'ustar': list(scenarios), second: list(chosen)},
                         members=members, table=table, random_member=ref,
-                        method_sums=sums_by_method, method_sums_scenario=sums_scenario)
+                        method_sums=sums_by_method, method_sums_scenario=sums_scenario,
+                        main_member=main)
 
 
 def _reference_scenario(data, scenarios: list) -> str:
-    """The u* scenario the REF maps to, else the one with the percentile
-    nearest to 50, else the middle one."""
+    """The u* scenario the REF maps to, else ``middle_scenario``."""
+    from diive.flux.postprocessingchain.levels._shared import middle_scenario
     ref = getattr(data.levels, 'ustar_reference', None)
     if ref is not None and ref.scenario in scenarios:
         return ref.scenario
-    sc = getattr(data.levels, 'ustar_scenarios', None)
-    pct = getattr(sc, 'percentiles', None) or {}
-    known = [s for s in scenarios if s in pct]
-    if known:
-        return min(known, key=lambda s: abs(pct[s] - 50))
-    return scenarios[len(scenarios) // 2]
+    return middle_scenario(data, scenarios)
 
 
 def _method_sums(data, found: dict, gain: float) -> tuple:

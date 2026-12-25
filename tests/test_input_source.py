@@ -148,6 +148,7 @@ class TestProblems(_SourceCase):
         self.meteo['TA_1_1_1'] = '1,5'
         self._meteo(sep=';')
         self._problem('decimal comma')
+        self.meteo['TA_1_1_1'] = '1.5'
         self._meteo('m_1.csv')
         self._meteo('m_2.csv', fmt='%Y%m%d%H%M')
         self._problem('one .* table per format', self._text(files='m_*.csv'))

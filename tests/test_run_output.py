@@ -174,7 +174,7 @@ class TestRunOutput(unittest.TestCase):
         parts = ['# diive fluxchain run: CH-AWS', '## Results', '### FC', '| Year | NEE (gC m-2) |',
                  '| 2021 * | 8.74 |', '| All records | 1488 |  |', '| Measured | 811 | 54.5% |',
                  '| After L3.3 (u* filter), CUT_50 | 706 | 47.4% |', 'FC_cumulative.png', '### LE',
-                 'LE_cumulative.png', '## Run', '## Input', '## Flux FC', 'FC_budget_',
+                 'LE_cumulative.png', '## Run', '## Input', '## Flux FC',
                  '## Flux LE']
         at = [text.index(p) for p in parts]
         self.assertEqual(at, sorted(at))

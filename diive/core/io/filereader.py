@@ -330,6 +330,7 @@ class MultiDataFileReader:
                 incoming_data_df, incoming_metadata_df = reader.get_filedata()
                 self.messages_ += reader.messages_
                 self.file_records_.append(file_records(incoming_data_df, filepath))
+                self._warn_no_records(self.file_records_[-1])
                 if isinstance(data_df, DataFrame):
                     message = overlap_message(data_df, incoming_data_df, filepath)
                     if message:
@@ -340,6 +341,7 @@ class MultiDataFileReader:
                                               incoming_metadata_df=incoming_metadata_df, metadata_df=metadata_df)
             except pandas.errors.EmptyDataError:
                 self.file_records_.append(file_records(DataFrame(), filepath))
+                self._warn_no_records(self.file_records_[-1])
                 continue
             finally:
                 if self.progress_callback:
@@ -353,6 +355,12 @@ class MultiDataFileReader:
                              f"configuration matches them (first file: {self.filepaths[0]}).")
         data_df = sort_multiindex_columns_names(df=data_df, priority_vars=None)
         return data_df, metadata_df
+
+    def _warn_no_records(self, records: dict) -> None:
+        message = no_records_message(records)
+        if message:
+            warn(message)
+            self.messages_.append(message)
 
     def _merge_with_existing(self,
                              incoming_data_df: DataFrame, data_df: DataFrame,
@@ -396,6 +404,46 @@ def file_records(df: DataFrame, filepath) -> dict:
             out.update(gaps=len(missing), missing=int(missing.sum()),
                        longest=missing.max() * step)
     return out
+
+
+def no_records_message(records: dict) -> str | None:
+    """Text about a file without records, None if it has some.
+
+    Args:
+        records: Result of :func:`file_records`.
+    """
+    if records['records']:
+        return None
+    return (f"{records['path'].name}: no records. The file is empty or not complete, so the "
+            f"data do not have it.")
+
+
+def duplicates_message(df: DataFrame, filepath) -> str | None:
+    """Text about records of one file that have the same timestamp and other
+    values. The last one is used. None if there are no such records.
+
+    Args:
+        df: Data of the file with all records, before duplicates are removed.
+        filepath: Path of the file.
+    """
+    again = df.index.notna() & df.index.duplicated(keep='last')
+    if not again.any():
+        return None
+    old = df[again]
+    kept = df[df.index.notna() & ~df.index.duplicated(keep='last')].loc[old.index]
+    names, other = [], pd.Series(False, index=range(len(old)))
+    for i in range(df.shape[1]):
+        a, b = old.iloc[:, i].reset_index(drop=True), kept.iloc[:, i].reset_index(drop=True)
+        differs = (a != b) & ~(a.isna() & b.isna())
+        if differs.any():
+            name = df.columns[i]
+            names.append(str(name[0] if isinstance(name, tuple) else name))
+            other |= differs
+    if not names:
+        return None
+    shown = ', '.join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else '')
+    return (f"{Path(filepath).name}: {int(other.sum())} record(s) have the same timestamp as "
+            f"a later record in the file, with other values ({shown}). The last one is used.")
 
 
 def overlap_message(existing: DataFrame, incoming: DataFrame, filepath) -> str | None:
@@ -488,6 +536,32 @@ class ReadFileType:
         data_df, metadata_df = datafilereader.get_data()
         self.messages_ = datafilereader.messages_
         return data_df, metadata_df
+
+
+def _text_values_message(raw: DataFrame, numeric: DataFrame) -> str | None:
+    """What :func:`convert_data_to_numeric` removed from columns with numbers:
+    text such as ``5,3`` or ``#DIV/0!``. Columns with only text (``filename``) are not
+    data and are not named, unless the text is numbers with a decimal comma."""
+    n, names, example = 0, [], None
+    for i in range(raw.shape[1]):
+        column = raw.iloc[:, i]
+        if pd.api.types.is_numeric_dtype(column) or pd.api.types.is_datetime64_any_dtype(column):
+            continue
+        values = numeric.iloc[:, i]
+        lost = column[(column.notna() & values.isna()).to_numpy()].astype(str).str.strip()
+        lost = lost[lost != '']
+        if lost.empty or not (values.notna().any()
+                              or lost.str.fullmatch(r'[+-]?\d*,\d+').any()):
+            continue
+        n += len(lost)
+        name = raw.columns[i]
+        names.append(str(name[0] if isinstance(name, tuple) else name))
+        example = example or lost.iloc[0]
+    if not names:
+        return None
+    shown = ', '.join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else '')
+    return (f"{n} value(s) in column(s) {shown} are text and not numbers, for example "
+            f"{example!r}. They are missing in the data.")
 
 
 class DataFileReader:
@@ -611,6 +685,10 @@ class DataFileReader:
 
         # Sanitize timestamp
         if self.timestamp_idx_col:
+            message = duplicates_message(self.data_df, self.filepath)
+            if message:
+                warn(message)
+                self.messages_.append(message)
             sanitizer = TimestampSanitizer(data=self.data_df,
                                            output_middle_timestamp=self.output_middle_timestamp,
                                            nominal_freq=self.data_freq)
@@ -623,7 +701,13 @@ class DataFileReader:
                 self.messages_.append(message)
 
         # Make data numeric
-        self.data_df = convert_data_to_numeric(df=self.data_df)
+        raw = self.data_df
+        self.data_df = convert_data_to_numeric(df=raw)
+        message = _text_values_message(raw, self.data_df)
+        if message:
+            message = f"{self.filepath.name}: {message}"
+            warn(message)
+            self.messages_.append(message)
 
         # Get metadata, info about variables, units and more
         self.metadata_df = self._get_metadata(varnames_list=varnames_list, varunits_list=varunits_list)

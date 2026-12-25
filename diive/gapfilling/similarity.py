@@ -172,6 +172,7 @@ def mds_gapfill_cascade(tofill, swin, ta, vpd, hr, nperday, *,
                         rules: str = 'oneflux',
                         sd_func=None,
                         sample_ok=None,
+                        predict=None,
                         progress_callback=None):
     """MDS marginal-distribution-sampling cascade (ONEFlux or REddyProc rules).
 
@@ -246,6 +247,9 @@ def mds_gapfill_cascade(tofill, swin, ta, vpd, hr, nperday, *,
             diurnal-cycle method ignores it. Mirrors C ``gf_mds``: method 1
             needs all three drivers eligible, method 2 only SWIN. Off
             (``None``) by default.
+        predict: optional boolean array: False where no prediction is needed.
+            Such a record gets none. It saves the time to search for samples
+            and does not change the other predictions.
         sd_func: optional ``callable(values, ddof)`` that replaces
             ``np.std(values, ddof=ddof)`` for the SD of the similar samples, for
             a caller whose reference computes the SD with different arithmetic.
@@ -309,6 +313,8 @@ def mds_gapfill_cascade(tofill, swin, ta, vpd, hr, nperday, *,
     # Records eligible to receive a fill: not in an excluded marginal gap, and
     # (gap-filling mode) originally missing — uncertainty mode predicts all.
     eligible = ~large if fill_all else (~large & ~target_valid)
+    if predict is not None:
+        eligible &= predict
     # Progress is reported over the actual gaps (originally-missing eligible
     # records), even in fill_all mode where measured records are also predicted.
     gap_eligible = ~large & ~target_valid

@@ -141,7 +141,9 @@ class TestStepwiseRun(unittest.TestCase):
         pd.testing.assert_frame_equal(_project_data(folder), _project_data(self.tmp / 'ref.diive'),
                                       check_exact=True)
         config, _ = config_with_roles(config, data.meta.roles)
-        ref = run_record(data, config=config, inputs=site.input_paths())
+        from diive.flux.postprocessingchain.site import _input_format
+        ref = run_record(data, config=config, inputs=site.input_paths(),
+                         input_format=_input_format(site))
         ref.pop('created')
         self.assertEqual(_record(folder), json.loads(json.dumps(ref)))
 

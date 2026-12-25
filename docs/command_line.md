@@ -113,8 +113,8 @@ diive finds the files with the fluxes and writes one `[[input.source]]` table fo
 (see [Add files in another format](#add-files-in-another-format)):
 
 - diive finds the columns for radiation, air temperature and VPD by their names, for example `SW_IN`,
-  `SWin_1_1_1`, `Rg_1_1_1`, `TA_LAE_MS` or `VPD_1_1_1`. If the name is not a FLUXNET name, the comment
-  in the site file tells you to check the column.
+  `SWin_1_1_1`, `Rg_1_1_1`, `TA_LAE_MS` or `VPD_1_1_1`. If the name is not a FLUXNET name, the console
+  and the comment in the site file tell you to check the column.
 - For the `_f` roles, diive prefers gap-filled columns, for example `SW_IN_F` or `SW_IN_gfXG`.
 - The end of the name of the time column (`_START`, `_MIDDLE` or `_END`) gives `timestamp_is`. diive
   also finds `"middle"` from the times. In other cases, `timestamp_is` is empty and has the word
@@ -273,7 +273,8 @@ sw_in = "SW_IN"                  # a column of the meteo files
 | `columns` | The columns to use, for example `["SW_IN", "TA"]`. Without this key, diive uses all columns. |
 
 A CSV file has one row with the column names. A second row with the units is possible. The columns
-are separated by a comma, a semicolon or a tab. Numbers have a decimal point.
+are separated by a comma, a semicolon or a tab. Numbers have a decimal point. diive refuses a file
+with decimal commas.
 
 Rules for the data:
 
@@ -281,8 +282,9 @@ Rules for the data:
   `timestamp_is` in all cases.
 - The time resolution is the same as in `[input]`. diive does not calculate means.
 - The period stays the period of `[input]`. diive does not use records before or after it.
-- A column can have values in one input only. If a column has values in two inputs, diive stops and
-  shows its name. Select the columns with `columns`.
+- Two inputs can have the same column, for example the files of two loggers, if they do not have
+  values at the same timestamps. diive then joins them. If they have values at the same timestamps,
+  diive stops and shows the name of the column. Select the columns with `columns`.
 
 `diive fluxchain check` shows how many records of `[input]` have values from each table.
 
@@ -342,8 +344,21 @@ A line `WARNING:` does not stop the run, but the results can be wrong. Read thes
 
 - records without a readable timestamp, which diive removes
 - records that are in two input files with other values. diive uses the values of the earlier file.
+- records with the same timestamp and other values in one file. diive uses the last one.
+- an input file without records, for example because the copy of the file was not complete
+- a driver with many missing records (more than 5 %). There, the gap-filling is less accurate, and GPP
+  and RECO have no values.
+- a driver with values that are not possible, for example a code such as -7999 for missing values. The
+  limits are -90 to 60 degC, -50 to 1800 W m-2 and -1 to 15 kPa.
+- a storage term without values, or without values for more than half of the records of the flux
 - other coordinates in the site file than in the EddyPro files
-- measured radiation in many night records, a sign of wrong coordinates or a wrong UTC offset
+- measured radiation in many night records, a sign of wrong timestamps in the file with the
+  radiation, wrong coordinates or a wrong UTC offset
+- months in which more than 5 % of the measured values of a flux are outside the absolute limits of
+  Level 3.2 (FC -100 to 70 umol m-2 s-1, LE and H -300 to 1000 W m-2), a sign of a problem of the
+  instrument. The outlier tests compare a record with its neighbours, so they do not find all bad
+  values in such a period. Look at the data, and remove a bad period with a decision. diive removes
+  nothing because of this warning.
 
 A line `NOTE:` does not stop the run. It tells you, for example, which keys of the site file
 are not the same as in the preset, or that a year has few nighttime records for the u*
@@ -382,10 +397,10 @@ FC  L4.2  partitioning   nighttime diive                             0 s
 
 Results
   FC
-    NEE, GPP, RECO: median (range) of 3 u* scenarios
-    Year    NEE (gC m-2)          GPP (gC m-2)               RECO (gC m-2)
-    2021 *  8.74 (5.04 to 16.86)  395.87 (381.59 to 434.40)  404.53 (386.55 to 451.18)
-    Measured records: 47.4% (43.7% to 50.1%) of 1488 records.
+    NEE, GPP, RECO: u* scenario CUT_50 (range of 3 u* scenarios)
+    Year    NEE (gC m-2)           GPP (gC m-2)               RECO (gC m-2)
+    2021 *  14.10 (8.91 to 26.89)  390.55 (377.76 to 424.41)  404.53 (386.55 to 451.18)
+    Records kept after L3.3: 47.4% (43.7% to 50.1%) of 1488 records.
   * Incomplete year or missing records. This is not an annual sum.
 Open first: C:\data\CH-AWS\CH-AWS_fluxchain.diive\report.html
 Results as a table: C:\data\CH-AWS\CH-AWS_fluxchain.diive\results.csv
@@ -397,11 +412,20 @@ Next: diive fluxchain view CH-AWS\CH-AWS_fluxchain.diive
   After the u* filter, there is one number per u* scenario. While a level runs, a terminal shows the
   time so far, and in Level 4.1 the scenario.
 - The console always shows warnings and errors. All other text is in `run.log` in the result folder.
-- The sum per year is the median over the u* scenarios, as in the report. The range is in
-  parentheses. For GPP and RECO, the median and the range also include the partitioning variants.
+- The sum per year is from the main u* scenario, as in the report: the REF if the run selects one,
+  else the 50th percentile (`CUT_50`). NEE, GPP and RECO are from the same scenario. The range over
+  all u* scenarios is in parentheses. For GPP and RECO, the range also includes the partitioning
+  variants, and the sum is from the first variant.
+- With the nighttime method, NEE is RECO minus GPP. This is not true for the daytime method, for
+  records without a driver, or if GPP and RECO are from another gap-filling method than NEE. A line
+  below the sums tells you if this is the case.
+- If the run selects the REF of GPP and RECO, a line below the sums gives the sums of these columns.
+  As in ONEFlux, GPP and RECO have their own selection, so these sums are not the same as in the table.
 - A year with `*` is not complete, so its sum is not an annual sum.
-- **Measured records** is the share of all records that have a measured flux after the quality tests,
-  the outlier tests and the u* filter.
+- **Records kept after L3.3** is the share of all records that have a measured flux after the quality
+  tests, the outlier tests and the u* filter.
+- A line with `WARNING` names the months in which many values are outside the absolute limits. See
+  [Check the site file](#3-check-the-site-file).
 - **Open first** gives the report. **Next** gives the next command. If the settings have more levels
   than the run, this command continues the run.
 
@@ -423,7 +447,8 @@ diive to another version, all levels run again.
 Options:
 
 - `--flux NAME`: run only the table `[flux.NAME]`. For more fluxes, write `--flux FC,LE`. The other fluxes in the result folder stay as they are: their saved levels, their
-  columns in `data.parquet` and their record.
+  columns in `data.parquet` and their record. A warning names a flux with results from other input
+  data.
 - `--out FOLDER`: the result folder. The default is `<site file name>_fluxchain.diive` next to
   the site file, for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`. Give a new folder, an empty
   folder or a result folder of the same site. In a folder with other files, diive writes nothing and
@@ -432,7 +457,8 @@ Options:
   `--until L3.3`. If an earlier level runs again, the saved levels after `--until` do not fit any
   more. The run removes them and warns about them.
 - `--fresh`: run all levels again, also those that are up to date.
-- `--no-figures`: write the report without figures.
+- `--no-figures`: write the report without figures. The run deletes the figures of an earlier run,
+  because they do not show the new results.
 - `--verbose`: show all text on the console, not only in `run.log`.
 - `--level LEVEL`: run only this level, also if it is up to date. You do not need this option after a
   change of the settings. The run uses the saved results of the levels before it.
@@ -551,14 +577,16 @@ first. Then it shows the sums per year that changed, and the number of other cha
 
 ```text
 Changed settings, input files and versions
-  FC  config.ustar_thresholds: [0.1] -> [0.12]
+  FC  config.ustar_thresholds: [0.08, 0.1, 0.12] -> [0.08, 0.12, 0.14]
 
-Changed sums per year (median of the u* scenarios)
-  Flux  Variable  Year    Unit    Old   New    Difference  Percent
-  FC    NEE       2021 *  gC m-2  8.74  16.86  +8.12       +92.9%
+Changed sums per year (main u* scenario)
+  Flux  Variable  Year    Unit    Old     New     Difference  Percent
+  FC    NEE       2021 *  gC m-2  14.10   30.19   +16.09      +114.1%
+  FC    GPP       2021 *  gC m-2  390.55  421.10  +30.55      +7.8%
+  FC    RECO      2021 *  gC m-2  404.53  451.18  +46.65      +11.5%
   * Incomplete year or missing records. This is not an annual sum.
 
-5 other changes. Use --all to show them.
+41 other changes. Use --all to show them.
 ```
 
 With no change, it shows `No changes.`
@@ -740,11 +768,12 @@ for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`, or into the folder of
 | `record.json` | The run record of each flux: software versions, hashes of the input files, site settings, the `FluxConfig` and the preset, record counts per level, thresholds, random seeds and annual sums |
 | `report.md`, `report.html` | The report: first the sums per year, the records per level and the cumulative sums of each flux. Then the changes since the earlier run, the input, a summary per level, the settings, a methods paragraph with references, and the annual sums with their range |
 | `run.log` | All text of the last run, also the text that the console does not show. After an error, it has the full Python error message. |
-| `figures/` | The figures of the report (annual budget and cumulative sums of each flux), as PNG files. `report.md` links them, `report.html` contains them. Not written with `--no-figures`. |
+| `figures/` | The figures of the report, as PNG files: the cumulative sums of each flux, and the annual budget if the range has more than one source. `report.md` links them, `report.html` contains them. Not written with `--no-figures`. |
 | `changes.txt` | Only after a run into an existing result folder: the changes since the last run with the same levels |
 | `history/` | Only after a run into an existing result folder: the `record.json` and the report (`.md`, `.html`) of the earlier runs |
 | `chain/<flux>/` | The saved result of each level, for `--level` and `--step`. The input data of the levels are in `data.parquet`. |
 | `unfinished.json` | Only while a run is not finished, or after it stopped with an error: the level, the error and the command to continue |
+| `run.lock` | Only while a run uses the folder. A second run into the same folder stops with a message. |
 | `data.csv`, `chain_<flux>_<level>.csv` | Only after `diive fluxchain export`: the data as CSV files. The next run that changes the results renames them to `*_old.csv`, because they have the data of the earlier run. |
 
 The file `report.html` contains its figures, so you can send this file alone.

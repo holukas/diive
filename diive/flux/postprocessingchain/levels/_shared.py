@@ -14,6 +14,7 @@ Part of the diive library: https://github.com/holukas/diive
 
 from __future__ import annotations
 
+import re
 import warnings
 
 import pandas as pd
@@ -115,17 +116,41 @@ def scenario_name(data: FluxLevelData, scenario: str) -> str:
     return scenario
 
 
+def label_percentiles(labels) -> dict[str, float]:
+    """The percentiles that u* labels name, ``{'CUT_50': 50.0}``.
+
+    The reverse of ``ustar_scenario_labels``: two or three digits are a whole
+    percentile, four digits hundredths (``CUT_4875`` is 48.75). Other labels are
+    left out. ``CUT_0``, ``CUT_1``, ... (thresholds without labels) are
+    positions, so a list with such a label gives no percentiles at all.
+    """
+    labels = [str(s) for s in labels]
+    if any(re.fullmatch(r'[CV]UT_\d', s) for s in labels):
+        return {}
+    out = {}
+    for s in labels:
+        m = re.fullmatch(r'[CV]UT_(\d{2,4})', s)
+        if m:
+            p = int(m[1]) / (100 if len(m[1]) == 4 else 1)
+            if p <= 100:
+                out[s] = p
+    return out
+
+
 def middle_scenario(data: FluxLevelData, labels) -> str:
     """The scenario of ``labels`` nearest the 50th percentile, e.g. ``CUT_50``.
 
     Taken by percentile, not by list position: of ``CUT_16``, ``CUT_50``,
-    ``CUT_84`` and a REF scenario the middle position is ``CUT_84``. Without
-    known percentiles (free labels of ``run_level33_constant_ustar``) the middle
-    position is used.
+    ``CUT_84`` and a REF scenario the middle position is ``CUT_84``. The
+    percentiles come from Level 3.3, or from the labels when the thresholds were
+    given as a list (:func:`label_percentiles`). Free labels name no percentile:
+    then the middle position is used.
     """
     labels = list(labels)
     rec = getattr(data.levels, 'ustar_scenarios', None)
-    percentiles = rec.percentiles if rec is not None else {}
+    percentiles = getattr(rec, 'percentiles', None) or {}
+    if not any(s in percentiles for s in labels):
+        percentiles = label_percentiles(labels)
     known = [s for s in labels if s in percentiles]
     if known:
         return min(known, key=lambda s: abs(percentiles[s] - 50))

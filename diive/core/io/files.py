@@ -221,7 +221,7 @@ def load_parquet_many(filepaths: list, output_middle_timestamp: bool = True,
     Returns:
         The merged DataFrame.
     """
-    from diive.core.io.filereader import file_records, overlap_message
+    from diive.core.io.filereader import file_records, no_records_message, overlap_message
     merged = None
     total = len(filepaths)
     for idx, filepath in enumerate(filepaths):
@@ -231,6 +231,11 @@ def load_parquet_many(filepaths: list, output_middle_timestamp: bool = True,
                           sanitize_timestamp=sanitize_timestamp)
         if records is not None:
             records.append(file_records(df, filepath))
+            message = no_records_message(records[-1])
+            if message:
+                warn(message)
+                if messages is not None:
+                    messages.append(message)
         if merged is None:
             merged = df
         else:

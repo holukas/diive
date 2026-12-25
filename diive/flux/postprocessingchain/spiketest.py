@@ -91,7 +91,8 @@ class SpikeTestResult:
         def rate(value):
             return '-' if pd.isna(value) else f"{value:.0%}"
 
-        sizes = ", ".join(f"{idx}: {rate(row['rate'])}" for idx, row in self.by_size.iterrows())
+        sizes = ", ".join(f"{round(iv.left, 2):g} to {iv.right:g} SD: {rate(row['rate'])}"
+                          for iv, row in self.by_size.iterrows())  # pandas gives 3 as 2.999
         diff = self.removed_real_with_spikes - self.removed_real
         return '\n'.join([
             f"Spike test: {n} spikes, {int(self.spikes['found'].sum())} found "

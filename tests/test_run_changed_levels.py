@@ -174,7 +174,7 @@ class TestRunChangedLevels(unittest.TestCase):
                                 [table[short].notna()].all(), short)
         self.assertEqual(columns.loc['LE_F', 'unit'], 'W m-2')
         self.assertEqual(columns.loc['GPP_NT_CUT_50', 'content'],
-                         'GPP, nighttime method, u* scenario CUT_50')
+                         'GPP, nighttime method (diive), u* scenario CUT_50')
         self.assertTrue(table['NEE_F_CUT_50_QC'].isin([0, 1, 2, 3]).all())
 
 

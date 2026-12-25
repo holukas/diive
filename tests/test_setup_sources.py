@@ -72,6 +72,55 @@ class TestSetup(_SiteCase):
         self.assertEqual((roles['ta'], roles['sw_in_f'], roles['vpd_f']),
                          ('TA_X', 'SW_IN_X', 'VPD_EP'))
 
+    def test_choice_of_the_column(self):
+        """Never the reflected radiation or the soil temperature, and the console names the
+        choice."""
+        self.meteo = self.meteo.copy()
+        self._write('meteo.csv', 'TIMESTAMP_END', RG_OUT='SW_IN_1_1_1', TA_SOIL='TA_1_1_1',
+                    Rg_TOWER='SW_IN_1_1_1', Rg='SW_IN_1_1_1', T_AIR='TA_1_1_1')
+        path = self.data / 'meteo.csv'
+        meteo = pd.read_csv(path, dtype=str)
+        meteo.loc[3:40, ['Rg', 'T_AIR']] = ''  # the others have more values
+        meteo.to_csv(path, index=False)
+        setup, raw, _ = self._setup()
+        self.assertEqual((raw['roles']['sw_in'], raw['roles']['ta']), ('Rg', 'T_AIR'))
+        self.assertIn('Check these columns', setup.text())
+        self.assertIn('sw_in = Rg (also in the files: Rg_TOWER)', setup.text())
+
+    def test_two_loggers(self):
+        """Two files with another date format: one table each. A column that is only in the
+        second file of a format is found too."""
+        n = len(self.meteo) // 2
+        end, meteo = self.end, self.meteo
+        self.end, self.meteo = end.iloc[:n], meteo.iloc[:n]
+        self._write('m1.csv', 'TIMESTAMP_END', TA='TA_1_1_1', SW_IN='SW_IN_1_1_1')
+        self.end, self.meteo = end.iloc[n:], meteo.iloc[n:]
+        self._write('m2.csv', 'TIMESTAMP_END', fmt='%d.%m.%Y %H:%M', TA='TA_1_1_1',
+                    SW_IN='SW_IN_1_1_1')
+        setup, raw, _ = self._setup()
+        self.assertNotIn('Not used', setup.text())
+        self.assertEqual([s['files'] for s in raw['input']['source']],
+                         [['data/m1.csv'], ['data/m2.csv']])
+        from diive.flux.postprocessingchain.site import plan_site
+        plan = plan_site(setup.paths[0])
+        self.assertTrue(plan.ok, plan.text())
+        self.assertIn(', 1 missing', plan.role_values['sw_in'])
+        # The same records in both files: the reason names the columns
+        self.end, self.meteo = end.iloc[:n], meteo.iloc[:n]
+        self._write('m2.csv', 'TIMESTAMP_END', fmt='%d.%m.%Y %H:%M', TA='TA_1_1_1',
+                    SW_IN='SW_IN_1_1_1')
+        setup, raw, _ = self._setup()
+        self.assertEqual(len(raw['input']['source']), 1)
+        self.assertRegex(setup.text(), 'Not used: m2.csv: its column.* have values at the same '
+                                       'timestamps as m1.csv')
+        # A second file of one format with one more column
+        self._write('m2.csv', 'TIMESTAMP_END', RH='RH_1_1_1')
+        self._write('m1.csv', 'TIMESTAMP_END', TA='TA_1_1_1')
+        self.end, self.meteo = end.iloc[n:], meteo.iloc[n:]
+        self._write('m2.csv', 'TIMESTAMP_END', TA='TA_1_1_1', SW_IN='SW_IN_1_1_1')
+        setup, raw, _ = self._setup()
+        self.assertEqual(raw['roles']['sw_in'], 'SW_IN')
+
     def test_part_of_the_period(self):
         """Middle is seen from the times. Start or end stays for the user."""
         self._write('meteo.csv', 'TIME', shift='-15min', SW_IN='SW_IN_1_1_1')
@@ -135,7 +184,7 @@ class TestSetup(_SiteCase):
         setup, raw, _ = self._setup()
         self.assertNotIn('source', raw['input'])
         notes = '\n'.join(setup.notes)
-        self.assertRegex(notes, 'Not used: rain.csv. No new column')
+        self.assertRegex(notes, 'Not used: rain.csv. No column')
         self.assertRegex(notes, 'Not used: info.csv')
         self.assertRegex(notes, 'Not used: fast.csv: the time resolution is 60 min')
         self.assertIn('SW_IN', ' '.join(setup.missing))

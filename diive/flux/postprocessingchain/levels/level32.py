@@ -447,6 +447,56 @@ FLUXIT_FLUX_LIMITS = {'FC': (-100.0, 70.0), 'LE': (-300.0, 1000.0), 'H': (-300.0
                       'TAU': (-7.0, 0.1)}
 
 
+#: Share of the measured values of a month outside the absolute limits that is a sign of a
+#: problem of the instrument. CH-LAE 2016-2026: 4 of 381 months of FC, LE and H have more.
+BAD_MONTH_SHARE = 0.05
+
+
+def months_outside_limits(data: FluxLevelData) -> dict:
+    """Months with more than 5 % of the measured flux values outside :data:`FLUXIT_FLUX_LIMITS`.
+
+    The outlier tests of Level 3.2 compare a record with its neighbours. If an instrument has a
+    problem for weeks, the neighbours are bad too, and many bad values stay. This function only
+    finds such months, it removes nothing. Records that a manual decision removes do not count,
+    and a month needs one day of measured values.
+
+    Args:
+        data: Chain container from ``init_flux_data`` or a later level.
+
+    Returns:
+        ``{'2023-10': 0.092, ...}``, the share per month. Empty for a flux without limits.
+    """
+    from diive.preprocessing.decisions import period_bounds
+    limits = FLUXIT_FLUX_LIMITS.get(data.meta.fluxcol)
+    if limits is None:
+        return {}
+    flux = data.full_df[data.meta.fluxcol].astype(float).dropna()
+    for applied in getattr(data.meta, 'decisions', ()):
+        d = applied.decision
+        if d.variable == data.meta.fluxcol and d.action == 'remove':
+            start, end = period_bounds(d.start, d.end)
+            flux = flux[(flux.index < start) | (flux.index > end)]
+    if len(flux) < 2:
+        return {}
+    step = data.full_df.index.to_series().diff().median()
+    outside = ((flux < limits[0]) | (flux > limits[1])).groupby(flux.index.to_period('M'))
+    share = outside.mean()[outside.count() * step >= pd.Timedelta(days=1)]
+    return {str(m): round(float(v), 3) for m, v in share[share > BAD_MONTH_SHARE].items()}
+
+
+def bad_months_text(fluxcol: str, months: dict) -> str:
+    """Text about the months of :func:`months_outside_limits`, ``''`` without months."""
+    if not months:
+        return ''
+    lo, hi = FLUXIT_FLUX_LIMITS[fluxcol]
+    unit = {'FC': 'umol m-2 s-1', 'TAU': 'kg m-1 s-2'}.get(fluxcol, 'W m-2')
+    shown = ', '.join(f"{m} ({v:.0%})" for m, v in list(months.items())[:6])
+    more = f" and {len(months) - 6} more" if len(months) > 6 else ''
+    return (f"{fluxcol} has many values outside {lo:g} to {hi:g} {unit} in {shown}{more}. This can "
+            f"be a problem of the instrument, and the outlier tests do not find all bad values. "
+            f"Look at this period, and remove it with a decision if it is bad.")
+
+
 def flag_flux_limits(
         data: FluxLevelData,
         outlier_detector: StepwiseOutlierDetection,

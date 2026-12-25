@@ -377,6 +377,28 @@ The order is a recommendation. Each step can be one session.
 - [x] `changes.txt` after a partial run: confirmed and fixed (L514).
 - [x] The figure titles "Cumulative NEE_L3.1": confirmed and fixed (L517).
 
+**Full test with CH-OE2 2021-2023** (2026-12-25, EddyPro parquet file and a meteo CSV file, FC, LE and H,
+preset `diive`). `setup` and `check` needed no edit, the run took 6 min, a second run after two decisions
+3 min. FC, storage term and u\* are the same as in the earlier notebook. Points, all fixed
+2026-12-25 (tests: `tests/test_main_sums.py`, `tests/test_level_summary.py`):
+
+- [x] The sums show the median of the u\* scenarios per variable, but `results.csv` has `CUT_50` first. NEE 2021:
+  -224 in the table (this is `CUT_84`), -215 for `CUT_50`. NEE, GPP and RECO of one row can come from different
+  scenarios, so RECO - GPP is not NEE. Now `CUT_50` (or the
+  REF) with the range of the scenarios (`AnnualBudget.main_member`).
+- [x] No warning about a bad period. The sonic signal is noisy in October and November 2023, and H of 2023 was
+  847 MJ m-2 (467 without the period, 200 and 299 in 2021 and 2022). The outlier test cannot find it. Now
+  `check`, `run` and the report name months with more than 5 % of the values outside the absolute limits
+  (`months_outside_limits`). It removes nothing. CH-LAE 2016-2026: 4 of 381 flux-months, CH-CHA 2005-2024:
+  mainly 2008/2009.
+- [x] The warnings of the nighttime partitioning for 2020 and 2024 (10 and 2 records) show 12 lines, 4 per u\* scenario.
+- [x] "Measured records: 59.2%" on the console means after L3.3. The report has "Measured 97.5%".
+- [x] The test scores show n per year (5033, 7779, 5288) and n of all years (7779). A user expects the sum.
+- [x] The cumulative figure of a flux with one scenario leaves the right half empty (`plot_gapfilled_cumulative`).
+- [x] The budget figure has no information if the u\* threshold is the only source (100%).
+- [x] "2.999-4 SD" in the spike test summary: write "3-4 SD".
+- [x] `setup --data` does not mention a signal strength column (`CUSTOM_SIGNAL_STRENGTH_IRGA72_MEAN`).
+
 **Loose ends**
 
 - [ ] "A full run takes minutes to hours" in `docs/command_line.md`, `docs/ai_assistants.md` and
@@ -405,6 +427,83 @@ the site file, and only the review queue tab of the main window (`gui/tabs/revie
 file. Goal: select a period in the plot of a level, give the reason, save the decision, and run again from
 the level that needs it. Use the library for the decision file (`preprocessing/decisions.py`,
 `set_decision_file` in `site.py`) and share the code with the review queue tab.
+
+### 11.13 Second review of the command line
+Five reviewers read the code and used the commands on 2026-12-25: new user, many sites with scripts, flux
+scientist, developer, author of a paper. "(checked)": reproduced again by a second test. The others were
+reproduced by the reviewer only. Paths are in `diive/flux/postprocessingchain/`, except where another is given.
+
+**A. Wrong results**
+
+Fixed on 2026-12-25 (not committed yet), tests in `tests/test_interrupted_run.py`, `tests/test_main_sums.py` and
+`tests/test_partitioning_daytime_oneflux.py`:
+
+- [x] A1 Daytime partitioning, modes `diive` and `oneflux`: wrong for a year whose data do not start on 1 January, or
+  with missing rows. Each year now goes on its full grid (`daytime_oneflux.py` `_full_year`). Full years are bitwise
+  the same. Parity checked again for CH-DAV 2016, US-Ha1 2024 (hourly) and FI-Hyy 2023.
+- [x] A2 Main u\* scenario of given thresholds: the percentile comes from the label (`levels/_shared.py`
+  `label_percentiles`). Two labels that are equally far from 50 give the first one.
+- [x] A3 After an interrupted run: `steps.json` has `in_report: false` until the report is written. Such a flux gets a
+  new record, or is left out with a warning (`site.py` `_finished_fluxes`). A kept flux has only the levels of its record.
+- [x] A4 Lock file `run.lock` (`stepwise.py` `folder_lock`). It does not see a run on another computer in a folder
+  that a sync program copies.
+- [x] A5 `steps.json` is written before the level is saved. If it cannot be written, the run stops.
+- [x] A6 All rows are checked for decimal commas (`inputsource.py` `_decimal_comma`). The file reader warns about text
+  in columns with numbers (`filereader.py` `_text_values_message`).
+- [ ] A7 (found with A1) Nighttime partitioning, modes `diive` and `oneflux`: the 5-day windows start at the first day
+  of the data, so a year that starts later has other windows than ONEFlux with a full year. CH-DAV 2016 from 1 May:
+  RECO 1105 instead of 1100 gC m-2. Not a wrong result, but a small difference to ONEFlux. Decide if it is changed.
+
+**B. Misleading, or no warning**
+
+Fixed on 2026-12-25 (not committed yet), tests in `tests/test_input_warnings.py`, `tests/test_setup_sources.py`
+and `tests/test_ustar_reference.py`:
+
+- [x] B1 `inputwarnings.py`: `check` and `run` warn about drivers with more than 5 % missing records and about
+  impossible values (`DRIVER_LIMITS`). A wrong unit within the limits, for example degF, is not found.
+  Level 4.1 in the summary gives the records of the fallback model.
+- [x] B2 `setupsources.py`: `_OTHER` has more names (`OUT`, `SOIL`, ...), a usual name comes first
+  (`usual_name`), and a NOTE names the columns to check.
+- [x] B3 The same column can be in two `[[input.source]]` tables if the values are for other records
+  (`DoubleColumnError`). `setup` writes one table per format, and the reason for an unused file is correct.
+- [x] B4 `filereader.py` `duplicates_message`. Also found: the sort of the timestamps was not stable, so the last
+  record was not always the one that diive kept (`times.py` `sort_timestamp_ascending`). Parquet files have no
+  message.
+- [x] B5 `filereader.py` `no_records_message`, also for parquet files. Not found: a file that is cut after some rows.
+- [x] B6 `check` warns, and the summary and the methods text say that there is no storage term
+  (`n_set_to_zero` in the record).
+- [x] B7 `input` in the record (`site.py` `_input_format`). Parts that an older record does not have are not
+  compared (`record.py` `_LATER`).
+- [x] B8 The methods text says that the thresholds were given.
+- [x] B9 `reference_sums` in the record, and a line below the sums in the report and on the console.
+- [x] B10 A run deletes the figures of a flux when it writes new results (`_delete_figures`).
+- [x] B11 Warning on the console and in the report (`_kept_with_other_input`).
+- [x] B12 Guide corrected, and a line below the sums when NEE is not RECO minus GPP (`summary.py` `_sum_notes`).
+- [x] B13 `inputwarnings.py` `radiation_advice`.
+- [x] B14 Storage text by column name, `(ONEFlux)`, `(REddyProc)` or `(diive)` in `results_columns.csv`.
+
+**C. Crashes and messages**
+
+- [ ] C1 Windows encoding (cp1252, `degC` sign in the units), unsorted rows, Excel files and TOA5 files give messages
+  that do not help. A space after the comma in the header finds no column.
+- [ ] C2 Hourly data: Python text in the message, wrong limit of 4000 night records (2400), default Hampel window
+  26 days.
+- [ ] C3 A failed run before L2 leaves no trace in the result folder. Errors go to stdout and break at 80 characters.
+- [ ] C4 Copied `site.toml` names the original decision file. `decisions.toml` stays after the line is removed.
+- [ ] C5 `siteedit`/`set_flux_settings`: comments lost, lists on several lines, quoted keys. One editor for all.
+- [ ] C6 `hide_home` with a similar folder name, `~` in `--out`, `[ ]` in file names, decision file on another drive.
+- [ ] C7 Two `run_site` calls in one Python process share the log (`console.py` `_quiet`).
+- [ ] C8 An energy site without `USTAR` cannot run. Records of an older version give false changes in `diff`.
+
+**D. Suggestions**
+
+- [ ] D1 Find a time shift of the meteo data (radiation against `SW_IN_POT`, temperature against `TA_EP`).
+- [ ] D2 Lock file, and one rule for kept fluxes: use saved levels only if they fit the record.
+- [ ] D3 Exit code for "finished with warnings", a `status.json`, and go on with the other fluxes after an error.
+- [ ] D4 Report: time stamp (middle) and UTC offset, drivers in the methods text, "Repeat this run", git commit.
+- [ ] D5 More column names (`GlobalRad`, `SW_DOWN`, `TA [degC]`) and TOA5 files in `setup`.
+- [ ] D6 Sums for FCH4, FN2O and ET if the site file gives the unit.
+- [ ] D7 Python: `load_result(folder, flux)`, picklable `SiteFile`, documented exceptions, a Linux test job.
 
 ### 11.10 Keep despite flag (parked)
 A decision type that keeps records a quality test would reject. Parked on 2026-12-22.

@@ -59,7 +59,8 @@ class TestReportFigures(unittest.TestCase):
         import matplotlib.pyplot as plt
         names = [p.name for p in self.pngs]
         self.assertIn('FC_cumulative.png', names)
-        self.assertTrue(any(n.startswith('FC_budget_') for n in names), names)
+        # One u* scenario and one method: the range has no sources to compare
+        self.assertFalse(any('_budget_' in n for n in names), names)
         for p in self.pngs:
             self.assertEqual(p.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
         self.assertEqual(plt.get_fignums(), [])  # every figure closed

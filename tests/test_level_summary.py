@@ -98,7 +98,7 @@ class TestLevelSummary(unittest.TestCase):
         gaps = n['total'] - n['L3.3']['CUT_50']
         self.assertIn(f"CUT_50 {gaps} of {n['total']}", text['L4.1'])
         year, y = next(iter(rec['budget']['NEE']['years'].items()))
-        self.assertIn(f"{year}: {y['median']:,.2f}", text['L4.1'])
+        self.assertIn(f"{year}: {y['main']:,.2f}", text['L4.1'])
 
     def test_rejections_and_no_mds_scores(self):
         """Level 2 rejections from the record. MDS has no test scores."""
@@ -194,32 +194,42 @@ class TestLevelSummary(unittest.TestCase):
         share = f"{n['L3.3']['CUT_50'] / n['total']:.1%}"
         self.assertEqual(text.splitlines(), [
             'Results', '  FC', '    NEE: u* scenario CUT_50', '    Year    NEE (gC m-2)',
-            f"    2021 *  {y['median']:,.2f}",
-            f"    Measured records: {share} of {n['total']} records.",
+            f"    2021 *  {y['main']:,.2f}",
+            f"    Records kept after L3.3: {share} of {n['total']} records.",
             '  * Incomplete year or missing records. This is not an annual sum.',
             'Open first: report.html', 'Next: diive next'])
 
     def test_format_results_scenarios_and_partitioning(self):
-        """Median and range, GPP and RECO, complete years, on a record changed by hand."""
+        """Main sum and range, GPP and RECO, complete years, on a record changed by hand."""
         from diive.flux.postprocessingchain.summary import format_results
         rec = copy.deepcopy(self.rec41)
         rec['levels'].append('L4.2')
         rec['records'].update({'total': 1000, 'L3.3': {'CUT_16': 600, 'CUT_50': 500, 'CUT_84': 300}})
 
         def budget(second, median, n=3):
-            year = {'median': median, 'min': median - 10, 'max': median + 5, 'n': n, 'complete': True}
+            year = {'main': median + 1, 'median': median, 'min': median - 10, 'max': median + 5,
+                    'n': n, 'complete': True}
             return {'units': 'gC m-2', 'years': {'2021': year},
+                    'main_member': {'ustar': 'CUT_50', **{k: v[0] for k, v in second.items()}},
                     'levels': {'ustar': ['CUT_16', 'CUT_50', 'CUT_84'], **second}}
 
         variants = {'partitioning': ['nt_dv', 'dt_dv']}
         rec['budget'] = {'NEE': budget({'gapfilling': ['mds']}, -100.0),
                          'GPP': budget(variants, 1400.0, 6), 'RECO': budget(variants, 1300.0, 6)}
         text = format_results({'FC': rec})
-        self.assertIn('NEE: median (range) of 3 u* scenarios\n', text)
-        self.assertIn('GPP, RECO: median (range) of 3 u* scenarios and 2 partitioning variants', text)
-        self.assertRegex(text, r'2021 +-100\.00 \(-110\.00 to -95\.00\) +1,400\.00 '
-                               r'\(1,390\.00 to 1,405\.00\) +1,300\.00')
-        self.assertIn('Measured records: 50.0% (30.0% to 60.0%) of 1000 records.', text)
+        self.assertIn('NEE: u* scenario CUT_50 (range of 3 u* scenarios)\n', text)
+        self.assertIn('GPP, RECO: u* scenario CUT_50, nighttime diive (range of 3 u* scenarios '
+                      'and 2 partitioning variants)', text)
+        self.assertRegex(text, r'2021 +-99\.00 \(-110\.00 to -95\.00\) +1,401\.00 '
+                               r'\(1,390\.00 to 1,405\.00\) +1,301\.00')
+        self.assertIn('Records kept after L3.3: 50.0% (30.0% to 60.0%) of 1000 records.', text)
+        # A record of an older version has no main sum
+        old = copy.deepcopy(rec)
+        for b in old['budget'].values():
+            del b['main_member'], b['years']['2021']['main']
+        shown = format_results({'FC': old})
+        self.assertIn('NEE: median (range) of 3 u* scenarios\n', shown)
+        self.assertIn('-100.00 (-110.00', shown)
         self.assertNotIn('*  ', text)
         self.assertNotIn('Incomplete', text)
         # A flux without a known unit has no sums
@@ -287,18 +297,47 @@ class TestLevelSummary(unittest.TestCase):
         fc['config']['ustar_thresholds'] = [0.12]
         fc['records']['L3.3']['CUT_50'] -= 1
         y = fc['budget']['NEE']['years']['2021']
-        before = y['median'] = 100.0
+        before = y['main'] = 100.0
         old['FC'] = copy.deepcopy(old['FC'])
-        old['FC']['budget']['NEE']['years']['2021']['median'] = before
-        y['median'] = 90.0
+        old['FC']['budget']['NEE']['years']['2021']['main'] = before
+        y['main'] = 90.0
         text = format_diff(old, new)
         lines = text.splitlines()
         self.assertEqual(lines[1], '  FC  config.ustar_thresholds: [0.1] -> [0.12]')
         self.assertIn('  FC, LE  software.diive: ', lines[2])
         self.assertRegex(text, r'FC +NEE +2021 \* +gC m-2 +100\.00 +90\.00 +-10\.00 +-10\.0%\n')
         self.assertIn('This is not an annual sum.', text)
-        # config, 2 versions and the median are shown
+        # config, 2 versions and the main sum are shown
         self.assertIn(f"{len(compare_records(old, new)) - 4} other change", text)
+
+    def test_diff_with_a_record_without_main_sum(self):
+        """The main sum is new. Against an older record, the medians are compared."""
+        from diive.flux.postprocessingchain.summary import format_diff
+        old, new = {'FC': copy.deepcopy(self.rec41)}, {'FC': copy.deepcopy(self.rec41)}
+        b = old['FC']['budget']['NEE']
+        del b['main_member'], b['years']['2021']['main']
+        self.assertEqual(format_diff(old, new), 'No changes.')
+        b['years']['2021']['median'] = 5.0
+        text = format_diff(old, new)
+        self.assertIn('(median of the u* scenarios)', text)
+        self.assertRegex(text, r'NEE +2021 \* +gC m-2 +5\.00')
+
+    def test_bad_months_and_scores(self):
+        from diive.flux.postprocessingchain.summary import (format_results, level_summary,
+                                                             results_blocks)
+        rec = copy.deepcopy(self.rec41)
+        self.assertEqual(rec['bad_months'], {})
+        self.assertNotIn('WARNING', format_results({'FC': rec}))
+        rec['bad_months'] = {'2023-10': 0.092}
+        want = 'WARNING: FC has many values outside -100 to 70 umol m-2 s-1 in 2023-10 (9%).'
+        self.assertIn(want, format_results({'FC': rec}))
+        self.assertTrue(any(want in str(text) for _, text in results_blocks(rec)))
+        rec['gapfilling_scores'] = {'xgb': {'test_split': 'gaps', 'scenarios': {'CUT_50': {
+            'years': {'2021': {'r2': 0.8, 'rmse': 2.0, 'n_test': 120},
+                      '2022': {'r2': 0.7, 'rmse': 3.0, 'n_test': 120}},
+            'all': {'rmse': 2.5, 'bias': 0.1, 'n_test': 120}}}}}
+        self.assertIn('2021 R2 0.8, RMSE 2; 2022 R2 0.7, RMSE 3; all years RMSE 2.5, bias 0.1, '
+                      '120 test records', dict(level_summary(rec))['L4.1'])
 
     def test_format_diff_inputs_decisions_and_fluxes(self):
         from diive.flux.postprocessingchain.summary import format_diff

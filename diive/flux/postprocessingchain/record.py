@@ -44,7 +44,8 @@ import numpy as np
 import pandas as pd
 
 from diive.core.utils.paths import file_names, names_in_folder
-from diive.flux.postprocessingchain.budget import chain_budgets, short_years
+from diive.flux.postprocessingchain.budget import annual_units, chain_budgets, short_years
+from diive.flux.postprocessingchain.levels.level32 import months_outside_limits
 
 RECORD_VERSION = 1
 
@@ -248,6 +249,9 @@ def _storage(levels) -> dict | None:
     counts = flag.value_counts() if flag is not None else pd.Series(dtype=int)
     out.update(n_filled=int(counts.get(1, 0)), n_screened=int(counts.get(2, 0)),
                n_discarded=int(counts.get(3, 0)))
+    if flag is not None and lv.results[lv.strgcol].notna().sum() < 3:
+        # The rolling median needs 3 values. Without them the storage term is 0.
+        out['n_set_to_zero'] = int((flag[lv.results[lv.fluxcol].notna()] > 0).sum())
     return _jsonable(out)
 
 
@@ -267,7 +271,8 @@ def _spike_test(data, config) -> dict | None:
     if not len(result.spikes):
         return None
     return {'n_spikes': len(result.spikes), 'n_found': int(result.spikes['found'].sum()),
-            'by_size': {f"{iv.left:g}-{iv.right:g}": row['rate']
+            # pandas gives the lowest edge as 2.999
+            'by_size': {f"{round(iv.left, 2):g}-{iv.right:g}": row['rate']
                         for iv, row in result.by_size.iterrows() if row['n'] > 0},
             'removed_real': result.removed_real, 'records': result.records}
 
@@ -422,6 +427,55 @@ def _gapfilling(data) -> dict:
     return _jsonable(out)
 
 
+def _fallback_records(data) -> dict:
+    """Records that the fallback model filled at the main u* scenario, per ML
+    method. It uses only the timestamp, for records without one of the drivers."""
+    from diive.flux.postprocessingchain.budget import _reference_scenario
+    from diive.flux.postprocessingchain.shortnames import _flag_col
+    out = {}
+    for method, instances in data.levels.level41_methods().items():
+        if method == 'mds':
+            continue
+        scenario = _reference_scenario(data, list(instances))
+        n = int((data.fpc_df[_flag_col(instances[scenario])] == 2).sum())
+        if n:
+            out[method] = {'scenario': scenario, 'n': n}
+    return out
+
+
+def _unfilled(budgets: dict) -> dict:
+    """Records without a value in the main sum of each variable of the budget."""
+    out = {}
+    for var, b in budgets.items():
+        m = b.members
+        for source, level in (b.main_member or {}).items():
+            m = m[m[source] == level]
+        out[var] = int(m['unfilled'].sum())
+    return out
+
+
+def _reference_sums(data) -> dict:
+    """Annual sums of the REF of GPP and RECO per partitioning variant. ONEFlux
+    selects them on their own, so they are not from the scenario of the NEE REF."""
+    units = annual_units(data)
+    refs = data.levels.partitioning_reference
+    if units is None or not refs:
+        return {}
+    from diive.flux.postprocessingchain.shortnames import short_name_mapping
+    names, short = short_name_mapping(data), short_years(data.fpc_df.index)
+    out = {}
+    for variant, ref in refs.items():
+        years = {}
+        for product, col in ref.columns.items():
+            values = data.fpc_df[col].astype(float) * units[0]
+            for year, v in values.groupby(values.index.year).sum(min_count=1).items():
+                if year not in short:
+                    years.setdefault(str(year), {})[product] = None if pd.isna(v) else round(v, 2)
+        out[variant] = {'columns': {p: names[c] for p, c in ref.columns.items()},
+                        'units': units[1], 'years': years}
+    return out
+
+
 _SCORE_KEYS = ('r2', 'rmse', 'mae')
 
 
@@ -466,7 +520,8 @@ def _without_years(value, years: set):
 
 
 def run_record(data, config=None, preset: str | None = None, inputs=None,
-               ustar_from: str | None = None, folder=None) -> dict:
+               ustar_from: str | None = None, folder=None, input_format: dict | None = None
+               ) -> dict:
     """Record of how a chain result was made, as a JSON-safe dict.
 
     The record reads the settings from the level objects of ``data``, so it
@@ -484,6 +539,8 @@ def run_record(data, config=None, preset: str | None = None, inputs=None,
             for a CH4 flux. It goes into ``ustar`` as ``flux``.
         folder: Folder of the site file. An input file in it has its path
             relative to this folder in the record.
+        input_format: How the input files were read: the settings of the
+            ``[input]`` tables of a site file.
 
     Returns:
         Dict with the keys ``record_version``, ``created``, ``software``,
@@ -513,7 +570,12 @@ def run_record(data, config=None, preset: str | None = None, inputs=None,
         ``short_years`` (years with less than one day of records and their
         number of records. The budget, the test scores and the fit windows
         leave them out). A
-        level that did not run gives None or an empty value.
+        level that did not run gives None or an empty value. ``bad_months``
+        has the months with many values outside the absolute limits of the flux
+        (:func:`~diive.flux.postprocessingchain.levels.level32.months_outside_limits`),
+        ``unfilled`` the records without a value in the main sums,
+        ``fallback`` the records that the fallback model of an ML method filled,
+        and ``reference_sums`` the annual sums of the REF of GPP and RECO.
     """
     inputs = list(inputs or [])
     meta = data.meta
@@ -530,12 +592,14 @@ def run_record(data, config=None, preset: str | None = None, inputs=None,
         ustar['flux'] = ustar_from
     short = short_years(data.fpc_df.index)
     left_out = {str(y) for y in short}
+    budgets = chain_budgets(data)
     return {
         'record_version': RECORD_VERSION,
         'created': datetime.now().isoformat(timespec='seconds'),
         'software': _versions(),
         'inputs': [{'path': name, 'bytes': Path(p).stat().st_size, 'sha256': file_sha256(p)}
                    for p, name in zip(inputs, names_in_folder(inputs, folder), strict=True)],
+        'input': _jsonable(input_format or {}),
         'site': _jsonable({
             'fluxcol': meta.fluxcol, 'outname': meta.outname, 'lat': meta.site_lat,
             'lon': meta.site_lon, 'utc_offset': meta.utc_offset,
@@ -563,8 +627,12 @@ def run_record(data, config=None, preset: str | None = None, inputs=None,
         'partitioning': _partitioning(data, config),
         'partitioning_windows': _without_years(_partitioning_windows(levels), left_out),
         'decisions': _decisions(meta),
-        'budget': {var: b.to_dict() for var, b in chain_budgets(data).items()},
+        'budget': {var: b.to_dict() for var, b in budgets.items()},
+        'unfilled': _unfilled(budgets),
+        'fallback': _fallback_records(data),
+        'reference_sums': _reference_sums(data),
         'short_years': {str(y): n for y, n in short.items()},
+        'bad_months': months_outside_limits(data),
     }
 
 
@@ -651,9 +719,16 @@ _FLUX_UNITS = {'FC': ' umol m-2 s-1', 'LE': ' W m-2', 'H': ' W m-2', 'TAU': ' kg
 def _sentences_storage(st: dict, fluxcol=None) -> list[tuple[str, tuple]]:
     if st['set_storage_to_zero']:
         return [("No storage term was added to the flux.", ())]
-    out = [(f"The storage term from a single-point concentration measurement "
-            f"({st['storage_col']}) was added to the flux.", ())]
-    if st['gapfill_storage_term']:
+    if st.get('n_set_to_zero'):
+        return [(f"No storage term was added to the flux, because the storage term "
+                 f"({st['storage_col']}) had no values.", ())]
+    # The single-point storage terms of EddyPro have this name (SC_SINGLE, SH_SINGLE)
+    height = (' from measurements at one height' if str(st['storage_col']).endswith('_SINGLE')
+              else '')
+    out = [(f"The storage term{height} ({st['storage_col']}) was added to the flux.", ())]
+    if not st['gapfill_storage_term']:
+        out.append(("Records without a storage value were removed.", ()))
+    else:
         out.append((f"Missing storage values were filled with a rolling median "
                     f"({_records(st['n_filled'])}).", ()))
     if st.get('screen_storage_outliers'):
@@ -775,18 +850,21 @@ def _sentences_ustar(u: dict) -> list[tuple[str, tuple]]:
     labels = u['main_labels']
     pct, thr = u['percentiles'], u['thresholds']
     ttype = u['threshold_type']
+    given = det is None and not u.get('flux')
+    if given and ttype in ('cut', 'vut'):
+        out.append(("Given u* thresholds were used.", ()))
+    of = '' if det is None else ' of the bootstrap distribution'
     if ttype == 'cut':
         values = _join([_thr(thr[k]) for k in labels])
         out.append((f"A constant u* threshold (CUT) was used for all years, at the "
                     f"{_join([_ordinal(pct[k]) for k in labels])} percentile"
-                    f"{'s' if len(labels) > 1 else ''} of the bootstrap distribution "
-                    f"({values} m s-1).", ()))
+                    f"{'s' if len(labels) > 1 else ''}{of} ({values} m s-1).", ()))
     elif ttype == 'vut':
-        mid = labels[len(labels) // 2]
+        mid = min(labels, key=lambda k: abs(pct[k] - 50))
         per_year = ', '.join(f"{y}: {_thr(v)}" for y, v in thr[mid].items())
         out.append((f"A variable u* threshold (VUT) was used, one per year, at the "
                     f"{_join([_ordinal(pct[k]) for k in labels])} percentile"
-                    f"{'s' if len(labels) > 1 else ''} of the bootstrap distribution. "
+                    f"{'s' if len(labels) > 1 else ''}{of}. "
                     f"Thresholds at the {_ordinal(pct[mid])} percentile in m s-1: {per_year}.",
                     ()))
     elif ttype == 'constant' and not any(thr[k] for k in labels):
@@ -975,6 +1053,9 @@ class RecordChange:
 # Values that differ in every run and say nothing about the result.
 _IGNORED = {'created', 'record_version'}
 
+# Parts that a record of an older version does not have. That is not a change of the result.
+_LATER = {'input', 'bad_months', 'short_years', 'unfilled', 'fallback', 'reference_sums'}
+
 
 def read_records(source) -> dict:
     """Run records by flux name.
@@ -1039,8 +1120,14 @@ def compare_records(old, new) -> list[RecordChange]:
             changes.append(RecordChange(flux, 'record', 'present' if flux in old else None,
                                         'present' if flux in new else None))
             continue
-        a, b = _flatten(_comparable(old[flux])), _flatten(_comparable(new[flux]))
-        for key in sorted(set(a) | set(b)):
+        one = {k for k in _LATER if (k in old[flux]) != (k in new[flux])}
+        a, b = (_flatten(_comparable({k: v for k, v in r[flux].items() if k not in one}))
+                for r in (old, new))
+        # A record of an older version has no main sum. That is not a change of the result.
+        main = {k for r in (a, b) for k in r if k.startswith('budget.')
+                and (k.endswith('.main') or '.main_member.' in k)}
+        skip = main if not (main & set(a) and main & set(b)) else set()
+        for key in sorted((set(a) | set(b)) - skip):
             if a.get(key) != b.get(key):
                 changes.append(RecordChange(flux, key, a.get(key), b.get(key)))
     return changes

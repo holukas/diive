@@ -227,8 +227,8 @@ Flux chain setup and runs:
   `record.json` goes into `history/` ([#469](https://github.com/holukas/diive/issues/469)).
 - **Annual budget with its range:** `annual_budget()` gives the annual sums of NEE, GPP or RECO
   over all u\* scenarios and gap-filling methods, or over all partitioning variants of a run. It
-  gives the median, the range, the share of the spread from each source and a tornado plot. The
-  run record and the report of `diive fluxchain run` include it
+  gives the sum of the main u\* scenario, the median, the range, the share of the spread from each
+  source and a tornado plot. The run record and the report of `diive fluxchain run` include it
   ([#464](https://github.com/holukas/diive/issues/464)).
 - **Random error in the annual budget:** `annual_budget(random_error=True)` adds the PAS20 random
   uncertainty (1 sigma) of the annual sum of one reference member, from its measured records. The
@@ -241,6 +241,10 @@ Flux chain setup and runs:
   ([#464](https://github.com/holukas/diive/issues/464)).
 - **Results first in the run report:** the report starts with the sums per year, the records that each
   level kept and the cumulative sums of each flux. The details come after that.
+- **Sums per year of one u\* scenario:** the console, the report and `diff` show the sums of the REF
+  or of the 50th percentile with the range over all scenarios. NEE, GPP and RECO belong together.
+- **Warning about months with bad data:** `diive fluxchain check`, `run` and the report name the
+  months in which more than 5 % of the values of a flux are outside the absolute limits.
 - **Figures in the run report:** `diive fluxchain run` and `run_site` add the annual budget and
   the cumulative sums of each flux to the report. The PNG files are linked in `report.md` and
   embedded in `report.html`. `--no-figures` (`figures=False`) leaves them out.
@@ -430,6 +434,32 @@ Other:
 
 ### Fixed
 
+- **Daytime partitioning of a part of a year (changes results):** the methods `diive` and `oneflux`
+  gave wrong GPP and RECO for a year that starts later than 1 January or has missing rows. For
+  CH-DAV 2016 from 1 May, RECO was 595 instead of 808 gC m-2. Complete years do not change.
+- **Main USTAR scenario of given thresholds (changes results):** the chain reads the percentile from
+  the label. Thresholds with the labels `CUT_50` and `CUT_84` have `CUT_50` as the main scenario.
+- **Run after an interrupted run:** `diive fluxchain run --flux` and `--until` no longer mix the
+  data of the interrupted run with the record of the run before it.
+- **Two runs in one result folder:** the second `diive fluxchain run` stops with a message.
+- **Decimal comma in a CSV file:** the site file commands refuse the file, also if the comma comes
+  after many rows. For all files, a warning gives the text values that are not numbers.
+- **Duplicate timestamps in a file (changes results):** diive always keeps the last record. Before,
+  it could keep another one. A warning gives the number of records with other values.
+- **Warnings about the input:** `diive fluxchain check` and `run` warn about drivers with many missing
+  records or impossible values, a storage term without values, and input files without records. The
+  warning about radiation at night names the timestamps of the meteo files.
+- **`diive fluxchain setup --data`:** diive no longer selects columns such as `RG_OUT` or `TA_SOIL` for
+  a driver, and the console names the columns to check.
+- **Same column in two `[[input.source]]` tables:** diive joins the files of two loggers if they do
+  not have values at the same timestamps.
+- **`diive fluxchain diff`:** it also shows changes of `[input.derived]`, `[[input.source]]` and the file
+  type.
+- **Report and methods text:** no text about a bootstrap for given u\* thresholds or about filled
+  storage values without a storage term. The report tells you when NEE is not RECO minus GPP, and
+  gives the sums of the REF of GPP and RECO.
+- **`diive fluxchain run --no-figures` and `--flux`:** the report no longer shows figures of an
+  earlier run, and a warning names a flux with results from other input data.
 - **Reading files, empty timestamp:** one empty timestamp no longer makes the whole file unreadable.
 - **False extra year:** the last file of a year can hold the first records of the next year. Annual
   budgets, the run record and the report no longer show less than one day of records as a year. The

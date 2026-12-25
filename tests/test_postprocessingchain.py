@@ -2274,8 +2274,8 @@ class TestBlockedTreeSelection(unittest.TestCase):
                                n_estimators=80, learning_rate=0.3, early_stopping_rounds=5,
                                random_state=42, verbose=0,
                                n_estimators_cv={'block_days': 7, 'n_folds': 3})
-        sel = data.levels.level41_xgb['CUT_84'].tree_selection_
-        self.assertEqual(sel.scenario, 'CUT_84')  # the middle of two scenarios
+        sel = data.levels.level41_xgb['CUT_16'].tree_selection_
+        self.assertEqual(sel.scenario, 'CUT_16')  # both are as far from the 50th percentile: the first
         self.assertLessEqual(sel.n_estimators, 80)
         for inst in data.levels.level41_xgb.values():
             self.assertIs(inst.tree_selection_, sel)
@@ -2701,7 +2701,8 @@ mds_vpd = "VPD_kPa"
         budget = record['budget']['NEE']
         self.assertEqual(budget['units'], 'gC m-2')
         self.assertEqual(budget['levels'], {'ustar': ['CUT_50'], 'gapfilling': ['mds']})
-        self.assertIn('| Year | Median (gC m-2) | Range | Members |', report)
+        self.assertEqual(budget['main_member'], {'ustar': 'CUT_50', 'gapfilling': 'mds'})
+        self.assertIn('| Year | CUT_50 (gC m-2) |\n', report)  # one member: no range
 
     def test_run_site_with_decisions(self):
         import json
@@ -3301,7 +3302,13 @@ class TestMethodsText(unittest.TestCase):
                     detection={'mode': mode, 'n_iter': 100, 'random_state': 42}))
                 for part in parts:
                     self.assertIn(part, text)
-        self.assertNotIn('detected', self._text(ustar=self._ustar(detection=None)))
+        given = self._text(ustar=self._ustar(detection=None))
+        self.assertNotIn('detected', given)
+        self.assertNotIn('bootstrap', given)
+        self.assertIn('Given u* thresholds were used.', given)
+        # A CH4 flux with the thresholds of the CO2 flux
+        shared = self._text(ustar=self._ustar(detection=None, flux='FC'))
+        self.assertNotIn('Given', shared)
 
     def test_threshold_types(self):
         text = self._text(ustar=self._ustar())
@@ -3394,7 +3401,7 @@ class TestMethodsText(unittest.TestCase):
 
     def test_storage(self):
         text = self._text(storage=self._storage())
-        self.assertIn('single-point concentration measurement (SC_SINGLE) was added', text)
+        self.assertIn('The storage term from measurements at one height (SC_SINGLE) was added', text)
         self.assertIn('filled with a rolling median (12 records).', text)
         self.assertNotIn('Spikes', text)
         self.assertIn('(1 record)', self._text(storage=self._storage(n_filled=1)))
@@ -3638,7 +3645,7 @@ class TestRecordDiagnostics(unittest.TestCase):
         self.assertIn(f"QCF rejected {q['rejected']}", text['L2'])
         year = self.record['gapfilling_scores']['xgb']['scenarios']['CUT_50']['years']['2021']
         self.assertIn(f"XGBoost test scores (artificial gaps): CUT_50 2021 R2 "
-                      f"{year['r2']:.3g}, RMSE {year['rmse']:.3g}, n {year['n_test']}",
+                      f"{year['r2']:.3g}, RMSE {year['rmse']:.3g}; all years",
                       text['L4.1'])
         y = self.record['partitioning_windows']['dt_of']['CUT_50']['2021']
         self.assertIn(f"Light-response windows CUT_50: 2021 {y['accepted']} of 182 accepted, "

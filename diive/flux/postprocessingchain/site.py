@@ -108,6 +108,7 @@ Part of the diive library: https://github.com/holukas/diive
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import html
 import json
@@ -134,6 +135,8 @@ from diive.core.utils.paths import (expand_home, hide_home, names_in_folder, rea
 from diive.flux.postprocessingchain.container import FluxConfig
 from diive.flux.postprocessingchain.inputsource import (PARQUET, add_source, check_filetype,
                                                         file_patterns, parse_sources, read_files)
+from diive.flux.postprocessingchain.levels.level32 import (bad_months_text,
+                                                           months_outside_limits)
 from diive.flux.postprocessingchain.roles import Roles
 
 #: Folder in the result folder for the records of earlier runs.
@@ -723,6 +726,7 @@ _NIGHT_SWIN, _NIGHT_SHARE = 20, 0.02
 def _location_warnings(site: SiteFile, df: pd.DataFrame, data) -> list[str]:
     """Signs of wrong coordinates or a wrong UTC offset: other coordinates in
     the input files, or measured radiation in many night records."""
+    from diive.flux.postprocessingchain.inputwarnings import radiation_advice
     out = []
     for key, col in _LOCATION_COLUMNS.items():
         if col not in df.columns:
@@ -737,7 +741,7 @@ def _location_warnings(site: SiteFile, df: pd.DataFrame, data) -> list[str]:
         n = int((night > _NIGHT_SWIN).sum())
         if n > _NIGHT_SHARE * len(night):
             out.append(f"{n} of {len(night)} night records have more than {_NIGHT_SWIN} W m-2 "
-                       f"measured radiation ({swin}). Check lat, lon and utc_offset in [site].")
+                       f"measured radiation ({swin}). {radiation_advice(site, swin)}")
     return out
 
 
@@ -850,18 +854,22 @@ def run_site(site, fluxes=None, outdir=None, until: str | None = None,
     """
     with quiet_console(verbose=verbose) as log:
         try:
-            return _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log)
+            with contextlib.ExitStack() as stack:
+                return _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log,
+                                 stack)
         except Exception:
             info(escape(traceback.format_exc()))  # for the log, the caller shows the error
             raise
 
 
-def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log) -> Path:
-    """:func:`run_site` in a ``quiet_console`` block with the log ``log``."""
+def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log, stack) -> Path:
+    """:func:`run_site` in a ``quiet_console`` block with the log ``log``. ``stack``
+    gets the lock of the result folder."""
     from diive.core.utils import console as _console
     from diive.flux.postprocessingchain.run_chain import CHAIN_LEVELS
     from diive.flux.postprocessingchain.stepwise import (
         LevelNotInSettingsError,
+        folder_lock,
         mark_unfinished,
         next_command,
         open_flux,
@@ -886,6 +894,7 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log) -> P
     stop = until if (until or ask or level is None) else level
     _check_outdir(site, outdir)
     outdir = Path(outdir) if outdir is not None else result_folder(site.path)
+    stack.enter_context(folder_lock(outdir))  # before the saved levels are read
 
     started = datetime.now()
     tic = time.time()
@@ -940,6 +949,12 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log) -> P
     for run in list(runs.values())[:1]:
         for text in _location_warnings(site, df, run.data):
             warn(escape(text))  # keep [site] as text
+    for run in runs.values():
+        text = bad_months_text(run.data.meta.fluxcol, months_outside_limits(run.data))
+        if text:
+            warn(escape(text))
+    for text in dict.fromkeys(t for run in runs.values() for t in run.warnings):
+        warn(escape(text))
     if level not in (None, 'L2'):
         show(f"Loaded the saved levels before {level} from {outdir / 'chain'}")
     _warn_removed_levels(runs, outdir, first, step=ask is not None)
@@ -949,13 +964,15 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log) -> P
         kept = {name: v for name, v in kept.items() if name in stay}
     for run in runs.values():
         run.drop_levels()
-    if kept:
-        show(f"Kept from the earlier run (not run now): {', '.join(kept)}")
+    finished = _finished_fluxes(site, names, outdir, runs, df, kept)
+    if kept or finished:
+        show(f"Kept from the earlier run (not run now): {', '.join([*kept, *finished])}")
     outdir.mkdir(parents=True, exist_ok=True)
     log.open(outdir / LOG_FILE)
 
-    out = _Output(outdir=outdir, names=names, started=started, tic=tic, figures=figures,
-                  kept=kept)
+    other_input = _kept_with_other_input(kept, outdir, runs)
+    out = _Output(outdir=outdir, names=[*names, *finished], started=started, tic=tic, figures=figures,
+                  kept=kept, other_input=other_input)
     seen = _site_bytes(site)
     width = max(len(name) for name in names) if names else 0
     pos, last = CHAIN_LEVELS.index(first or 'L2'), CHAIN_LEVELS.index(stop or CHAIN_LEVELS[-1])
@@ -1000,7 +1017,7 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log) -> P
         if ask is None:
             pos += 1
             continue
-        out.write(site, df, removed, runs, until=_stopped(runs, lv))
+        out.write(site, df, removed, {**runs, **finished}, until=_stopped(runs, lv))
         _print_level(out.records, lv)
         following = [x for x in CHAIN_LEVELS[pos + 1:last + 1]
                      if any(x in r.levels for r in runs.values())]
@@ -1030,12 +1047,15 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log) -> P
         report_until = until if level is None else ran_last
         log.start("Writing the results")
         try:
-            out.write(site, df, removed, runs, until=report_until)
+            out.write(site, df, removed, {**runs, **finished}, until=report_until)
         finally:
             log.stop()
         from diive.flux.postprocessingchain.summary import format_summary
         _console.console.print(format_summary(out.records), markup=False, highlight=False,
                                soft_wrap=True)
+    for name in other_input:
+        warn(escape(f"{name} did not run. Its results are from other input data than those of "
+                    f"{', '.join(runs)}. Run it again: {run_command(site, outdir, [name])}"))
     for name in kept:
         if _other_thresholds(out.records, name, runs):
             warn(escape(f"{name} did not run and has other u* thresholds than its flux "
@@ -1114,11 +1134,13 @@ def _level_range(levels: list, verb: bool = True) -> str:
 
 def _with_later_levels(runs: dict, outdir: Path) -> set:
     """The fluxes without a level to run that have saved levels after the last
-    level of this run (``until``) and a record."""
+    level of this run (``until``) and a record of them."""
     from diive.flux.postprocessingchain.levelstore import saved_levels
+    from diive.flux.postprocessingchain.stepwise import is_in_report
     records = _previous_records(outdir)
     return {name for name, run in runs.items() if name in records and not run.levels
-            and not run.dropped and set(saved_levels(run.folder)) - set(run.data.level_ids)}
+            and not run.dropped and set(saved_levels(run.folder)) - set(run.data.level_ids)
+            and is_in_report(run.folder)}
 
 
 def _copy_bytes(path: Path) -> bytes:
@@ -1131,8 +1153,9 @@ def _copy_bytes(path: Path) -> bytes:
 def _is_current(site: SiteFile, outdir: Path, runs: dict, figures: bool) -> bool:
     """True if the result folder is complete and from the same site file and
     decision file, so a run without a level to run has nothing to write."""
-    from diive.flux.postprocessingchain.stepwise import unfinished_message
-    if unfinished_message(outdir) is not None:
+    from diive.flux.postprocessingchain.stepwise import is_in_report, unfinished_message
+    if (unfinished_message(outdir) is not None
+            or not all(is_in_report(run.folder) for run in runs.values())):
         return False
     files = [f for f in _RESULT_FILES if f not in ('decisions.toml', 'changes.txt')]
     if not all((outdir / f).is_file() for f in files):
@@ -1150,9 +1173,8 @@ def _is_current(site: SiteFile, outdir: Path, runs: dict, figures: bool) -> bool
     if any(records.get(name, {}).get('levels') != list(run.data.level_ids)
            for name, run in runs.items()):
         return False
-    has_figures = any((outdir / FIGURES_DIR).glob('*.png'))
-    return has_figures or not figures or not any(r.data.levels.has_level41()
-                                                 for r in runs.values())
+    return not figures or all(_figure_files(outdir, name) for name, run in runs.items()
+                              if run.data.levels.has_level41())
 
 
 #: All console text of the last run, in the result folder.
@@ -1171,7 +1193,7 @@ def _check_outdir(site: SiteFile, outdir) -> None:
         site: The site file.
         outdir: Result folder that the user gave, None for the default one.
     """
-    from diive.flux.postprocessingchain.stepwise import CHAIN_DIR
+    from diive.flux.postprocessingchain.stepwise import CHAIN_DIR, LOCK_FILE
     folder = Path(outdir) if outdir is not None else result_folder(site.path)
     other = "diive wrote nothing. Give another folder with --out."
     if folder.exists() and not folder.is_dir():
@@ -1192,7 +1214,7 @@ def _check_outdir(site: SiteFile, outdir) -> None:
     names = sorted(p.name for p in folder.iterdir())
     is_result = (any((folder / CHAIN_DIR).glob('*/init.json'))
                  or ((folder / 'record.json').is_file() and (folder / '__diive__').is_file())
-                 or not set(names) - {CHAIN_DIR, 'unfinished.json', LOG_FILE})
+                 or not set(names) - {CHAIN_DIR, 'unfinished.json', LOG_FILE, LOCK_FILE})
     if not is_result:
         shown = ', '.join(names[:5]) + (', ...' if len(names) > 5 else '')
         raise ValueError(f"The folder {folder} is not a result folder of diive fluxchain run "
@@ -1255,20 +1277,72 @@ def _warn_removed_levels(runs: dict, outdir: Path, first: str | None, step: bool
 def _kept_fluxes(outdir: Path, names: list) -> dict:
     """The fluxes of an earlier run in ``outdir`` that this run does not run:
     ``{name: (data, record)}`` with their saved levels and their record. They
-    stay in the result folder."""
+    stay in the result folder. Saved levels that are not from the run of the
+    record are not used (see :func:`_finished_fluxes`)."""
     from diive.flux.postprocessingchain.levelstore import load_levels, saved_levels
-    from diive.flux.postprocessingchain.stepwise import chain_folder
+    from diive.flux.postprocessingchain.stepwise import chain_folder, is_in_report
     kept = {}
     for name, record in _previous_records(outdir).items():
         folder = chain_folder(outdir, name)
-        if name in names or not saved_levels(folder):
+        saved = saved_levels(folder)
+        if name in names or not saved or not is_in_report(folder):
             continue
+        levels = record.get('levels') or saved
         try:
-            kept[name] = (load_levels(folder, verbose=0), record)
+            # Only the levels of the record: later ones can be from another run
+            kept[name] = (load_levels(folder, until=levels[-1], verbose=0), record)
         except (ValueError, FileNotFoundError) as err:
             warn(f"{name}: the saved levels of the earlier run cannot be read ({err}). "
                  f"The flux is not in the new result.")
     return kept
+
+
+def _kept_with_other_input(kept: dict, outdir: Path, runs: dict) -> list[str]:
+    """The fluxes in ``kept`` with saved levels from other input data than this run."""
+    from diive.flux.postprocessingchain.stepwise import chain_folder, read_steps
+    now = next((run.input_hash for run in runs.values()), None)
+    steps = {name: read_steps(chain_folder(outdir, name)) or {} for name in kept}
+    return [name for name, s in steps.items() if now and s.get('input_hash') not in (None, now)]
+
+
+def _finished_fluxes(site: SiteFile, names: list, outdir: Path, runs: dict, df, kept: dict
+                     ) -> dict:
+    """The fluxes that this run does not run, and that an earlier run did not
+    write to the report, because it stopped before its end: ``{name: FluxRun}``.
+
+    Their record is from the run before that one, so it does not fit the saved
+    levels. If the saved levels fit the site file and the input, the flux gets a
+    new record of them. If not, it is not in the new result, with a warning. Its
+    saved levels stay."""
+    from diive.flux.postprocessingchain.levelstore import saved_levels
+    from diive.flux.postprocessingchain.stepwise import (
+        chain_folder,
+        is_in_report,
+        open_flux,
+        run_command,
+    )
+    out = {}
+    for name in site.fluxes:
+        folder = chain_folder(outdir, name)
+        if name in names or name in kept or not saved_levels(folder) or is_in_report(folder):
+            continue
+        try:
+            run = open_flux(site, name, df, outdir, first=None, scenarios=_co2_scenarios(
+                site, name, runs, df, outdir, None))
+        except (ValueError, KeyError, OSError):
+            run = None
+        command = f"To finish it: {run_command(site, outdir, [name])}"
+        # A reason: a saved level is out of date. Without one, later levels did not run yet.
+        if run is None or run.reason or run.dropped or not run.data.level_ids:
+            warn(escape(f"{name}: its last run did not finish, so it is not in the new result. "
+                        f"The saved levels stay. {command}"))
+            continue
+        out[name] = run
+        old = _previous_records(outdir, [name]).get(name, {}).get('levels') or ()
+        if set(old) - set(run.data.level_ids):
+            warn(escape(f"{name}: its last run did not finish. The new result has {name} only "
+                        f"up to {run.data.level_ids[-1]}. {command}"))
+    return out
 
 
 def _stopped(runs: dict, level: str) -> str | None:
@@ -1343,6 +1417,8 @@ class _Output:
     tic: float
     figures: bool
     kept: dict = dataclasses.field(default_factory=dict)
+    #: The fluxes in ``kept`` with results from other input data.
+    other_input: list = dataclasses.field(default_factory=list)
     records: dict = dataclasses.field(default_factory=dict)
     _previous: list | None = None
     _read_previous: bool = False
@@ -1376,8 +1452,10 @@ class _Output:
                 self._previous = paths
         _write_results(site, self.outdir, df, removed, runs, self.started,
                        time.time() - self.tic, until, self.figures, self._previous, self.records,
-                       kept=self.kept)
-        from diive.flux.postprocessingchain.stepwise import clear_unfinished
+                       kept=self.kept, other_input=self.other_input)
+        from diive.flux.postprocessingchain.stepwise import clear_unfinished, set_in_report
+        for run in runs.values():
+            set_in_report(run.folder)
         clear_unfinished(self.outdir, self.names)
 
 
@@ -1420,6 +1498,21 @@ def _compare_with(paths: list, records: dict) -> tuple:
     return created, f"{HISTORY_DIR}/{path.name}", found, name
 
 
+def _input_format(site: SiteFile) -> dict:
+    """The settings of the ``[input]`` tables for the record. The files are in
+    ``inputs`` of the record."""
+    out = {'filetype': site.filetype}
+    if site.derived:
+        out['derived'] = {name: dict(spec) for name, spec in site.derived.items()}
+    for i, s in enumerate(site.sources, start=1):
+        out.setdefault('source', {})[str(i)] = {
+            k: v for k, v in (
+                ('files', [Path(f).name for f in s.files]), ('filetype', s.filetype),
+                ('timestamp', list(s.timestamp)), ('timestamp_is', s.timestamp_is),
+                ('timestamp_format', s.timestamp_format), ('columns', list(s.columns))) if v}
+    return out
+
+
 def _set_aside_csv(outdir: Path) -> None:
     """Rename the CSV files of ``diive fluxchain export`` in the result folder,
     because they have the data of an earlier run: ``data.csv`` to
@@ -1444,11 +1537,13 @@ def _set_aside_csv(outdir: Path) -> None:
 
 def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list, runs: dict,
                    started: datetime, seconds: float, until: str | None, figures: bool,
-                   previous: list | None, records: dict, kept: dict | None = None) -> None:
+                   previous: list | None, records: dict, kept: dict | None = None,
+                   other_input: list | tuple = ()) -> None:
     """Write the project, the records, the change report and the report.
     ``records`` gets the record of each flux. ``kept`` (``{name: (data,
     record)}``) are fluxes of the earlier run that did not run now: their
-    saved data and record are written again as they are."""
+    saved data and record are written again as they are. ``other_input`` names those with
+    results from other input data."""
     from diive.core.io.project import DiiveProject, save_project
     from diive.flux.postprocessingchain.export import write_results
     from diive.flux.postprocessingchain.record import run_record
@@ -1459,6 +1554,8 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
     blocks_runs = []
     for name, run in runs.items():
         data, spec = run.data, run.spec
+        if not figures:
+            _delete_figures(outdir, name)
         images = _flux_figures(data, name, outdir) if figures else []
         if combined is None:
             combined = data.full_df.copy()
@@ -1471,7 +1568,8 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
                             'record': run_record(data, config=config, preset=spec.preset,
                                                  inputs=site.input_paths(),
                                                  ustar_from=spec.ustar_from,
-                                                 folder=site.path.parent)})
+                                                 folder=site.path.parent,
+                                                 input_format=_input_format(site))})
     for name, (data, record) in (kept or {}).items():
         if combined is None:
             combined = data.full_df.copy()
@@ -1484,7 +1582,7 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
         blocks_runs.append({'name': name, 'preset': record.get('preset'), 'config': None,
                             'levels': list(data.level_ids), 'columns': new, 'seconds': 0.0,
                             'figures': _saved_figures(outdir, name), 'record': record,
-                            'kept': True})
+                            'kept': True, 'other_input': name in other_input})
     order = list(site.fluxes)
     blocks_runs.sort(key=lambda b: order.index(b['name']) if b['name'] in order else len(order))
     extras = {
@@ -1718,31 +1816,15 @@ def _steps(prep: dict, data, ustar_from: str | None = None) -> list:
     return steps
 
 
-# Driver fields of FluxConfig and their kind of quantity (see roles.py), per feature.
-_DRIVER_FIELDS = {
-    'mds': (('mds_swin', 'sw_in'), ('mds_ta', 'ta'), ('mds_vpd', 'vpd')),
-    'ustar': (('ustar_bootstrap_ta_col', 'ta'), ('ustar_bootstrap_swin_col', 'sw_in')),
-    'partitioning': (('partition_ta', 'ta'), ('partition_sw_in', 'sw_in'),
-                     ('partition_ta_f', 'ta'), ('partition_sw_in_f', 'sw_in'),
-                     ('partition_vpd_f', 'vpd')),
-}
-
-
 def _unit_notes(prep: dict, roles: tuple) -> tuple:
     """A note that lists the driver columns not declared in ``[roles]``, with
     the unit the chain reads them in. The unit is not checked, only stated."""
+    from diive.flux.postprocessingchain.inputwarnings import driver_fields
     from diive.flux.postprocessingchain.roles import CHAIN_UNITS
     c = prep['config']
     declared = {m.column for m in roles} | {m.chain_column for m in roles}
-    active = []
-    if c.gapfill_mds:
-        active += _DRIVER_FIELDS['mds']
-    if 'L3.3' in prep['levels'] and c.ustar_detection_mode == 'bootstrap':
-        active += _DRIVER_FIELDS['ustar']
-    if prep['partitioning']:
-        active += _DRIVER_FIELDS['partitioning']
     found = {}
-    for fld, kind in active:
+    for fld, kind, _ in driver_fields(prep):
         col = getattr(c, fld)
         if col and col not in declared:
             unit = 'hPa' if fld == 'partition_vpd_f' and not c.partition_vpd_in_kpa \
@@ -1854,6 +1936,7 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
         A :class:`SitePlan`. A site file that cannot be read raises
         ``ValueError`` as in :func:`read_site_file`.
     """
+    from diive.flux.postprocessingchain.inputwarnings import input_warnings
     from diive.flux.postprocessingchain.levels import init_flux_data
     from diive.flux.postprocessingchain.run_chain import prepare_chain
     from diive.flux.postprocessingchain.stepwise import data_problems, site_message
@@ -1902,8 +1985,14 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
                     located = True
                     role_values = _role_values(data)
                     found_warnings = found_warnings + _location_warnings(site, df, data)
+                text = bad_months_text(name, months_outside_limits(data))
+                if text:
+                    found_warnings = [*found_warnings, text]
                 prep = prepare_chain(data, for_checks(spec.config), until=until)
                 flux_problems += data_problems(data, prep, spec.config)
+                # The same driver is in more than one flux
+                found_warnings = [*found_warnings, *(
+                    t for t in input_warnings(data, prep) if t not in found_warnings)]
                 levels, steps = tuple(prep['levels']), tuple(
                     _steps(prep, data, spec.ustar_from))
                 notes = (_preset_notes(spec) + _unit_notes(prep, data.meta.roles)
@@ -1939,7 +2028,7 @@ FIGURES_DIR = 'figures'
 def _flux_figures(data, name: str, outdir: Path) -> list:
     """Save the figures of one flux as PNG files in ``outdir/figures`` and
     return ``[(caption, relative path), ...]``: the annual budget of each
-    variable and the cumulative sums of the gap-filled fluxes. Empty before
+    variable with more than one source of the range, and the cumulative sums of the gap-filled fluxes. Empty before
     Level 4.1. A figure that fails gives a warning, so the run results are
     still saved."""
     import matplotlib.pyplot as plt
@@ -1947,6 +2036,7 @@ def _flux_figures(data, name: str, outdir: Path) -> list:
     from diive.flux.postprocessingchain.budget import annual_units, chain_budgets, short_years
     from diive.flux.postprocessingchain.reports import plot_gapfilled_cumulative
 
+    _delete_figures(outdir, name)
     if not data.levels.has_level41():
         return []
     folder = outdir / FIGURES_DIR
@@ -1960,6 +2050,8 @@ def _flux_figures(data, name: str, outdir: Path) -> list:
 
     try:
         for var, budget in chain_budgets(data).items():
+            if sum(len(levels) > 1 for levels in budget.levels.values()) < 2:
+                continue  # one source of the range: the table has all of it
             fig = Figure(figsize=(9, 3.2), layout='constrained')
             budget.plot(ax=fig.add_subplot(), showplot=False)
             save(fig, f"budget_{var}", f"Annual {var}: range over all members and per source.")
@@ -1998,15 +2090,27 @@ def _previous_records(outdir: Path, names: list | None = None) -> dict:
     return {name: old[name] for name in names if name in old}
 
 
+def _figure_files(outdir: Path, name: str) -> list[Path]:
+    """The figures of the flux ``name`` in ``outdir/figures``."""
+    folder, stem = outdir / FIGURES_DIR, _file_stem(name)
+    return sorted([*folder.glob(f"{stem}_budget_*.png"), *folder.glob(f"{stem}_cumulative.png")])
+
+
+def _delete_figures(outdir: Path, name: str) -> None:
+    """Delete the figures of an earlier run: they do not show the new results."""
+    for path in _figure_files(outdir, name):
+        try:
+            path.unlink()
+        except OSError as err:
+            warn(f"{path.name} is from an earlier run and cannot be deleted ({err}).")
+
+
 def _saved_figures(outdir: Path, name: str) -> list:
     """``[(caption, relative path), ...]`` of the figures of ``name`` that an
     earlier run saved in ``outdir/figures``."""
     prefix = f"{_file_stem(name)}_"
-    folder = outdir / FIGURES_DIR
-    if not folder.is_dir():
-        return []
     return [(p.stem[len(prefix):].replace('_', ' '), f"{FIGURES_DIR}/{p.name}")
-            for p in sorted(folder.glob(f"{prefix}*.png"))]
+            for p in _figure_files(outdir, name)]
 
 
 def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
@@ -2023,7 +2127,9 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
         ('h2', 'Results'),
     ]
     for run in runs:
-        blocks += [('h3', run['name']), *results_blocks(run['record']),
+        blocks += [('h3', run['name']),
+                   *([('p', _kept_text(run))] if run.get('other_input') else []),
+                   *results_blocks(run['record']),
                    *(('image', i) for i in run.get('figures', []) if _is_cumulative(i))]
     blocks += [
         *_change_blocks(changes),
@@ -2075,8 +2181,7 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
                 ('Run time', f"{run['seconds']:.1f} s"),
                 ('New columns', str(len(run['columns']))),
             ]),
-            *([('p', 'Not run in this run: the results and the record of the earlier run.')]
-              if run.get('kept') else []),
+            *([('p', _kept_text(run))] if run.get('kept') else []),
             *_summary_blocks(run['record']),
             ('p', 'Settings (FluxConfig after the preset, fields that differ from the default):'),
             ('code', run['config'].to_toml() if run['config'] is not None
@@ -2091,6 +2196,11 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
         blocks += [('image', i) for i in run.get('figures', []) if not _is_cumulative(i)]
         blocks += [('p', 'Columns:'), ('list', run['columns'])]
     return blocks
+
+
+def _kept_text(run: dict) -> str:
+    return ("Not run in this run: the results and the record of the earlier run."
+            + (" WARNING: They are from other input data." if run.get('other_input') else ''))
 
 
 def _is_cumulative(image: tuple) -> bool:
@@ -2148,7 +2258,8 @@ _SOURCE_NAMES = {'ustar': 'u*', 'gapfilling': 'gap-filling', 'partitioning': 'pa
 
 
 def _budget_blocks(budget: dict) -> list:
-    """One table per variable: median, range and the shares of the variance."""
+    """One table per variable: the main sum, median, range and the shares of
+    the variance. With one member only the sum."""
     blocks = []
 
     def fmt(v):
@@ -2158,21 +2269,32 @@ def _budget_blocks(budget: dict) -> list:
         return '-' if v is None else f"{v:.0%}"
 
     for var, b in budget.items():
-        sources = list(b['levels']) + ['interaction']
-        header = ['Year', f"Median ({b['units']})", 'Range', 'Members',
+        years = b['years']
+        many = any(y['n'] > 1 for y in years.values())
+        # A source with one level has no share, and one source has all of the variance
+        varied = [s for s, v in b['levels'].items() if len(v) > 1]
+        sources = [*varied, 'interaction'] if len(varied) > 1 else []
+        main = (b.get('main_member') or {}).get('ustar')
+        header = ['Year', f"{main or 'Median'} ({b['units']})",
+                  *((['Median'] if main else []) + ['Range', 'Members'] if many else []),
                   *(f"{_SOURCE_NAMES[s]} share" for s in sources)]
         rows = []
-        for year, y in b['years'].items():
-            rows.append([year + ('' if y['complete'] else ' *'), fmt(y['median']),
-                         f"{fmt(y['min'])} to {fmt(y['max'])}", str(y['n']),
+        for year, y in years.items():
+            cells = [fmt(y['main'])] if main else []
+            if many or not main:
+                cells.append(fmt(y['median']))
+            if many:
+                cells += [f"{fmt(y['min'])} to {fmt(y['max'])}", str(y['n'])]
+            rows.append([year + ('' if y['complete'] else ' *'), *cells,
                          *(share(y['shares'].get(s)) for s in sources)])
         levels = '; '.join(
             f"{_SOURCE_NAMES[s]}: " + (', '.join(map(str, v)) if len(v) <= 6
                                        else f"{len(v)} scenarios, {v[0]} to {v[-1]}")
             for s, v in b['levels'].items())
-        blocks += [('p', f"Annual {var} over the members ({levels}). The shares are "
-                         f"fractions of the variance across the members. "
-                         f"* Incomplete year or missing records."),
+        blocks += [('p', f"Annual {var} over the members ({levels})."
+                         + (" The shares are fractions of the variance across the members."
+                            if sources else '')
+                         + " * Incomplete year or missing records."),
                    ('grid', (header, rows))]
     return blocks
 

@@ -1188,7 +1188,8 @@ def sort_timestamp_ascending(data: Union[Series, DataFrame], verbose: bool = Fal
     """
     if verbose:
         info("Sort ascending: OK", verbose=verbose)
-    data = data.sort_index()
+    # Stable: records with the same timestamp keep their order, so 'keep last' is the last one
+    data = data.sort_index(kind='stable')
     return data
 
 

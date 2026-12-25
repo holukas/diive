@@ -171,6 +171,9 @@ _UNITS = {'FC': 'umol m-2 s-1', 'LE': 'W m-2', 'H': 'W m-2'}
 
 _PARTS = {'NT': 'nighttime method', 'DT': 'daytime method'}
 
+#: The implementation in the long name of a partitioning result (``GPP_NT_OF_CUT_50``).
+_IMPLEMENTATIONS = {'OF': 'ONEFlux', 'RP': 'REddyProc', 'DV': 'diive'}
+
 
 def results_table(fluxes: dict[str, FluxLevelData]) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The main results of one or more fluxes in one table with short names,
@@ -210,7 +213,9 @@ def results_table(fluxes: dict[str, FluxLevelData]) -> tuple[pd.DataFrame, pd.Da
                 text = f"Gap-filled {var} ({_GAPFILL_NAMES.get(method, method)}){scenario}"
             elif kind == 'partitioned':
                 product, part = short.split('_')[:2]
-                text = f"{product}, {_PARTS.get(part, part)}{scenario}"
+                tag = _IMPLEMENTATIONS.get(long.split('_')[2])
+                text = (f"{product}, {_PARTS.get(part, part)}" + (f" ({tag})" if tag else '')
+                        + scenario)
             else:
                 filled = ('1 good, 2 medium, 3 poor gap-filling' if kind == 'qc_mds' else
                           '1 filled by the model, 2 by the fallback model, 3 by the wet-night model')

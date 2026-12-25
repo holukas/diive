@@ -671,6 +671,27 @@ class TestLevel42UstarReference(unittest.TestCase):
         cls.before = _chain_to_ref()
         cls.data = run_level42_ustar_reference(cls.before, method='nighttime', mode='oneflux', **_NT)
 
+    def test_reference_sums_in_the_report(self):
+        """The report gives the sums of the REF columns of results.csv, next to GPP and RECO
+        of the u* scenario of the NEE REF."""
+        from diive.flux.postprocessingchain.record import methods_text, run_record
+        from diive.flux.postprocessingchain.shortnames import results_table
+        from diive.flux.postprocessingchain.summary import results_blocks
+        record = run_record(self.data)
+        ref = record['reference_sums']['nt_of']
+        self.assertEqual(ref['columns'], {'GPP': 'GPP_NT_CUT_REF', 'RECO': 'RECO_NT_CUT_REF'})
+        table, _ = results_table({'FC': self.data})
+        text = ' '.join(c for kind, c in results_blocks(record) if kind == 'p')
+        for product, col in ref['columns'].items():
+            want = float(table[col].sum() * 12.011e-6 * 1800)
+            self.assertAlmostEqual(ref['years']['2021'][product], want, places=2)
+            self.assertIn(f"{product} {want:.2f}", text)
+        self.assertIn('columns GPP_NT_CUT_REF and RECO_NT_CUT_REF in results.csv', text)
+        # Given thresholds: no text about a bootstrap that did not run
+        methods = methods_text(record)
+        self.assertIn('Given u* thresholds were used.', methods)
+        self.assertNotIn('bootstrap', methods)
+
     def test_needs_mds_filled_versions(self):
         """L417: a gap-filling method that did not fill the 40 versions is refused up front."""
         from diive.flux.postprocessingchain import run_level42_ustar_reference

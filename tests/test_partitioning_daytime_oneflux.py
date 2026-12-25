@@ -154,6 +154,36 @@ class TestDaytimePartitioningOneFlux(unittest.TestCase):
         # The last window still has to sit inside the record, not past its end.
         self.assertGreater(anchors[-1], res.index[int(0.95 * len(res))])
 
+    def test_rows_missing_in_the_year_change_nothing(self):
+        # The window centres count from 1 January. A year that starts later, or
+        # with rows missing, must give the results of the same year with empty
+        # rows there. Without the full grid the fluxes were shifted in time
+        # (CH-DAV 2016 from 1 May: RECO 595 instead of 808 gC m-2).
+        full = self.df.loc['2017-05-01':'2017-07-10'].copy()
+        full['VPD_f'] /= 10  # hPa -> kPa
+        late = full.loc['2017-05-20':]
+        hole = full.drop(full.loc['2017-06-05':'2017-06-12'].index)
+        for name, rows in (('starts later', late), ('hole', hole)):
+            with self.subTest(name):
+                empty = rows.reindex(self.df.index)
+                res, ref = self._partition(rows), self._partition(empty)
+                self.assertTrue(res.index.equals(rows.index))
+                self.assertGreater(res['BETA_DT_OF'].notna().sum(), 5)
+                # nee_f of the first record is used only without night data
+                pd.testing.assert_frame_equal(res, ref.loc[rows.index], check_freq=False)
+
+    def test_full_year_grid(self):
+        from diive.flux.partitioning.daytime_oneflux import _full_year
+        dt = pd.Timedelta(minutes=30)
+        index = pd.date_range('2020-05-01 00:15', '2020-06-01', freq=dt)
+        grid, positions = _full_year(index, 2020, dt)
+        self.assertEqual(len(grid), 17568)
+        self.assertEqual(grid[0], pd.Timestamp('2020-01-01 00:15'))
+        self.assertTrue(grid[positions].equals(index))
+        # duplicates and a second time step do not fit on one grid
+        self.assertIsNone(_full_year(index.insert(1, index[0]), 2020, dt))
+        self.assertIsNone(_full_year(index.insert(1, index[0] + dt / 3), 2020, dt))
+
     def _hourly(self, df):
         """Hourly records ending on the full hour, MIDDLE-stamped (hh:30), as
         a FLUXNET HR file gives them."""

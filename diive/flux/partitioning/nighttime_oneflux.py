@@ -389,9 +389,13 @@ def _partition_one_year(nee: np.ndarray, tair: np.ndarray, sw_in: np.ndarray,
     # --- 1) Full-year (fallback) fit ---
     full = _fit_lloyd_taylor(nee_night, tair)
     name = "Nighttime partitioning" + (f" {year}" if year is not None else "")
+    # The last file of a year can hold the first records of the next one. Without a full
+    # day there is nothing to fit, and the user has nothing to correct: no warning.
+    # (The end time of the last record of a day is 0:00 of the next day.)
+    say = info if np.max(doy + hr / 24) - (doy[0] + hr[0] / 24) < 1 else warn
     if full is None:
-        warn(f"{name}: full-year optimization failed (too few points).",
-             verbose=verbose)
+        say(f"{name}: full-year optimization failed (too few points).",
+            verbose=verbose)
         rref_1, e0_1 = np.nan, np.nan
     else:
         rref_1, e0_1, _, _ = full
@@ -448,8 +452,8 @@ def _partition_one_year(nee: np.ndarray, tair: np.ndarray, sw_in: np.ndarray,
     if not np.isfinite(best_e0):
         # Fall back to the full-year E0 estimate (a FLOAT_PREC column in ONEFlux).
         if verbose:
-            warn(f"{name}: no short-term E0; using full-year E0.",
-                 verbose=verbose)
+            say(f"{name}: no short-term E0; using full-year E0.",
+                verbose=verbose)
         best_e0 = np.float32(e0_1)
 
     if not np.isfinite(best_e0):
@@ -465,8 +469,8 @@ def _partition_one_year(nee: np.ndarray, tair: np.ndarray, sw_in: np.ndarray,
         well_constrained = ((win_e0_se < 100.0) & ((win_e0_se / win_e0) < 0.5)
                             & (win_e0 > 50.0) & (win_e0 < 450.0))
     if not well_constrained.any():
-        warn(f"{name}: no well-constrained short-term E0; "
-             "year left unpartitioned (ONEFlux parity).", verbose=verbose)
+        say(f"{name}: no well-constrained short-term E0; "
+            "year left unpartitioned (ONEFlux parity).", verbose=verbose)
         return out
 
     # --- 4) Re-estimate Rref with E0 fixed, then RECO and GPP ---

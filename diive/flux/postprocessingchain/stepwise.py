@@ -56,11 +56,14 @@ not settings.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import hashlib
 import json
 import os
 import time
 import warnings
+from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 from diive.core.utils.paths import expand_home, hide_home
@@ -92,6 +95,74 @@ class LevelNotInSettingsError(ValueError):
 
 #: File in the result folder while a run is not finished.
 UNFINISHED_FILE = 'unfinished.json'
+
+
+#: File in the result folder that a run keeps locked, see :func:`folder_lock`.
+LOCK_FILE = 'run.lock'
+#: The locked byte. Far after the text, because Windows does not let others read it.
+_LOCK_POS = 2 ** 30
+
+
+def _lock_byte(file) -> bool:
+    """Lock ``file`` without waiting. False if another run has the lock. True also
+    if the file system has no locks. The system releases the lock when the program ends."""
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            file.seek(_LOCK_POS)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as err:
+        return err.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK)
+    return True
+
+
+@contextmanager
+def folder_lock(outdir):
+    """Only one run at a time in a result folder. Two runs would replace the
+    saved levels of each other.
+
+    The folder is made if it does not exist, and removed again if the run
+    writes nothing.
+
+    Raises:
+        ValueError: Another run uses the folder.
+    """
+    outdir = Path(outdir)
+    made = [p for p in (outdir, *outdir.parents) if not p.exists()]
+    outdir.mkdir(parents=True, exist_ok=True)
+    path = outdir / LOCK_FILE
+    file = open(path, 'a+', encoding='utf-8')
+    try:
+        if not _lock_byte(file):
+            file.seek(0)
+            started = file.read(200).strip()
+            raise ValueError(f"Another run uses the result folder {outdir}"
+                             + (f" ({started})" if started else '') + ". Wait until it is "
+                             "finished, or give another folder with --out.")
+        file.seek(0)
+        file.truncate()
+        file.write(f"started {datetime.now():%Y-%m-%d %H:%M}, process {os.getpid()}\n")
+        file.flush()
+        try:
+            yield
+        finally:
+            if os.name != 'nt':  # before the lock ends. Windows cannot delete an open file.
+                path.unlink(missing_ok=True)
+            file.close()
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass  # another run has it open now
+            for folder in made:
+                try:
+                    folder.rmdir()
+                except OSError:
+                    break  # not empty
+    finally:
+        file.close()
 
 
 def run_command(site, outdir=None, fluxes=None) -> str:
@@ -508,9 +579,48 @@ def read_steps(folder) -> dict | None:
     return steps if isinstance(steps, dict) and isinstance(steps.get('levels'), dict) else None
 
 
-def _write_steps(folder: Path, steps: dict) -> None:
-    (folder / STEPS_FILE).write_text(json.dumps(steps, indent=1, allow_nan=True) + '\n',
-                                     encoding='utf-8')
+def _write_steps(folder: Path, steps: dict, in_report: bool = False) -> None:
+    """Write ``steps.json``. Without ``in_report`` it gets a note that the report and
+    the record do not have the saved levels yet, see :func:`is_in_report`.
+
+    Raises:
+        ValueError: The file cannot be written.
+    """
+    steps = {k: v for k, v in steps.items() if k != 'in_report'}
+    if not in_report:
+        steps['in_report'] = False
+    path = Path(folder) / STEPS_FILE
+    new = path.with_suffix('.tmp')
+    for i in range(6):  # a sync program can have the file open for a moment
+        try:
+            new.write_text(json.dumps(steps, indent=1, allow_nan=True) + '\n', encoding='utf-8')
+            os.replace(new, path)
+            return
+        except OSError as err:
+            error = err
+            if i < 5:
+                time.sleep(0.2)
+    try:
+        new.unlink(missing_ok=True)
+    except OSError:
+        pass
+    raise ValueError(f"Cannot write {path}. Another program has the file open, or it is "
+                     f"read-only. Close the program and run again. The run uses the levels "
+                     f"that are saved.") from error
+
+
+def is_in_report(folder) -> bool:
+    """False if levels in the folder of a flux were saved after the last report and
+    record were written, because a run did not finish. The record then does not
+    describe the saved levels."""
+    return (read_steps(folder) or {}).get('in_report', True)
+
+
+def set_in_report(folder) -> None:
+    """Note that the report and the record have the saved levels of the flux now."""
+    steps = read_steps(folder)
+    if steps is not None and not is_in_report(folder):
+        _write_steps(Path(folder), steps, in_report=True)
 
 
 def _changed(old: dict, new: dict) -> list[str]:
@@ -652,6 +762,8 @@ class FluxRun:
     dropped: list = dataclasses.field(default_factory=list)
     #: The u* scenarios of the CO2 flux that ``spec`` uses, if it detected them.
     scenarios: object = None
+    #: Signs of wrong input data that do not stop the run, see ``inputwarnings.py``.
+    warnings: list = dataclasses.field(default_factory=list)
 
     def take_thresholds(self, spec, scenarios, stop: str | None = None) -> None:
         """Use the u* thresholds that the CO2 flux has now.
@@ -681,10 +793,12 @@ class FluxRun:
         if not self.fresh:
             return
         from diive.flux.postprocessingchain.levelstore import save_start
-        save_start(start, self.folder)
+        # First: if it cannot be written, the saved levels must stay as they are
+        self.folder.mkdir(parents=True, exist_ok=True)
         _write_steps(self.folder, {'steps_version': STEPS_VERSION, 'flux': self.name,
                                    'diive_version': _diive_version(),
                                    'input_hash': self.input_hash, 'levels': {}})
+        save_start(start, self.folder)
         self.fresh = False
         self.saving = True
 
@@ -714,6 +828,9 @@ class FluxRun:
             return  # the start data is not saved, see FluxRun.begin
         steps['levels'] = {lv: v for lv, v in steps['levels'].items()
                            if CHAIN_LEVELS.index(lv) < pos}
+        # Before the level is saved, so steps.json never has the settings of an earlier
+        # run for a new level. A level without settings runs again.
+        _write_steps(self.folder, steps)
         if self.saving and level in LEVELS:
             try:
                 save_decisions(self.folder, self.data.meta.decisions)
@@ -773,6 +890,7 @@ def open_flux(site, name: str, df, outdir, *, first: str | None = 'L2',
             missing or not valid.
         KeyError: A column the levels need is not in the input data.
     """
+    from diive.flux.postprocessingchain.inputwarnings import input_warnings
     from diive.flux.postprocessingchain.levelstore import load_levels, saved_levels
     from diive.flux.postprocessingchain.levels import init_flux_data
     from diive.flux.postprocessingchain.site import flux_decisions
@@ -790,6 +908,7 @@ def open_flux(site, name: str, df, outdir, *, first: str | None = 'L2',
             f"{name}: the settings do not run {first}. Levels with these settings: "
             f"{', '.join(plan)}.")
     _raise_data_problems(name, start, prep, spec.config)
+    found = input_warnings(start, prep)
     settings = _settings(start, spec.config, stop)
     h = input_hash(df)
     find, reason = first is None, ''
@@ -817,10 +936,12 @@ def open_flux(site, name: str, df, outdir, *, first: str | None = 'L2',
                        if lv not in plan and CHAIN_LEVELS.index(lv) <= last] if find else []
             return FluxRun(name=name, spec=spec, folder=folder, data=data, levels=levels,
                            settings=settings, ran=ran, input_hash=h, save_models=site.save_models,
-                           reason=reason, dropped=dropped, scenarios=scenarios)
+                           reason=reason, dropped=dropped, scenarios=scenarios,
+                           warnings=found)
     return FluxRun(name=name, spec=spec, folder=folder, data=start, levels=plan,
                    settings=settings, ran={}, input_hash=h, fresh=True,
-                   save_models=site.save_models, reason=reason, scenarios=scenarios)
+                   save_models=site.save_models, reason=reason, scenarios=scenarios,
+                   warnings=found)
 
 
 def _raise_data_problems(name: str, start, prep: dict, config) -> None:

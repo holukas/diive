@@ -50,6 +50,11 @@ def _sum(value) -> str:
     return '-' if value is None else f"{value:,.2f}"
 
 
+def _main(y: dict):
+    """The main sum of a year, the median in a record of an older version."""
+    return y.get('main', y.get('median'))
+
+
 def _level2(r: dict) -> str:
     rec = r.get('records') or {}
     total, kept = rec.get('total'), rec.get('L2')
@@ -96,6 +101,8 @@ def _level31(r: dict) -> str:
     out = []
     if st.get('set_storage_to_zero'):
         out.append("Storage term set to zero.")
+    elif st.get('n_set_to_zero'):
+        out.append(f"No storage term added, because {st.get('storage_col')} has no values.")
     elif st:
         text = f"Storage term {st.get('storage_col')} added"
         parts = []
@@ -203,10 +210,11 @@ def _level33(r: dict) -> str:
 
 
 def _year_sums(b: dict) -> str:
-    """``2021: 8.72 (range a to b), 2022: ...``, ``*`` for incomplete years."""
+    """``2021: 8.72 (range a to b), 2022: ...``, ``*`` for incomplete years.
+    The sum is the one of the main u* scenario."""
     parts = []
     for year, y in (b.get('years') or {}).items():
-        text = f"{year}: {_sum(y.get('median'))}"
+        text = f"{year}: {_sum(_main(y))}"
         if y.get('n', 1) > 1 and y.get('min') != y.get('max'):
             text += f" (range {_sum(y.get('min'))} to {_sum(y.get('max'))})"
         if not y.get('complete', True):
@@ -230,13 +238,16 @@ def _scores(r: dict, labels: list) -> list[str]:
         parts = []
         for label in [k for k in labels if k in scenarios] or list(scenarios)[:1]:
             s = scenarios[label]
-            years = [f"{y} R2 {_score(v.get('r2'))}, RMSE {_score(v.get('rmse'))}, "
-                     f"n {v.get('n_test', '-')}" for y, v in (s.get('years') or {}).items()]
-            text = f"{label} {'; '.join(years)}"
             a = s.get('all')
+            # The model of a year also uses its neighbouring years, so the test records of
+            # the years overlap. With the scores of all years, only their number is shown.
+            years = [f"{y} R2 {_score(v.get('r2'))}, RMSE {_score(v.get('rmse'))}"
+                     + ('' if a else f", n {v.get('n_test', '-')}")
+                     for y, v in (s.get('years') or {}).items()]
+            text = f"{label} {'; '.join(years)}"
             if a:
                 text += (f"; all years RMSE {_score(a.get('rmse'))}, bias {_score(a.get('bias'))}, "
-                         f"n {a.get('n_test')}")
+                         f"{a.get('n_test')} test records")
             parts.append(text)
         split = _SPLIT_NAMES.get(m.get('test_split'), m.get('test_split'))
         if parts:
@@ -270,6 +281,9 @@ def _level41(r: dict) -> str:
     if ref:
         out.append(f"{ref.get('label')} is {ref.get('scenario')} "
                    f"(percentile {_num(ref.get('percentile'))}).")
+    for method, f in (r.get('fallback') or {}).items():
+        out.append(f"{_GAPFILL_NAMES.get(method, method)} filled {_records(f['n'])} of "
+                   f"{f['scenario']} only from the timestamp, because a driver is missing there.")
     out += _scores(r, labels)
     outname = (r.get('site') or {}).get('outname')
     b = (r.get('budget') or {}).get(outname)
@@ -433,20 +447,28 @@ _INCOMPLETE = "* Incomplete year or missing records. This is not an annual sum."
 
 
 def _basis(b: dict) -> str:
-    """The results that the median and the range of a budget are from."""
+    """The member of the main sum and the results that the range of a budget is from."""
     levels = b.get('levels') or {}
     scenarios, variants = levels.get('ustar') or [], levels.get('partitioning') or []
     parts = [f"{len(v)} {name}" for v, name in ((scenarios, 'u* scenarios'),
                                                 (variants, 'partitioning variants')) if len(v) > 1]
-    text = f"median (range) of {' and '.join(parts)}" if parts else ''
-    if len(scenarios) == 1:
-        text += (', ' if text else '') + f"u* scenario {scenarios[0]}"
-    return text
+    spread = ' and '.join(parts)
+    main = b.get('main_member')
+    if not main:  # a record of an older version
+        text = f"median (range) of {spread}" if parts else ''
+        if len(scenarios) == 1:
+            text += (', ' if text else '') + f"u* scenario {scenarios[0]}"
+        return text
+    text = f"u* scenario {main.get('ustar')}"
+    if len(variants) > 1:
+        text += f", {_VARIANT_NAMES.get(main['partitioning'], main['partitioning'])}"
+    return text + (f" (range of {spread})" if parts else '')
 
 
-def _share_range(counts: list, total: int) -> str:
-    """Median share of ``total`` and the range, for the counts of the u* scenarios."""
-    text = f"{median(counts) / total:.1%}"
+def _share_range(counts: list, total: int, main: int | None = None) -> str:
+    """Share of ``total`` of the main u* scenario (else the median) and the
+    range, for the counts of the u* scenarios."""
+    text = f"{(median(counts) if main is None else main) / total:.1%}"
     if min(counts) != max(counts):
         text += f" ({min(counts) / total:.1%} to {max(counts) / total:.1%})"
     return text
@@ -460,7 +482,7 @@ def _sums_rows(budget: dict) -> list[list[str]]:
         values = [(b.get('years') or {}).get(year) or {} for b in budget.values()]
         row = [year + ('' if all(y.get('complete', True) for y in values) else ' *')]
         for y in values:
-            cell = _sum(y.get('median'))
+            cell = _sum(_main(y))
             if y.get('n', 1) > 1 and y.get('min') != y.get('max'):
                 cell += f" ({_sum(y.get('min'))} to {_sum(y.get('max'))})"
             row.append(cell)
@@ -475,6 +497,46 @@ def _short_years_text(r: dict) -> list[str]:
         return []
     text = ' and '.join(f"{_records(n)} of {y}" for y, n in short.items())
     return [f"The data also have {text}, less than one day. There is no sum for it."]
+
+
+def _sum_notes(r: dict) -> list[str]:
+    """Sentences about sums of GPP and RECO that do not fit to the sum of NEE, and
+    the sums of their REF."""
+    budget = r.get('budget') or {}
+    if 'GPP' not in budget:
+        return []
+    out = []
+    outname = (r.get('site') or {}).get('outname')
+    variant = str((budget['GPP'].get('main_member') or {}).get('partitioning') or '')
+    empty = r.get('unfilled') or {}
+    n = max(empty.get('GPP', 0), empty.get('RECO', 0)) - empty.get(outname, 0)
+    if n > 0:
+        out.append(f"GPP and RECO have no value for {_records(n)} for which {outname} has one, "
+                   f"because a driver is missing. Do not compare these sums.")
+    if variant.startswith('dt_'):
+        out.append(f"The daytime method calculates GPP and RECO with a model, so {outname} is not "
+                   f"RECO minus GPP.")
+    method = ((r.get('partitioning') or {}).get(variant) or {}).get('gapfill_method')
+    main = r.get('gapfill_main')
+    if method and main and method != main:
+        out.append(f"GPP and RECO are from the {outname} gap-filled with "
+                   f"{_GAPFILL_NAMES.get(method, method)}, and the sum of {outname} is from "
+                   f"{_GAPFILL_NAMES.get(main, main)}.")
+    for ref in (r.get('reference_sums') or {}).values():
+        sums = '; '.join(f"{year} GPP {_sum(y.get('GPP'))}, RECO {_sum(y.get('RECO'))}"
+                         for year, y in ref['years'].items())
+        out.append(f"REF of GPP and RECO ({ref['units']}): {sums}. These are the columns "
+                   f"{' and '.join(ref['columns'].values())} in results.csv. As in ONEFlux, they "
+                   f"have their own selection. GPP and RECO in the table are from the u* scenario "
+                   f"of {outname}.")
+    return out
+
+
+def _bad_months(r: dict) -> list[str]:
+    """A sentence about the months with many values outside the limits."""
+    from diive.flux.postprocessingchain.levels.level32 import bad_months_text
+    text = bad_months_text((r.get('site') or {}).get('fluxcol'), r.get('bad_months') or {})
+    return [f"WARNING: {text}"] if text else []
 
 
 def results_blocks(r: dict) -> list:
@@ -499,10 +561,11 @@ def results_blocks(r: dict) -> list:
                    ('grid', (rows[0], rows[1:]))]
         if any(row[0].endswith('*') for row in rows[1:]):
             blocks.append(('p', _INCOMPLETE))
-        blocks += [('p', text) for text in _short_years_text(r)]
+        blocks += [('p', text) for text in _sum_notes(r) + _short_years_text(r)]
     elif 'L4.1' in (r.get('levels') or []):
         outname = (r.get('site') or {}).get('outname')
         blocks.append(('p', f"No sum per year. diive does not know the unit of {outname}."))
+    blocks += [('p', text) for text in _bad_months(r)]
     rec = r.get('records') or {}
     total = rec.get('total')
     rows = [['All records', str(total), '']]
@@ -548,14 +611,17 @@ def _flux_results(r: dict) -> list[str]:
         for var, b in budget.items():
             by_basis.setdefault(_basis(b), []).append(var)
         out += [f"{', '.join(names)}: {basis}" for basis, names in by_basis.items() if basis]
-        out += _columns(_sums_rows(budget)) + _short_years_text(r)
+        out += _columns(_sums_rows(budget)) + _sum_notes(r) + _short_years_text(r)
     else:
         out.append(f"No sum per year. diive does not know the unit of {outname}.")
     # The same u* scenarios as for the sums
     labels = ((budget.get(outname) or {}).get('levels') or {}).get('ustar') or _main_labels(r)
     counts = [kept[k] for k in labels if kept.get(k) is not None]
     if counts and total:
-        out.append(f"Measured records: {_share_range(counts, total)} of {_records(total)}.")
+        main = ((budget.get(outname) or {}).get('main_member') or {}).get('ustar')
+        out.append(f"Records kept after L3.3: {_share_range(counts, total, kept.get(main))} of "
+                   f"{_records(total)}.")
+    out += _bad_months(r)
     return out
 
 
@@ -565,10 +631,11 @@ def format_results(records: dict, report=None, command: str | None = None, table
     to open first and the next command.
 
     After Level 4.1 the text gives the sum per year of the gap-filled flux,
-    and after Level 4.2 also of GPP and RECO. The value is the median over the
-    u* scenarios (and the partitioning variants), as in the report. The range
-    is in parentheses. A year with ``*`` is not complete. The measured records
-    are those that all tests and the u* filter kept, as a share of all records.
+    and after Level 4.2 also of GPP and RECO. The value is the one of the main u*
+    scenario (the REF or the 50th percentile), as in the report. The range over the
+    u* scenarios (and the partitioning variants) is in parentheses. A year with
+    ``*`` is not complete. The records kept after Level 3.3 are those that all
+    tests and the u* filter kept, as a share of all records.
     Before Level 4.1 the text gives the records that the last level kept.
 
     Args:
@@ -600,7 +667,8 @@ def format_results(records: dict, report=None, command: str | None = None, table
 
 
 # Parts of the run record that the user or the computer gives, in the order of format_diff.
-_GIVEN = ('record', 'preset', 'config', 'roles', 'site', 'decisions', 'inputs', 'software')
+_GIVEN = ('record', 'preset', 'config', 'roles', 'site', 'input', 'decisions', 'inputs',
+          'software')
 
 
 def _given_text(c) -> str | None:
@@ -632,7 +700,9 @@ def _sum_changes(old: dict, new: dict) -> tuple[list, bool]:
             ya, yb = ((x.get(var) or {}).get('years') or {} for x in (a, b))
             for year in sorted({*ya, *yb}):
                 before, after = ((y.get(year) or {}) for y in (ya, yb))
-                v, w = before.get('median'), after.get('median')
+                # An older record has only the median: compare the same number
+                key = 'main' if all('main' in y for y in (before, after) if y) else 'median'
+                v, w = before.get(key), after.get(key)
                 if v == w:
                     continue
                 part = not (before.get('complete', True) and after.get('complete', True))
@@ -648,8 +718,8 @@ def _sum_changes(old: dict, new: dict) -> tuple[list, bool]:
 
 def format_diff(old, new) -> str:
     """The main changes between two runs: the changed settings, input files and
-    software versions, then the sums per year that changed (the median over the
-    u* scenarios, as in the report), then the number of other changes.
+    software versions, then the sums per year that changed (the main u* scenario,
+    as in the report), then the number of other changes.
 
     :func:`~diive.flux.postprocessingchain.record.format_changes` gives each change.
 
@@ -672,7 +742,10 @@ def format_diff(old, new) -> str:
     lines += [f"  {', '.join(fluxes)}  {text}" for text, fluxes in given.items()] or ['  None']
 
     rows, incomplete = _sum_changes(old, new)
-    lines += ['', 'Changed sums per year (median of the u* scenarios)']
+    has_main = all(b.get('main_member') for r in (*old.values(), *new.values())
+                   for b in (r.get('budget') or {}).values())
+    basis = 'main u* scenario' if has_main else 'median of the u* scenarios'
+    lines += ['', f"Changed sums per year ({basis})"]
     if rows:
         head = ['Flux', 'Variable', 'Year', 'Unit', 'Old', 'New', 'Difference', 'Percent']
         lines += [f"  {line}" for line in _columns([head, *rows])]

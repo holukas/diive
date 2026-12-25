@@ -397,14 +397,14 @@ def write_site_from_data(folder, data, site_id: str | None = None,
     head = head.replace('filetype = "EDDYPRO-FLUXNET-CSV-30MIN"\n',
                         f"filetype = {format_setting(filetype)}  # from the header and the timestamps\n")
 
-    roles, gaps, last = [], {}, None
+    roles, gaps, doubts, last = [], {}, {}, None
     if not _has_values(df, 'USTAR'):
         roles += ["# MISSING: u*. The input files have no column USTAR with values.",
                   "# The u* detection (L3.3) and the u* filter need it.",
                   '# ustar = "USTAR"']
         missing.append("u* (USTAR): name its column in [roles].")
     for kind in _DRIVERS:
-        lines, lost = _role_lines(df, kind, gaps, origin)
+        lines, lost = _role_lines(df, kind, gaps, origin, doubts)
         roles += lines
         if lost:
             missing.append(lost)
@@ -438,6 +438,9 @@ def write_site_from_data(folder, data, site_id: str | None = None,
         notes.append(f"Missing drivers: name their columns in [roles], or first add their "
                      f"files as [[input.source]]. Without them, the chain runs only with "
                      f"--until {last}.")
+    if doubts:
+        notes.append("Check these columns, diive selected them by their name: "
+                     + ', '.join(doubts.values()) + '.')
     if gaps:
         notes.append(f"Drivers with missing records (of {len(df)}): "
                      + ', '.join(f"{c} {n}" for c, n in gaps.items())
@@ -454,6 +457,12 @@ def write_site_from_data(folder, data, site_id: str | None = None,
         missing.append(f"fluxes: no column {', '.join(SETUP_FLUXES)} with values. The chain "
                        f"reads the column names of the EddyPro FLUXNET output (*_fluxnet_*).")
         tables = '# MISSING: the input files have no flux column with values.\n' + tables
+    signal = [str(c) for c in df.columns if 'SIGNAL_STRENGTH' in str(c).upper()
+              and _has_values(df, c)]
+    if signal:
+        notes.append(f"Signal strength of the analyser: {', '.join(signal)}. To remove records "
+                     f"below 60, write signal_strength_col = \"{signal[0]}\" in the [flux.*] "
+                     f"tables of the gases.")
     days = (df.index[-1] - df.index[0]).days
     if 'FC' in counts and days < 360:
         notes.append(f"The data cover {days + 1} days. The u* detection needs about one year and "
@@ -587,25 +596,28 @@ def _utc_offset(df, lat, lon) -> tuple[int | None, str]:
                     f"radiation, next best {other:+d} h: {second:.0f} W m-2")
 
 
-def _role_lines(df, kind: str, gaps: dict, origin: dict | None = None
-                ) -> tuple[list[str], str]:
+def _role_lines(df, kind: str, gaps: dict, origin: dict | None = None,
+                doubts: dict | None = None) -> tuple[list[str], str]:
     """The ``[roles]`` lines of one kind of driver, and the text for the
     console if the files do not have it (else ``''``). The number of missing
     records of a gap-filled role goes into ``gaps``. ``origin`` has the columns
     of the ``[[input.source]]`` files and the name of their file. For them, also
-    names that are not FLUXNET names count."""
+    names that are not FLUXNET names count. Such a choice goes into ``doubts``,
+    with the other columns that it could be."""
     from diive.flux.postprocessingchain.roles import qualified_matches
+    from diive.flux.postprocessingchain.setupsources import usual_name
     from diive.flux.postprocessingchain.siteedit import role_value
     name, column, eddypro = _DRIVERS[kind]
     measured = [c for c in [column, *qualified_matches(column, df.columns)] if _has_values(df, c)]
-    origin = origin or {}
+    origin, doubts = origin or {}, {} if doubts is None else doubts
     exact = set(measured)
     others, gapfilled = ([c for c in found if _has_values(df, c)]
                          for found in driver_columns(kind, origin))
     measured = measured or others
 
     def by_count(columns):
-        return sorted(columns, key=lambda c: -int(df[c].notna().sum()))  # stable on a tie
+        # A usual name first (Rg_1_1_1 before Rg_XY), then the most values. Stable on a tie.
+        return sorted(columns, key=lambda c: (not usual_name(c), -int(df[c].notna().sum())))
 
     measured, gapfilled = by_count(measured), by_count(gapfilled)
     if not measured and eddypro and _has_values(df, eddypro):
@@ -647,6 +659,9 @@ def _role_lines(df, kind: str, gaps: dict, origin: dict | None = None
             comment += f", from {origin[col]}"
             if col not in exact and col != f"{column}_F":
                 comment += '. Check the column, its name is not a FLUXNET name'
+                other = [c for c in (measured if col in measured else gapfilled) if c != col]
+                doubts.setdefault(col, f"{role} = {col}" + (
+                    f" (also in the files: {', '.join(other)})" if other else ''))
         value = role_value(role, col, unit, 'fluxnet')
         lines.append(f"{role} = {format_setting(value)}  # {comment}")
     return lines, ''

@@ -20,7 +20,8 @@ One table per format::
 
 A source adds columns to the records of ``[input]``. The period stays the one
 of ``[input]``. The timestamps must have the same UTC offset and the same time
-resolution. A column can have values in one input only.
+resolution. A column can be in more than one input, for example in the files of two
+loggers, if only one of them has a value at each timestamp.
 
 Part of the diive library: https://github.com/holukas/diive
 """
@@ -54,6 +55,14 @@ _NA_VALUES = [-9999, -6999, -999, 'nan', 'NaN', 'NAN', 'NA', 'inf', '-inf', '-']
 _TIME_COLUMNS = ('TIMESTAMP', 'TIMESTAMP_START', 'TIMESTAMP_MIDDLE', 'TIMESTAMP_END')
 #: Rows at the start of a file for the format of its timestamps.
 _N_ROWS = 200
+
+
+class DoubleColumnError(ValueError):
+    """Columns with values at the same timestamps in two inputs (``columns``)."""
+
+    def __init__(self, message: str, columns: list):
+        super().__init__(message)
+        self.columns = columns
 
 
 @dataclass(frozen=True)
@@ -181,9 +190,10 @@ def csv_config(source: InputSource, file: Path) -> dict:
                          f"timestamp in the first row. {hint}")
     names = headers[delimiter]
     rows = [r for r in csv.reader(lines[1:], delimiter=delimiter) if len(r) >= len(names)]
-    if delimiter == ';' and any(re.fullmatch(r'\s*-?\d+,\d+\s*', v) for r in rows for v in r):
-        raise ValueError(f"{file.name}: the numbers have a decimal comma. Save the file with "
-                         f"decimal points.")
+    comma = _decimal_comma(file, delimiter)
+    if comma:
+        raise ValueError(f"{file.name}: the numbers have a decimal comma (for example "
+                         f"{comma!r}). Save the file with decimal points.")
     places = [names.index(c) for c in source.timestamp]
     stamps = [' '.join(r[p] for p in places) for r in rows]
     for fmt in (source.timestamp_format,) if source.timestamp_format else _FORMATS:
@@ -211,6 +221,21 @@ def csv_config(source: InputSource, file: Path) -> dict:
                  'FREQUENCY': to_offset(steps[len(steps) // 2]).freqstr,
                  'DELIMITER': delimiter},
     }
+
+
+def _decimal_comma(file: Path, delimiter: str) -> str | None:
+    """The first number with a decimal comma in the file, None if there is none.
+    All rows are read, because the first ones can be whole numbers or empty."""
+    d = re.escape(delimiter)
+    # In a file with commas between the columns, such a number is in quotes
+    quote = '"' if delimiter == ',' else '"?'
+    number = re.compile(rf'(?:^|{d}){quote}\s*([+-]?\d*,\d+(?:[eE][+-]?\d+)?)\s*{quote}(?={d}|$)')
+    with open(file, encoding='utf-8-sig', errors='replace') as f:
+        for line in f:
+            found = ',' in line and number.search(line.rstrip('\r\n'))
+            if found:
+                return found[1]
+    return None
 
 
 def _time(text: str, fmt: str):
@@ -282,6 +307,8 @@ def add_source(df: pd.DataFrame, source: InputSource, paths: list, skip=()
                                  f"[[input.source]] table per format.")
         new, messages, records = read_files(paths, source.filetype, config)
         new = _checked(df, new, source, skip)
+    except DoubleColumnError as err:
+        raise DoubleColumnError(f"{source.where}: {err}", err.columns) from err
     except (ValueError, KeyError, RuntimeError, OSError) as err:
         text = str(err.args[0]) if isinstance(err, KeyError) and err.args else str(err)
         raise ValueError(f"{source.where}: {text}") from err
@@ -291,8 +318,12 @@ def add_source(df: pd.DataFrame, source: InputSource, paths: list, skip=()
     text = f"{len(new.columns)} column(s) from {names}: values in {n_in} of {len(df)} records"
     if n_all > n_in:
         text += f" ({n_all - n_in} records outside the period of [input] are not used)"
-    out = pd.concat([df.drop(columns=[c for c in new.columns if c in df.columns]),
-                     new.reindex(df.index)], axis=1)
+    new = new.reindex(df.index)
+    both = [c for c in new.columns if c in df.columns and df[c].notna().any()]
+    if both:
+        text += f". {', '.join(map(str, both))} also from another input, for other records"
+        new = new.assign(**{c: df[c].combine_first(new[c]) for c in both})
+    out = pd.concat([df.drop(columns=[c for c in new.columns if c in df.columns]), new], axis=1)
     out.index = df.index  # keeps the frequency
     return out, text, messages, records
 
@@ -322,13 +353,16 @@ def _checked(df: pd.DataFrame, new: pd.DataFrame, source: InputSource, skip) -> 
     else:
         new = new.drop(columns=[c for c in new.columns if c in _TIME_COLUMNS
                                 or (c in skip and c in df.columns)])
-    # A column without values in the other input is not a second one
-    double = [str(c) for c in new.columns if c in df.columns and df[c].notna().any()]
+    # Two inputs can have the same column, for example of two loggers, for other records
+    double = [c for c in new.columns if c in df.columns
+              and (df[c].notna() & new[c].reindex(df.index).notna()).any()]
     if double:
-        shown = ', '.join(double[:5]) + (f" and {len(double) - 5} more" if len(double) > 5
-                                         else '')
-        raise ValueError(f"column(s) {shown} are also in another input. Give the columns to "
-                         f"use from these files, for example columns = [\"SW_IN\"].")
+        shown = ', '.join(map(str, double[:5])) + (
+            f" and {len(double) - 5} more" if len(double) > 5 else '')
+        raise DoubleColumnError(
+            f"column(s) {shown} are also in another input, with values at the same timestamps. "
+            f"Give the columns to use from these files, for example columns = [\"SW_IN\"].",
+            double)
     if not new.reindex(df.index).notna().any(axis=None):
         raise ValueError(f"no values in the period of [input] ({df.index[0]} to "
                          f"{df.index[-1]}). The files have {new.index[0]} to {new.index[-1]}.")
