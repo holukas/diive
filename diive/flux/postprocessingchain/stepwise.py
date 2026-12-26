@@ -526,6 +526,10 @@ def level_settings(data, config, *, preset: str | None = None,
         elif level == 'L3.2':
             s['decisions'] = [_decision(a) for a in decisions
                               if a.decision.variable == meta.fluxcol]
+        elif level == 'L3.3' and effective.ustar_detection_mode == 'bootstrap':
+            # An older version also used the records that L2 to L3.2 rejected. With this
+            # entry, its saved thresholds are out of date.
+            s['ustar_detection_input'] = 'records that L2 to L3.2 kept'
         out[level] = _plain(s)
     return out
 

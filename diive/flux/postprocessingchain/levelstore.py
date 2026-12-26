@@ -1216,7 +1216,7 @@ def _load_level33(ctx: _LoadContext, levels: LevelResults) -> LevelResults:
         level33_qcf={scen: _qcf_load(q, ctx) for scen, q in s['level33_qcf']},
         filteredseries_level33_qcf={scen: ctx.series(r) for scen, r in s['filteredseries_level33_qcf']},
         filteredseries_level33_hq={scen: ctx.series(r) for scen, r in s['filteredseries_level33_hq']},
-        ustar_detection=_detection_load(s['ustar_detection'], ctx),
+        ustar_detection=_detection_load(s['ustar_detection'], ctx, levels),
         ustar_scenarios=None if sc is None else UstarScenarios(**_dec(sc)))
 
 
@@ -1243,14 +1243,14 @@ def _detection_state(det) -> dict | None:
     }
 
 
-def _detection_load(state: dict | None, ctx: _LoadContext):
+def _detection_load(state: dict | None, ctx: _LoadContext, levels: LevelResults):
     if state is None:
         return None
     from diive.flux.lowres.ustar_detection import UstarThresholdDetection
     s = state
     # The input of the detection, as run_level33_ustar_detection builds it.
     df = ctx.full_at_level()[[s['ta_col'], s['swin_col'], s['ustar_col']]].copy()
-    df[s['nee_col']] = ctx.fpc_before()[s['nee_col']]
+    df[s['nee_col']] = levels.filteredseries_level32_qcf
     det = UstarThresholdDetection(
         df=df, nee_col=s['nee_col'], ta_col=s['ta_col'], ustar_col=s['ustar_col'],
         swin_col=s['swin_col'], mode=s['mode'], n_iter=s['n_iter'],

@@ -528,7 +528,9 @@ def run_level33_ustar_detection(
     :func:`run_level33_variable_ustar` apply thresholds with free labels.
 
     Requires Level-3.1 (``data.levels.flux_corrected_col``) and Level-3.2 to have
-    been run: outliers at low turbulence would bias the bootstrap threshold.
+    been run: outliers at low turbulence would bias the bootstrap threshold. The
+    detection uses the records that Level 2 to Level 3.2 kept
+    (``data.levels.filteredseries_level32_qcf``).
 
     Args:
         data: FluxLevelData after ``run_level32()``.
@@ -723,9 +725,10 @@ def _detect(data, *, ta_col, swin_col, detection_mode, detection_kwargs, n_iter,
     meta = data.meta
     flux_corrected_col = data.levels.flux_corrected_col
 
-    # Detection input: storage-corrected flux after L3.2 + the met drivers
+    # Detection input: the drivers and the storage-corrected flux without the records
+    # that L2 to L3.2 rejected. The column of the flux in fpc_df still has them.
     det_df = data.full_df[[ta_col, swin_col, meta.ustarcol]].copy()
-    det_df[flux_corrected_col] = data.fpc_df[flux_corrected_col]
+    det_df[flux_corrected_col] = data.levels.filteredseries_level32_qcf
 
     rule("Level 3.3: USTAR Threshold Detection", verbose=verbose)
     info(f"UstarThresholdDetection mode={detection_mode!r}  n_jobs={n_jobs}",
