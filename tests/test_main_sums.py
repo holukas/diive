@@ -65,7 +65,10 @@ class TestMainSum(unittest.TestCase):
                              (['CUT_16', 'CUT_84'], 'CUT_16'),
                              (['VUT_1625', 'VUT_4875', 'VUT_84'], 'VUT_4875'),
                              (['low', 'mid', 'high'], 'mid'),
+                             (['CUT_50', 'CUT_5', 'CUT_95'], 'CUT_50'),
+                             (['CUT_5', 'CUT_16'], 'CUT_16'),
                              # positions, not percentiles
+                             (['CUT_0', 'CUT_1', 'CUT_2'], 'CUT_1'),
                              ([f'CUT_{i}' for i in range(13)], 'CUT_6')):
             with self.subTest(labels):
                 self.assertEqual(middle_scenario(data, labels), main)

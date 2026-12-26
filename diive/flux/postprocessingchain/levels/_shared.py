@@ -119,17 +119,19 @@ def scenario_name(data: FluxLevelData, scenario: str) -> str:
 def label_percentiles(labels) -> dict[str, float]:
     """The percentiles that u* labels name, ``{'CUT_50': 50.0}``.
 
-    The reverse of ``ustar_scenario_labels``: two or three digits are a whole
+    The reverse of ``ustar_scenario_labels``: up to three digits are a whole
     percentile, four digits hundredths (``CUT_4875`` is 48.75). Other labels are
     left out. ``CUT_0``, ``CUT_1``, ... (thresholds without labels) are
-    positions, so a list with such a label gives no percentiles at all.
+    positions and give no percentiles: these are labels with ``CUT_0`` in them, or
+    with one digit only.
     """
     labels = [str(s) for s in labels]
-    if any(re.fullmatch(r'[CV]UT_\d', s) for s in labels):
+    one_digit = [s for s in labels if re.fullmatch(r'[CV]UT_\d', s)]
+    if one_digit and (len(one_digit) == len(labels) or any(s.endswith('_0') for s in one_digit)):
         return {}
     out = {}
     for s in labels:
-        m = re.fullmatch(r'[CV]UT_(\d{2,4})', s)
+        m = re.fullmatch(r'[CV]UT_(\d{1,4})', s)
         if m:
             p = int(m[1]) / (100 if len(m[1]) == 4 else 1)
             if p <= 100:

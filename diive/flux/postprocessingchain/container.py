@@ -564,7 +564,8 @@ class FluxConfig:
     turns on the matching ``partition_*`` flag and needs the same driver
     columns. ``None`` (default): only the flags decide. Flags that are also
     set still run, so the variants add up, and a variant selected both ways
-    runs once."""
+    runs once. The variant selected here is the main one: the sums of GPP and
+    RECO in the report are from it."""
 
     partition_mode: str = 'diive'
     """Implementation for ``partition_method``: ``'diive'`` (default, ONEFlux
@@ -825,6 +826,10 @@ class LevelResults:
     as set by ``run_chain`` from ``FluxConfig.gapfill_main``. ``None`` after
     the composable ``run_level41_*`` functions. Read it with
     :meth:`FluxLevelData.main_gapfill_method`."""
+    partition_main: str | None = None
+    """Main partitioning variant (``'nt_dv'``, ...) as set by ``run_chain`` from
+    ``FluxConfig.partition_method`` and ``partition_mode``. ``None`` after the
+    composable ``run_level42_*`` functions. :meth:`level42_variants` gives it first."""
 
     def has_level41(self) -> bool:
         """True if any L4.1 method has produced results."""
@@ -876,7 +881,8 @@ class LevelResults:
         Keys are ``'nt_of'``, ``'nt_rp'``, ``'dt_rp'``, ``'dt_of'``,
         ``'nt_dv'``, ``'dt_dv'`` — matching
         the suffixes of the underlying ``level42_*`` attributes and the keys
-        used by ``partitioned_cols()``.
+        used by ``partitioned_cols()``. The main variant (``partition_main``)
+        is first: the main sums of GPP and RECO are from it.
         """
         out: dict[str, dict[str, Any]] = {}
         if self.level42_nt_of:
@@ -891,6 +897,8 @@ class LevelResults:
             out['nt_dv'] = self.level42_nt_dv
         if self.level42_dt_dv:
             out['dt_dv'] = self.level42_dt_dv
+        if self.partition_main in out:
+            out = {self.partition_main: out[self.partition_main], **out}
         return out
 
 

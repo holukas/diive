@@ -76,7 +76,7 @@ _ADDITIVE_FIELDS: tuple[str, ...] = (
     'gapfill_main',
     'level42_nt_of', 'level42_nt_rp', 'level42_dt_rp', 'level42_dt_of',
     'level42_nt_dv', 'level42_dt_dv',
-    'partitioning_reference',
+    'partitioning_reference', 'partition_main',
 )
 
 # Additive-level tracking sub-keys in added_columns.
@@ -299,7 +299,7 @@ def clear_from_level(data: FluxLevelData, level: str) -> FluxLevelData:
     drop_keys = [k for k in data.added_columns if k.split('_', 1)[0] in cleared]
     drop_cols = {c for k in drop_keys for c in data.added_columns[k]}
     fields = [f for f in _ADDITIVE_FIELDS
-              if level == 'L4.1' or f.startswith('level42_') or f == 'partitioning_reference']
+              if level == 'L4.1' or f.startswith('level42_') or f in ('partitioning_reference', 'partition_main')]
     resets = {f: {} if isinstance(getattr(data.levels, f), dict) else None for f in fields}
     return dataclasses.replace(
         data,

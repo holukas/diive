@@ -1100,6 +1100,7 @@ def _run_level41(data: FluxLevelData, config: FluxConfig, prep: dict) -> FluxLev
 def _run_level42(data: FluxLevelData, config: FluxConfig,
                  partition_enabled: list[str]) -> FluxLevelData:
     """Level 4.2 of run_chain: NEE partitioning and the GPP and RECO REF."""
+    main = main_variant(config)
     # Each enabled variant runs once per USTAR scenario. The nighttime
     # variants read their gap-filled NEE from the L4.1 method named by
     # config.partition_gapfill_method (checked in prepare_chain). Daytime
@@ -1179,7 +1180,18 @@ def _run_level42(data: FluxLevelData, config: FluxConfig,
                 vpd_in_kpa=config.partition_vpd_in_kpa,
                 verbose=0,
             )
-    return data
+    return dataclasses.replace(
+        data, levels=dataclasses.replace(data.levels, partition_main=main))
+
+
+def main_variant(config: FluxConfig) -> str | None:
+    """The Level 4.2 variant that ``partition_method`` and ``partition_mode`` select, for
+    example ``'nt_dv'``. The main sums of GPP and RECO are from it. ``None`` without
+    ``partition_method``: the first variant is then the main one."""
+    if config.partition_method is None:
+        return None
+    from diive.flux.postprocessingchain.levels.level42 import partition_variant
+    return partition_variant(config.partition_method, config.partition_mode)
 
 
 def _default_engineer(features: list[str]):

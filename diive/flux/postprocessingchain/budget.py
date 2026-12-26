@@ -15,7 +15,8 @@ so its range is the spread over the u* scenarios. ``methods='all'`` adds the
 extra methods as a second source of spread. The annual sums of every method
 that ran are in ``method_sums`` for comparison. Per year the budget gives the sum
 of the main member (``main``: the REF scenario or the 50th percentile, with the main
-gap-filling method or the first variant), the median, the lowest and the highest member, and
+gap-filling method or the main partitioning variant, ``partition_main``), the median, the
+lowest and the highest member, and
 the share of the variance across the members from each source. The shares are the main effects of the full grid:
 the variance of the means over one source (the other source averaged), divided
 by the variance of all members. The rest is the interaction of the two

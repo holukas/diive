@@ -70,7 +70,9 @@ from diive.core.utils.paths import expand_home, hide_home
 from diive.flux.postprocessingchain.run_chain import (
     CHAIN_LEVELS,
     MissingFieldsError,
+    _partition_flags,
     config_fields_by_level,
+    main_variant,
     prepare_chain,
 )
 
@@ -530,6 +532,8 @@ def level_settings(data, config, *, preset: str | None = None,
             # An older version also used the records that L2 to L3.2 rejected. With this
             # entry, its saved thresholds are out of date.
             s['ustar_detection_input'] = 'records that L2 to L3.2 kept'
+        elif level == 'L4.2' and len(_partition_flags(effective)) > 1:
+            s['partition_main'] = main_variant(effective)
         out[level] = _plain(s)
     return out
 

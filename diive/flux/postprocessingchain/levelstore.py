@@ -1671,7 +1671,8 @@ def _reorder(obj, order: list) -> None:
 _LEVEL41_FIELDS = ('level41_mds', 'level41_rf', 'level41_xgb', 'level41_xgbwn',
                    'ustar_reference', 'gapfill_main')
 _LEVEL42_FIELDS = ('level42_nt_of', 'level42_nt_rp', 'level42_dt_rp', 'level42_dt_of',
-                   'level42_nt_dv', 'level42_dt_dv', 'partitioning_reference')
+                   'level42_nt_dv', 'level42_dt_dv', 'partitioning_reference',
+                   'partition_main')
 
 
 def _save_fields(fields: tuple):
@@ -1682,7 +1683,9 @@ def _save_fields(fields: tuple):
 
 def _load_fields(fields: tuple):
     def load(ctx: _LoadContext, levels: LevelResults) -> LevelResults:
-        return dataclasses.replace(levels, **{f: _unpack(ctx.objects[f], ctx) for f in fields})
+        # A field that an older version did not save keeps its default
+        return dataclasses.replace(levels, **{f: _unpack(ctx.objects[f], ctx) for f in fields
+                                              if f in ctx.objects})
     return load
 
 
