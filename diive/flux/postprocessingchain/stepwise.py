@@ -469,17 +469,25 @@ def _hash(obj) -> str:
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
-def _quiet_prepare(data, config, preset, until) -> dict:
-    """``prepare_chain`` without its console text and warnings."""
-    from diive.core.utils.console import VERBOSE_ERROR, get_verbosity, set_verbosity
+@contextmanager
+def _verbosity(level: int):
+    """At most this verbosity and no Python warnings in the block."""
+    from diive.core.utils.console import get_verbosity, set_verbosity
     previous = get_verbosity()
-    set_verbosity(min(previous, VERBOSE_ERROR))
+    set_verbosity(min(previous, level))
     try:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            return prepare_chain(data, config, preset=preset, until=until)
+            yield
     finally:
         set_verbosity(previous)
+
+
+def _quiet_prepare(data, config, preset, until) -> dict:
+    """``prepare_chain`` without its console text and warnings."""
+    from diive.core.utils.console import VERBOSE_ERROR
+    with _verbosity(VERBOSE_ERROR):
+        return prepare_chain(data, config, preset=preset, until=until)
 
 
 def _decision(applied) -> dict:
@@ -952,8 +960,77 @@ def open_flux(site, name: str, df, outdir, *, first: str | None = 'L2',
                    warnings=found)
 
 
+def decision_problems(data) -> dict:
+    """Decisions on a variable that is not in the data, so they would do nothing:
+    ``{decision: message}``.
+
+    Args:
+        data: Container from ``init_flux_data``.
+    """
+    from diive.core.utils.names import did_you_mean
+    out = {}
+    for a in data.meta.decisions:
+        if a.n_records is not None:
+            continue
+        d = a.decision
+        hint = ('NEE is calculated from the column FC: write variable = "FC".'
+                if d.variable == 'NEE' and 'FC' in data.full_df
+                else did_you_mean(d.variable, data.full_df.columns))
+        out[d] = (f"Decision on {d.variable!r} ({d.start} to {d.end}): the variable is not in "
+                  f"the data, so the decision does nothing. {hint}").rstrip()
+    return out
+
+
+def out_of_date(site, name: str, df, outdir, *, stop: str, scenarios=None) -> dict:
+    """Why the saved levels of a flux that does not run do not fit the site file, the input
+    or the diive version now: ``{'level': first level that does not fit, 'reason': text}``,
+    empty if they fit.
+
+    Args:
+        site: The :class:`~diive.flux.postprocessingchain.site.SiteFile`.
+        name: Name of the flux in the result folder.
+        df: Input data from ``load_site_input``.
+        outdir: Result folder.
+        stop: Last saved level to check.
+        scenarios: As in :func:`open_flux`. The u* thresholds are not compared if the
+            CO2 flux detects them in this run.
+    """
+    from diive.core.utils.console import VERBOSE_SILENT
+    from diive.flux.postprocessingchain.levels import init_flux_data
+    from diive.flux.postprocessingchain.levelstore import saved_levels
+    from diive.flux.postprocessingchain.site import flux_decisions
+    from diive.flux.postprocessingchain.ustarshare import is_open
+    if name not in site.fluxes:
+        return {'level': 'L2', 'reason': f"the site file has no [flux.{name}] table any more"}
+    folder = chain_folder(outdir, name)
+    spec = _with_scenarios(site.fluxes[name], scenarios)
+    try:
+        with _verbosity(VERBOSE_SILENT):
+            start = init_flux_data(df=df, fluxcol=name, site_lat=site.lat, site_lon=site.lon,
+                                   utc_offset=site.utc_offset, roles=site.roles,
+                                   decisions=flux_decisions(site, name), derived=site.derived,
+                                   **site.init)
+        plan = _site_prepare(name, start, spec.config, stop)['levels']
+        settings = _settings(start, spec.config, stop)
+    except (ValueError, KeyError) as err:
+        text = str(err.args[0] if isinstance(err, KeyError) and err.args else err)
+        return {'level': 'L2',
+                'reason': f"the settings are not valid now: {text.removeprefix(f'{name}: ')}"}
+    if is_open(spec.config) and 'L3.3' in settings:
+        ran = ((read_steps(folder) or {}).get('levels', {}).get('L3.3') or {}).get('settings') or {}
+        settings['L3.3']['ustar_thresholds'] = ran.get('ustar_thresholds')
+    first, reason = first_level_to_run(folder, plan=plan, settings=settings,
+                                       input_hash_now=input_hash(df))
+    if first is not None:
+        return {'level': first, 'reason': reason or f"{first} did not run"}
+    gone = [lv for lv in saved_levels(folder) if lv not in plan
+            and CHAIN_LEVELS.index(lv) <= CHAIN_LEVELS.index(stop)]
+    return ({'level': gone[0], 'reason': f"the settings do not run {gone[0]} any more"}
+            if gone else {})
+
+
 def _raise_data_problems(name: str, start, prep: dict, config) -> None:
-    problems = data_problems(start, prep, config)
+    problems = [*data_problems(start, prep, config), *decision_problems(start).values()]
     if problems:
         raise ValueError('\n'.join(f"{name}: {p}" for p in problems))
 

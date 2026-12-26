@@ -771,11 +771,14 @@ _OUTLIER_NAMES = {'OUTLIER_HAMPEL': 'Hampel filter', 'OUTLIER_ZSCORE': 'z-score'
 
 
 def _sentences_decisions(decisions: list, fluxcol) -> list[tuple[str, tuple]]:
+    # Only what was done: see AppliedDecision.has_effect
+    decisions = [d for d in decisions if d['n_records'] is not None
+                 and (d['n_records'] > 0 or d['action'] != 'remove')]
     flux = [d for d in decisions if d['variable'] == fluxcol]
     other = [d for d in decisions if d['variable'] != fluxcol]
     out = []
     if flux:
-        n = sum(d['n_records'] or 0 for d in flux)
+        n = sum(d['n_records'] for d in flux)
         verb = 'period of the flux was' if len(flux) == 1 else 'periods of the flux were'
         out.append((f"Before the outlier tests, {len(flux)} {verb} removed by hand "
                     f"({_records(n)} with data). The reason for each is in the decision log.",
@@ -1054,7 +1057,8 @@ class RecordChange:
 _IGNORED = {'created', 'record_version'}
 
 # Parts that a record of an older version does not have. That is not a change of the result.
-_LATER = {'input', 'bad_months', 'short_years', 'unfilled', 'fallback', 'reference_sums'}
+_LATER = {'input', 'bad_months', 'short_years', 'unfilled', 'fallback', 'reference_sums',
+          'out_of_date'}
 
 
 def read_records(source) -> dict:

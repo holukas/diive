@@ -114,6 +114,20 @@ class AppliedDecision:
     decision: Decision
     n_records: int | None
 
+    @property
+    def has_effect(self) -> bool:
+        """False if the decision changed nothing: its variable is not in the data, or
+        it removes a period that has no records with data. A decision that sets a value
+        also fills records without data."""
+        return self.n_records is not None and (self.n_records > 0
+                                               or self.decision.action != 'remove')
+
+    def no_records_text(self) -> str:
+        """Message for a decision that changed no record with data."""
+        d = self.decision
+        return (f"Decision on {d.variable!r} ({d.start} to {d.end}) changes no record "
+                f"with data. Check whether it still fits the data.")
+
 
 @dataclass(frozen=True)
 class DecisionLog:
@@ -253,10 +267,9 @@ class DecisionLog:
             mask = d.mask(out.index)
             n = int((mask & out[d.variable].notna().to_numpy()).sum())
             assign(d.variable, mask, np.nan if d.action == 'remove' else d.value)
-            if not n:
-                warn(f"Decision on {d.variable!r} ({d.start} to {d.end}) changes no record "
-                     f"with data. Check whether it still fits the data.")
             applied.append(AppliedDecision(d, n))
+            if not n:
+                warn(applied[-1].no_records_text())
         return out, tuple(applied)
 
     def count(self, df: pd.DataFrame, variable: str) -> tuple:
@@ -266,10 +279,9 @@ class DecisionLog:
         out = []
         for d in self.for_variable(variable):
             n = int((d.mask(df.index) & df[variable].notna().to_numpy()).sum())
-            if not n:
-                warn(f"Decision on {d.variable!r} ({d.start} to {d.end}) matches no record "
-                     f"with data. Check whether it still fits the data.")
             out.append(AppliedDecision(d, n))
+            if not n:
+                warn(out[-1].no_records_text())
         return tuple(out)
 
     def remove_dates(self, variable: str) -> list:

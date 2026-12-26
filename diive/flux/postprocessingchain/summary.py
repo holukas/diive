@@ -428,6 +428,8 @@ def format_summary(records: dict) -> str:
                                                else '')
         summary = level_summary(record)
         lines = [head] + [f"  {level:<5} {text}" for level, text in summary]
+        if record.get('out_of_date'):
+            lines.insert(1, f"  WARNING: out of date: {record['out_of_date']['reason']}.")
         if not summary:
             lines.append("  No level ran.")
         if any(' *' in text for _, text in summary):

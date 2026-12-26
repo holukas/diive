@@ -72,6 +72,9 @@ class FluxResult:
     settings: dict = field(default_factory=dict)
     summary: dict = field(default_factory=dict)
     diive_version: str | None = None
+    #: ``{'level': ..., 'reason': ...}`` if the results were out of date when a later
+    #: run wrote the folder without this flux, else empty.
+    out_of_date: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -191,7 +194,8 @@ def read_result(folder) -> ResultFolder:
             name=name, folder=chain / name, saved=saved_levels(chain / name),
             settings={lv: (v or {}).get('settings') or {}
                       for lv, v in (steps.get('levels') or {}).items()},
-            summary=summary, diive_version=steps.get('diive_version'))
+            summary=summary, diive_version=steps.get('diive_version'),
+            out_of_date=(record.get('out_of_date') or {}) if isinstance(record, dict) else {})
     report = folder / 'report.html'
     return ResultFolder(folder=folder, site_id=site_id, started=run.get('started'),
                         site_file=(read_stored_path(run['site_file'], folder)
@@ -322,6 +326,10 @@ def check_site(result: ResultFolder, flux: FluxResult, data) -> SiteCheck:
             changed['L3.2'] = sorted({*changed.get('L3.2', []), 'decisions'})
         if parts:
             changed['L2'] = sorted(set(changed.get('L2', [])) | set(parts))
+    if flux.out_of_date.get('level') in flux.saved:
+        # The copies are from a later run without this flux, so they do not show the change
+        level = flux.out_of_date['level']
+        changed[level] = sorted({*changed.get(level, []), flux.out_of_date['reason']})
     first = next((lv for lv in flux.saved if lv in changed), None)
     out = flux.saved[flux.saved.index(first):] if first else []
     return SiteCheck(changed, out, settings=now)

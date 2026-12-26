@@ -197,14 +197,14 @@ class TestResults(_SourceCase):
         args = ('run', site, '--until', 'L3.1', '--no-figures')
         self.assertEqual(self._cli(*args)[0], 0)
         _, shown = self._cli(*args, '--flux', 'FC', '--fresh')
-        self.assertNotIn('other input data', shown)
+        self.assertNotIn('out of date', shown)
         raw.iloc[900:].to_csv(self.tmp / 'in_2.csv', index=False)
         code, shown = self._cli(*args, '--flux', 'FC')
         self.assertEqual(code, 0, shown)
-        self.assertRegex(shown, r'LE did not run. Its results are from other input data than those '
-                                r'of FC. Run it again: diive fluxchain run .*--flux LE')
+        self.assertRegex(shown, r'LE did not run, and its results are out of date: the input data '
+                                r'changed. Run it again: diive fluxchain run .*--flux LE')
         report = (self.tmp / 'CH-AWS_fluxchain.diive' / 'report.md').read_text(encoding='utf-8')
-        self.assertIn('WARNING: They are from other input data.', report)
+        self.assertIn('WARNING: They are out of date: the input data changed.', report)
 
 
 class TestFigures(_SiteCase):

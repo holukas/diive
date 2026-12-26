@@ -138,6 +138,7 @@ from diive.flux.postprocessingchain.inputsource import (PARQUET, add_source, che
 from diive.flux.postprocessingchain.levels.level32 import (bad_months_text,
                                                            months_outside_limits)
 from diive.flux.postprocessingchain.roles import Roles
+from diive.flux.postprocessingchain.run_chain import _GAPFILL_FLAGS
 
 #: Folder in the result folder for the records of earlier runs.
 HISTORY_DIR = 'history'
@@ -284,6 +285,28 @@ def _folder_message(folder: Path) -> str:
     return text + (f" In this folder: {', '.join(found)}" if found else '')
 
 
+def _switched_off_main(config: FluxConfig, table: dict, preset: str | None) -> list[str]:
+    """Problems of a table that switches off its main gap-filling or partitioning method.
+    The method would run, although the table says false."""
+    source = f", from the preset {preset!r}" if preset else ''
+    out = []
+    flag = _GAPFILL_FLAGS.get(config.gapfill_main)
+    if flag is not None and table.get(flag) is False:
+        given = '' if 'gapfill_main' in table else source or ', the default'
+        out.append(f"{flag} = false, but this is the main gap-filling method (gapfill_main = "
+                   f"{format_setting(config.gapfill_main)}{given}). Set gapfill_main to another "
+                   f"method, for example gapfill_main = "
+                   f"\"{'xgb' if config.gapfill_main == 'mds' else 'mds'}\", or remove {flag}.")
+    flag = f"partition_{config.partition_method}_{config.partition_mode}"
+    if config.partition_method is not None and table.get(flag) is False:
+        given = '' if 'partition_method' in table else source
+        out.append(f"{flag} = false, but this is the main partitioning method (partition_method = "
+                   f"{format_setting(config.partition_method)}, partition_mode = "
+                   f"{format_setting(config.partition_mode)}{given}). Set partition_method or "
+                   f"partition_mode to another value, or remove {flag}.")
+    return out
+
+
 def read_site_file(path) -> SiteFile:
     """Read and check a site file. See the module docstring for the format.
 
@@ -404,6 +427,8 @@ def read_site_file(path) -> SiteFile:
             if config is not None:
                 # A key in the table wins over the preset, also with its default value
                 config = apply_preset(config, preset, keep=table)
+        if config is not None:
+            problems += [f"{w}: {p}" for p in _switched_off_main(config, table, preset)]
         shares = name != CO2_FLUX and CO2_FLUX in tables and uses_co2_thresholds(name, table)
         fluxes[name] = FluxSpec(config=config, preset=preset,
                                 ustar_from=CO2_FLUX if shares else None)
@@ -970,9 +995,9 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log, stac
     outdir.mkdir(parents=True, exist_ok=True)
     log.open(outdir / LOG_FILE)
 
-    other_input = _kept_with_other_input(kept, outdir, runs)
+    stale = _kept_out_of_date(site, kept, outdir, runs, df)
     out = _Output(outdir=outdir, names=[*names, *finished], started=started, tic=tic, figures=figures,
-                  kept=kept, other_input=other_input)
+                  kept=kept, stale=stale)
     seen = _site_bytes(site)
     width = max(len(name) for name in names) if names else 0
     pos, last = CHAIN_LEVELS.index(first or 'L2'), CHAIN_LEVELS.index(stop or CHAIN_LEVELS[-1])
@@ -1053,11 +1078,13 @@ def _run_site(site, fluxes, outdir, until, figures, level, ask, fresh, log, stac
         from diive.flux.postprocessingchain.summary import format_summary
         _console.console.print(format_summary(out.records), markup=False, highlight=False,
                                soft_wrap=True)
-    for name in other_input:
-        warn(escape(f"{name} did not run. Its results are from other input data than those of "
-                    f"{', '.join(runs)}. Run it again: {run_command(site, outdir, [name])}"))
+    for name, found in stale.items():
+        again = (f" Run it again: {run_command(site, outdir, [name])}" if name in site.fluxes
+                 else " A run without --flux removes it from the results.")
+        warn(escape(f"{name} did not run, and its results are out of date: "
+                    f"{found['reason']}.{again}"))
     for name in kept:
-        if _other_thresholds(out.records, name, runs):
+        if name not in stale and _other_thresholds(out.records, name, runs):
             warn(escape(f"{name} did not run and has other u* thresholds than its flux "
                         f"{site.fluxes[name].ustar_from} now. Run it again: "
                         f"{run_command(site, outdir, [name])}"))
@@ -1171,7 +1198,7 @@ def _is_current(site: SiteFile, outdir: Path, runs: dict, figures: bool) -> bool
         return False  # another folder, or full paths of an older version
     records = _previous_records(outdir)
     if any(records.get(name, {}).get('levels') != list(run.data.level_ids)
-           for name, run in runs.items()):
+           or 'out_of_date' in records[name] for name, run in runs.items()):
         return False
     return not figures or all(_figure_files(outdir, name) for name, run in runs.items()
                               if run.data.levels.has_level41())
@@ -1297,12 +1324,24 @@ def _kept_fluxes(outdir: Path, names: list) -> dict:
     return kept
 
 
-def _kept_with_other_input(kept: dict, outdir: Path, runs: dict) -> list[str]:
-    """The fluxes in ``kept`` with saved levels from other input data than this run."""
-    from diive.flux.postprocessingchain.stepwise import chain_folder, read_steps
-    now = next((run.input_hash for run in runs.values()), None)
-    steps = {name: read_steps(chain_folder(outdir, name)) or {} for name in kept}
-    return [name for name, s in steps.items() if now and s.get('input_hash') not in (None, now)]
+def _kept_out_of_date(site: SiteFile, kept: dict, outdir: Path, runs: dict, df) -> dict:
+    """The fluxes in ``kept`` with results that do not fit the site file, the input or the
+    diive version now, ``{name: {'level': ..., 'reason': ...}}``, see ``out_of_date``."""
+    from diive.flux.postprocessingchain.stepwise import out_of_date
+    out = {}
+    for name, (data, _) in kept.items():
+        stop = data.level_ids[-1]
+        try:
+            scenarios = (_co2_scenarios(site, name, runs, df, outdir, stop)
+                         if name in site.fluxes else None)
+        except (ValueError, KeyError):
+            found = {'level': 'L3.3', 'reason': f"the u* thresholds of "
+                     f"{site.fluxes[name].ustar_from} are out of date"}
+        else:
+            found = out_of_date(site, name, df, outdir, stop=stop, scenarios=scenarios)
+        if found:
+            out[name] = found
+    return out
 
 
 def _finished_fluxes(site: SiteFile, names: list, outdir: Path, runs: dict, df, kept: dict
@@ -1417,8 +1456,8 @@ class _Output:
     tic: float
     figures: bool
     kept: dict = dataclasses.field(default_factory=dict)
-    #: The fluxes in ``kept`` with results from other input data.
-    other_input: list = dataclasses.field(default_factory=list)
+    #: The fluxes in ``kept`` with results that are out of date, with the reason.
+    stale: dict = dataclasses.field(default_factory=dict)
     records: dict = dataclasses.field(default_factory=dict)
     _previous: list | None = None
     _read_previous: bool = False
@@ -1452,7 +1491,7 @@ class _Output:
                 self._previous = paths
         _write_results(site, self.outdir, df, removed, runs, self.started,
                        time.time() - self.tic, until, self.figures, self._previous, self.records,
-                       kept=self.kept, other_input=self.other_input)
+                       kept=self.kept, stale=self.stale)
         from diive.flux.postprocessingchain.stepwise import clear_unfinished, set_in_report
         for run in runs.values():
             set_in_report(run.folder)
@@ -1538,12 +1577,12 @@ def _set_aside_csv(outdir: Path) -> None:
 def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list, runs: dict,
                    started: datetime, seconds: float, until: str | None, figures: bool,
                    previous: list | None, records: dict, kept: dict | None = None,
-                   other_input: list | tuple = ()) -> None:
+                   stale: Mapping = MappingProxyType({})) -> None:
     """Write the project, the records, the change report and the report.
     ``records`` gets the record of each flux. ``kept`` (``{name: (data,
     record)}``) are fluxes of the earlier run that did not run now: their
-    saved data and record are written again as they are. ``other_input`` names those with
-    results from other input data."""
+    saved data and record are written again as they are. ``stale`` has the reason for
+    each of them with results that are out of date. It goes into the record."""
     from diive.core.io.project import DiiveProject, save_project
     from diive.flux.postprocessingchain.export import write_results
     from diive.flux.postprocessingchain.record import run_record
@@ -1579,10 +1618,13 @@ def _write_results(site: SiteFile, outdir: Path, df: pd.DataFrame, removed: list
         names = names_in_folder((i['path'] for i in inputs), site.path.parent)
         record = {**record, 'inputs': [{**i, 'path': n} for i, n
                                        in zip(inputs, names, strict=True)]}
+        record.pop('out_of_date', None)
+        if name in stale:
+            record['out_of_date'] = stale[name]
         blocks_runs.append({'name': name, 'preset': record.get('preset'), 'config': None,
                             'levels': list(data.level_ids), 'columns': new, 'seconds': 0.0,
                             'figures': _saved_figures(outdir, name), 'record': record,
-                            'kept': True, 'other_input': name in other_input})
+                            'kept': True})
     order = list(site.fluxes)
     blocks_runs.sort(key=lambda b: order.index(b['name']) if b['name'] in order else len(order))
     extras = {
@@ -1758,7 +1800,7 @@ def _steps(prep: dict, data, ustar_from: str | None = None) -> list:
     steps = []
     for level in prep['levels']:
         if level == 'L2':
-            tests = [t for t, v in prep['level2'].items() if v.get('apply', True)]
+            tests = [t for t, v in prep['level2'].items() if v['apply']]
             text = 'quality tests ' + (', '.join(tests) if tests else 'none (missing values only)')
         elif level == 'L3.1':
             screen = c.screen_storage_outliers
@@ -1939,7 +1981,8 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
     from diive.flux.postprocessingchain.inputwarnings import input_warnings
     from diive.flux.postprocessingchain.levels import init_flux_data
     from diive.flux.postprocessingchain.run_chain import prepare_chain
-    from diive.flux.postprocessingchain.stepwise import data_problems, site_message
+    from diive.flux.postprocessingchain.stepwise import (data_problems, decision_problems,
+                                                         site_message)
     from diive.flux.postprocessingchain.ustarshare import for_checks
 
     if not isinstance(site, SiteFile):
@@ -1968,6 +2011,7 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
             problems.append(str(err.args[0] if isinstance(err, KeyError) else err))
 
     plans, roles, decisions, role_values = {}, (), {}, {}
+    without_variable = {}
     located = False
     for name in names:
         spec = site.fluxes[name]
@@ -1988,6 +2032,10 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
                 text = bad_months_text(name, months_outside_limits(data))
                 if text:
                     found_warnings = [*found_warnings, text]
+                without_variable = decision_problems(data) | without_variable
+                found_warnings = [*found_warnings, *(
+                    a.no_records_text() for a in data.meta.decisions
+                    if a.n_records == 0 and a.no_records_text() not in found_warnings)]
                 prep = prepare_chain(data, for_checks(spec.config), until=until)
                 flux_problems += data_problems(data, prep, spec.config)
                 # The same driver is in more than one flux
@@ -2001,6 +2049,7 @@ def plan_site(site, fluxes=None, until: str | None = None) -> SitePlan:
                 flux_problems.append(_preset_hint(site_message(err, name, data), spec))
         plans[name] = FluxPlan(name=name, preset=spec.preset, levels=levels, steps=steps,
                                problems=tuple(flux_problems), notes=notes)
+    problems += without_variable.values()
     if decisions:  # each flux has its own, show them in the order of the file
         from diive.preprocessing.decisions import DecisionLog
         order = DecisionLog.read(site.decisions).decisions
@@ -2128,7 +2177,7 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
     ]
     for run in runs:
         blocks += [('h3', run['name']),
-                   *([('p', _kept_text(run))] if run.get('other_input') else []),
+                   *([('p', _kept_text(run))] if run['record'].get('out_of_date') else []),
                    *results_blocks(run['record']),
                    *(('image', i) for i in run.get('figures', []) if _is_cumulative(i))]
     blocks += [
@@ -2200,7 +2249,9 @@ def _report_blocks(site: SiteFile, df: pd.DataFrame, removed: list, runs: list,
 
 def _kept_text(run: dict) -> str:
     return ("Not run in this run: the results and the record of the earlier run."
-            + (" WARNING: They are from other input data." if run.get('other_input') else ''))
+            + (f" WARNING: They are out of date: "
+               f"{run['record']['out_of_date']['reason']}."
+               if run['record'].get('out_of_date') else ''))
 
 
 def _is_cumulative(image: tuple) -> bool:

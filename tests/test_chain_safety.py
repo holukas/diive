@@ -141,7 +141,8 @@ class TestUserFiles(_SiteCase):
 
     def test_step_hint(self):
         """The hint after --step has --out and --flux, so it does not go to another result."""
-        with mock.patch('builtins.input', return_value='q'):
+        with (mock.patch('builtins.input', return_value='q'),
+              mock.patch('diive.cli._has_terminal', return_value=True)):
             code, text = self._cli('run', self._site(), '--out', self.tmp / 'my run', '--flux', 'FC',
                                    '--step', '--no-figures')
         self.assertEqual(code, 0)

@@ -259,6 +259,10 @@ def main(argv=None) -> int:
         matplotlib.use('Agg')  # figures go to files, never to a window
         from diive.flux.postprocessingchain.levels.level33 import UstarDetectionError
         from diive.flux.postprocessingchain.site import run_site
+        if args.step and not _has_terminal():
+            error("--step asks a question after each level, so it needs a terminal. Nothing ran. "
+                  "In a script, use --until LEVEL. In Git Bash, use: winpty diive ...")
+            return 1
         try:
             run_site(args.site_file, fluxes=args.flux, outdir=args.out,
                      until=args.until, figures=args.figures, level=args.level,
@@ -387,6 +391,11 @@ def _size(n: int) -> str:
             return f"{n:.0f} {unit}" if unit == 'B' else f"{n:.1f} {unit}"
         n /= 1000
     return f"{n:.1f} GB"
+
+
+def _has_terminal() -> bool:
+    """True if a user can answer questions."""
+    return sys.stdin is not None and sys.stdin.isatty()
 
 
 def _ask(level: str) -> str:

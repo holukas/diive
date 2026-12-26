@@ -144,7 +144,7 @@ def _level2_column_misses(level2_settings: dict, data: FluxLevelData) -> list[st
                  'signal_strength': ('signal_strength_col',)}
     misses = []
     for test, settings in level2_settings.items():
-        if not (settings and settings.get('apply')) or test not in inputs:
+        if not settings['apply']:
             continue
         keys = overrides.get(test, ('col',))
         cols = [settings.get(k) or default
@@ -496,6 +496,11 @@ def prepare_chain(data: FluxLevelData, config: FluxConfig, *, preset: str | None
     # warning).
     import copy
     import warnings
+    if config.level2_test_settings:
+        # Each test with its key 'apply', so check, run and the saved settings agree
+        from diive.flux.postprocessingchain.levels.level2 import check_level2_settings
+        config = dataclasses.replace(
+            config, level2_test_settings=check_level2_settings(config.level2_test_settings))
     if config.level2_test_settings is None:
         effective_l2 = copy.deepcopy(DEFAULT_LEVEL2_TEST_SETTINGS)
     else:

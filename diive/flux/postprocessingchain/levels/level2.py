@@ -82,6 +82,99 @@ def level2_test_inputs(fluxcol: str, fluxbasevar: str) -> dict[str, dict]:
     }
 
 
+#: Keys of the settings of each Level 2 test, besides ``apply``, and the ones it needs.
+_VM97_KEYS = tuple(key for key, _, _ in VM97_SUBTESTS)
+_TEST_KEYS: dict[str, tuple[tuple, tuple]] = {
+    'ssitc': (('setflag_timeperiod', 'col'), ()),
+    'gas_completeness': (('expect_nr_col', 'basevar_nr_col'), ()),
+    'spectral_correction_factor': (('col',), ()),
+    'signal_strength': (('signal_strength_col', 'method', 'threshold'),
+                        ('signal_strength_col', 'method', 'threshold')),
+    'raw_data_screening_vm97': ((*_VM97_KEYS, 'col'), _VM97_KEYS),
+    'angle_of_attack': (('application_dates', 'col'), ('application_dates',)),
+    'steadiness_of_horizontal_wind': (('col',), ()),
+}
+
+
+def _applies(settings: dict | None) -> bool:
+    """True if a test with these settings runs."""
+    return settings is not None and settings.get('apply', True) is True
+
+
+def check_level2_settings(settings: dict) -> dict:
+    """Check the settings of the Level 2 tests, for all tests at once.
+
+    Args:
+        settings: ``{test: settings}``, as ``FluxConfig.level2_test_settings``.
+            A test runs if it is in ``settings``, unless it has ``apply: False``
+            or is ``None``.
+
+    Returns:
+        A copy where each test has the key ``apply``. A test with ``None`` is
+        left out.
+
+    Raises:
+        ValueError: An unknown test or key, a missing key or a wrong value.
+    """
+    from collections.abc import Mapping
+
+    from diive.core.utils.names import did_you_mean
+    if not isinstance(settings, Mapping):
+        raise ValueError(f"level2_test_settings must be a table with one entry per test, "
+                         f"got {settings!r}.")
+    out, problems = {}, []
+    for test, values in settings.items():
+        where = f"level2_test_settings: {test}"
+        if test not in _TEST_KEYS:
+            problems.append(f"{where}: unknown test. {did_you_mean(str(test), _TEST_KEYS)}")
+            continue
+        if values is None:
+            continue
+        if not isinstance(values, Mapping):
+            problems.append(f"{where} must be a table, for example {test} = {{ apply = true }}, "
+                            f"got {values!r}.")
+            continue
+        values = {'apply': True, **values}
+        out[test] = values
+        keys, needed = _TEST_KEYS[test]
+        unknown = [k for k in values if k not in ('apply', *keys)]
+        if unknown:
+            problems.append(f"{where}: unknown setting(s) {', '.join(map(str, unknown))}. "
+                            f"{did_you_mean(unknown, ('apply', *keys))}")
+        flags = ('apply', *_VM97_KEYS) if test == 'raw_data_screening_vm97' else ('apply',)
+        problems += [f"{where}: {k} must be true or false, got {values[k]!r}." for k in flags
+                     if k in values and not isinstance(values[k], bool)]
+        if values['apply'] is not True:
+            continue
+        missing = [k for k in needed if k not in values]
+        if missing:
+            problems.append(f"{where}: missing setting(s) {', '.join(missing)}.")
+        if values.get('setflag_timeperiod') is not None:
+            try:
+                values['setflag_timeperiod'] = _flag_periods(values['setflag_timeperiod'])
+            except (TypeError, ValueError, AttributeError):
+                problems.append(
+                    f"{where}: setflag_timeperiod must give, for each new flag value, a list of "
+                    f"[old flag value, start, end], for example {{2: [[1, '2022-05-01', "
+                    f"'2023-09-30']]}}.")
+    if problems:
+        raise ValueError('\n'.join(problems))
+    return out
+
+
+def _flag_periods(periods) -> dict:
+    """``setflag_timeperiod`` with numbers as keys. The keys of a TOML table are text."""
+    import pandas as pd
+    out = {}
+    for new, entries in periods.items():
+        rows = []
+        for old, start, end in entries:
+            pd.Timestamp(start), pd.Timestamp(end)  # raises for a text that is not a date
+            rows.append([int(old), str(start), str(end)])
+        out[int(new)] = rows
+    return out
+
+
 def run_level2(
         data: FluxLevelData,
         *,
@@ -96,8 +189,9 @@ def run_level2(
     """
     Level-2: expand flux quality flags from EddyPro output.
 
-    Each test is enabled by passing a config dict containing at least
-    ``{'apply': True, ...}``.  Pass ``None`` (or omit) to skip a test.
+    Each test is enabled by passing a config dict, for example
+    ``{'apply': True, ...}``. A dict without ``'apply'`` also enables the test.
+    Pass ``None`` (or omit) or ``{'apply': False}`` to skip a test.
 
     Every test reads a fixed EddyPro-FLUXNET input column derived from the flux
     column / its base variable (see :func:`level2_test_inputs`).  To point a test
@@ -158,7 +252,7 @@ def run_level2(
     """
     # Validate required sub-keys upfront so users get a clear error at the
     # call site, not a confusing KeyError buried inside the level class.
-    if signal_strength and signal_strength.get('apply'):
+    if _applies(signal_strength):
         _required = ('signal_strength_col', 'method', 'threshold')
         _missing = [k for k in _required if k not in signal_strength]
         if _missing:
@@ -169,7 +263,7 @@ def run_level2(
                 f"'threshold': <number> | (<lower>, <upper>)}}"
             )
 
-    if raw_data_screening_vm97 and raw_data_screening_vm97.get('apply'):
+    if _applies(raw_data_screening_vm97):
         _required_vm97 = ('spikes', 'amplitude', 'dropout', 'abslim',
                           'skewkurt_hf', 'skewkurt_sf', 'discont_hf', 'discont_sf')
         _missing_vm97 = [k for k in _required_vm97 if k not in raw_data_screening_vm97]
@@ -179,6 +273,12 @@ def run_level2(
                 f"All eight boolean sub-keys must be present (set to True or False): "
                 f"{list(_required_vm97)}"
             )
+    tests = check_level2_settings({
+        'signal_strength': signal_strength, 'raw_data_screening_vm97': raw_data_screening_vm97,
+        'ssitc': ssitc, 'gas_completeness': gas_completeness,
+        'spectral_correction_factor': spectral_correction_factor,
+        'angle_of_attack': angle_of_attack,
+        'steadiness_of_horizontal_wind': steadiness_of_horizontal_wind})
 
     idstr = 'L2'
     meta = data.meta
@@ -203,21 +303,21 @@ def run_level2(
     # Each test optionally overrides the EddyPro-FLUXNET input column it reads
     # via a ``'col'`` key (``'expect_nr_col'`` / ``'basevar_nr_col'`` for the
     # two-column completeness test). Absent / None -> the standard templated name.
-    if ssitc and ssitc.get('apply'):
-        level2.ssitc_test(setflag_timeperiod=ssitc.get('setflag_timeperiod'),
+    if _applies(ssitc):
+        level2.ssitc_test(setflag_timeperiod=tests['ssitc'].get('setflag_timeperiod'),
                           flagcol=ssitc.get('col'))
-    if gas_completeness and gas_completeness.get('apply'):
+    if _applies(gas_completeness):
         level2.gas_completeness_test(expect_nr_col=gas_completeness.get('expect_nr_col'),
                                      basevar_nr_col=gas_completeness.get('basevar_nr_col'))
-    if spectral_correction_factor and spectral_correction_factor.get('apply'):
+    if _applies(spectral_correction_factor):
         level2.spectral_correction_factor_test(scfcol=spectral_correction_factor.get('col'))
-    if signal_strength and signal_strength.get('apply'):
+    if _applies(signal_strength):
         level2.signal_strength_test(
             signal_strength_col=signal_strength['signal_strength_col'],
             method=signal_strength['method'],
             threshold=signal_strength['threshold'],
         )
-    if raw_data_screening_vm97 and raw_data_screening_vm97.get('apply'):
+    if _applies(raw_data_screening_vm97):
         level2.raw_data_screening_vm97_tests(
             spikes=raw_data_screening_vm97['spikes'],
             amplitude=raw_data_screening_vm97['amplitude'],
@@ -229,10 +329,10 @@ def run_level2(
             discont_sf=raw_data_screening_vm97['discont_sf'],
             vm97col=raw_data_screening_vm97.get('col'),
         )
-    if angle_of_attack and angle_of_attack.get('apply'):
+    if _applies(angle_of_attack):
         level2.angle_of_attack_test(application_dates=angle_of_attack['application_dates'],
                                     aoacol=angle_of_attack.get('col'))
-    if steadiness_of_horizontal_wind and steadiness_of_horizontal_wind.get('apply'):
+    if _applies(steadiness_of_horizontal_wind):
         level2.steadiness_of_horizontal_wind(nshwcol=steadiness_of_horizontal_wind.get('col'))
 
     updated, qcf = finalize_level(

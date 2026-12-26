@@ -289,7 +289,8 @@ class TestStepwiseRun(unittest.TestCase):
         from unittest import mock
         from diive.cli import main
         out = self.tmp / 'cli.diive'
-        with mock.patch('builtins.input', side_effect=['c', 'c']) as answers:
+        terminal = mock.patch('diive.cli._has_terminal', return_value=True)
+        with mock.patch('builtins.input', side_effect=['c', 'c']) as answers, terminal:
             code = main(['fluxchain', 'run', str(self._site()), '--out', str(out), '--step', '--until', 'L3.1',
                          '--no-figures'])
         self.assertEqual(code, 0)
@@ -297,7 +298,7 @@ class TestStepwiseRun(unittest.TestCase):
         self.assertIn('After L2: [c]ontinue, [r]e-run this level, [q]uit:',
                       answers.call_args_list[0].args[0])
         self.assertEqual(_record(out)['levels'], ['L2', 'L3.1'])
-        with mock.patch('builtins.input', side_effect=EOFError):  # no terminal: quit
+        with mock.patch('builtins.input', side_effect=EOFError), terminal:  # end of input: quit
             self.assertEqual(main(['fluxchain', 'run', str(self._site()), '--out', str(out), '--step',
                                    '--level', 'L3.2', '--no-figures']), 0)
         self.assertEqual(_record(out)['levels'], ['L2', 'L3.1', 'L3.2'])

@@ -274,14 +274,15 @@ class TestLevelSummary(unittest.TestCase):
         from unittest import mock
         args = ('run', self.tmp / 'CH-AWS.toml', '--out', self.tmp / 'step.diive', '--no-figures',
                 '--step')
-        with mock.patch('builtins.input', side_effect=['c', 'q']):
+        terminal = mock.patch('diive.cli._has_terminal', return_value=True)
+        with mock.patch('builtins.input', side_effect=['c', 'q']), terminal:
             code, text = self._cli(*args)
         self.assertEqual(code, 0)
         self.assertEqual(text.count('\nResults\n'), 1)
         self.assertIn('Kept after L3.1', text[text.index('\nResults\n'):])
         self.assertIn('Continue with:', text)
         self.assertNotIn('Next:', text)  # one command to continue is enough
-        with mock.patch('builtins.input', side_effect=['c']):
+        with mock.patch('builtins.input', side_effect=['c']), terminal:
             text = self._cli(*args, '--until', 'L2')[1]
         self.assertRegex(text, r'Next: diive fluxchain run \S*CH-AWS\.toml --out \S+\n')
 
