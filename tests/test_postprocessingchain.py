@@ -3391,13 +3391,16 @@ class TestMethodsText(unittest.TestCase):
         site = {**self.SITE, 'fluxcol': 'FC'}
         flux = {'variable': 'FC', 'action': 'remove', 'n_records': 30}
         ta = {'variable': 'TA', 'action': 'set_value', 'n_records': 4}
-        text = self._text(decisions=[flux, dict(flux, n_records=None), ta, ta], site=site)
+        # The last two changed nothing: the column is not in the data, or no record in the period
+        nothing = [dict(flux, n_records=None), dict(flux, n_records=0)]
+        text = self._text(decisions=[flux, dict(flux, n_records=5), ta, ta, *nothing], site=site)
         self.assertIn("Before the outlier tests, 2 periods of the flux were removed by hand "
-                      "(30 records with data). The reason for each is in the decision log.", text)
+                      "(35 records with data). The reason for each is in the decision log.", text)
         self.assertIn("Input variables were changed by hand in 2 periods (TA: 2).", text)
         self.assertIn("1 period of the flux was removed",
                       self._text(decisions=[flux], site=site))
         self.assertEqual(self._text(decisions=[], site=site), '')
+        self.assertNotIn('by hand', self._text(decisions=nothing, site=site))
 
     def test_storage(self):
         text = self._text(storage=self._storage())

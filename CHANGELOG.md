@@ -439,7 +439,7 @@ Other:
   CH-DAV 2016 from 1 May, RECO was 595 instead of 808 gC m-2. Complete years do not change.
 - **u\* detection in the flux chain (changes results):** the detection uses only the records that the
   quality and outlier tests kept. Before, it also used the rejected records. For CH-OE2 2021-2023,
-  the thresholds change from 0.084, 0.103 and 0.114 to 0.092, 0.110 and 0.151 m s-1 (percentiles 16,
+  the thresholds change from 0.084, 0.103 and 0.114 to 0.092, 0.110 and 0.150 m s-1 (percentiles 16,
   50 and 84). Runs with given thresholds do not change.
 - **Main USTAR scenario of given thresholds (changes results):** the chain reads the percentile from
   the label. Thresholds with the labels `CUT_50` and `CUT_84` have `CUT_50` as the main scenario.
