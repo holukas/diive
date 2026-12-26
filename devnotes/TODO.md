@@ -505,5 +505,89 @@ and `tests/test_ustar_reference.py`:
 - [ ] D6 Sums for FCH4, FN2O and ET if the site file gives the unit.
 - [ ] D7 Python: `load_result(folder, flux)`, picklable `SiteFile`, documented exceptions, a Linux test job.
 
+### 11.14 Third review of the command line
+Five reviewers used the commands and read the code on 2026-12-26 (commit 7322c4d8): station PI, command design,
+data manager, flux scientist, developer. "(checked)": confirmed again by a second test or in the code. The others
+were reproduced by the reviewer only. Paths are in `diive/flux/postprocessingchain/`, except where another is given.
+
+**Wrong results, or results lost**
+
+Fixed on 2026-12-26 (R1 to R8), tests in `tests/test_settings_take_effect.py` and `tests/test_main_sums.py`. The
+text of each point is the finding before the fix. Saved L3.3 levels from a detection run again, because their
+settings have the new entry `ustar_detection_input`. The state of a kept flux is `out_of_date` in the record.
+
+- [x] R1 (checked, library) The u\* detection gets `NEE_L3.1`, with the records that L2 and L3.2 rejected
+  (`levels/level33.py` `_detect`). The docstring says "after L3.2". CH-OE2 2021-2023: CUT_16/50/84 are
+  0.084/0.103/0.114, with the L3.2 series 0.092/0.110/0.151. In every run that detects thresholds, also in
+  `run_chain`. No test checks the input that a level gives to a method. Saved L3.3 levels must become out of date.
+- [x] R2 (checked) A2 of 11.13 is only partly fixed: one label with one digit (`CUT_50, CUT_5, CUT_95`) switches off
+  all percentiles, and the main scenario is `CUT_5` (`levels/_shared.py` `label_percentiles`).
+- [x] R3 (checked) A quality test without `apply` is in the list of `check`, but does not run (`site.py` `_steps`
+  against `levels/level2.py`). Wrong names inside a test are not found.
+- [x] R4 (checked) `gapfill_xgb = false` has no effect with the preset `diive`, because `gapfill_main` switches it on
+  (`run_chain.py`). `settings` shows false.
+- [x] R5 (checked) A second partitioning variant can replace the main GPP and RECO, because the order of the variants
+  is fixed (`budget.py`, `container.py` `level42_variants`). `partition_method` must define the main one.
+- [x] R6 (checked) `run --flux FC` keeps the other fluxes with old settings, without a warning, after a change of
+  `[site]`, `[init]`, `[roles]`, a shared decision or the diive version (`site.py` `_kept_with_other_input` compares
+  only the input). The copy of `site.toml` is new, so the viewer says "up to date" (`resultview.py` `check_site`).
+- [x] R7 (checked) A decision for a variable that is not in the data (`NEE` in place of `FC`), or with 0 records, does
+  nothing. `check` says "Ready to run", and the methods text says that data were changed by hand.
+- [x] R8 (checked) `run --step` without a terminal stops after the first level with exit code 0. The later saved levels
+  are gone (`cli.py` `_ask`: end of input counts as "q").
+
+**`check` or the report says something wrong**
+
+- [ ] R9 (checked for `mds_mode`) `check` says "Ready to run", but the run stops later: wrong `mds_mode`, double labels,
+  thresholds without a year of the data or with nan, `storage_col = ""`, empty percentiles, unknown quality test,
+  `--flux FCH4` without a saved L3.3 of FC. `[init]` has no type check.
+- [ ] R10 The methods text says that the change point method was used, also if it gave no threshold in any year.
+  `failures_` is not in the record or the report (`record.py`).
+- [ ] R11 (checked in the code, new with B12) "because a driver is missing" is also written if the method did not
+  partition a year (`summary.py` `_sum_notes`).
+- [ ] R12 The warnings about the input are only on the console of the first run, not in the report.
+- [ ] R13 `diff` does not show a changed default of diive, because the record has only the settings that differ from
+  the default (`record.py` `_config_fields`).
+- [ ] R14 `summary`, `diff` and `export` with a site file ignore a newer run with `--out`.
+- [ ] R15 Record: package versions of the last run for all levels, old name of a renamed input file. A `SiteFile`
+  changed in memory gives a wrong `site.toml` copy. MDS `_QC` columns are classes 0 to 3, the named column has codes.
+- [ ] R16 The table of kept records does not have the scenario of the main sums with the preset `oneflux`.
+
+**Crashes and interrupted runs**
+
+- [ ] R17 (checked) A cut `state.json` stops each later run with a message without a file name. A cut `record.json` and
+  `--flux FC` remove LE from the results. JSON files and results are not written to a temporary file first.
+- [ ] R18 A run that calculates no level sets no `unfinished.json`. The message after a stop during the writing says
+  that `data.parquet` is old, but it can be new. `data.parquet.*.tmp` files stay.
+- [ ] R19 (checked for thresholds) Python tracebacks for thresholds with nan or text, labels with numbers, `files = ["."]`,
+  a wrong type in `[init]`, `ssitc = true`. Ctrl+C also gives one. `KeyError` in `run --flux` after a flux table was removed.
+- [ ] R20 Meteo files: a text column with "1,2" is refused as decimal comma (new with A6), a file with one record stops
+  the run. `files = ["**/*.csv"]` finds the results of diive in the second run.
+- [ ] R21 Messages: double key, wrong `filetype` ("PROBLEM: date"), `summary` with a folder, `setup` with a file name,
+  `run data.csv`, `failures_` in a message for command line users.
+
+**Who can use it**
+
+- [ ] R22 A flux table that is not from EddyPro: `[input]` does not have `timestamp` and `timestamp_is`, no `filetype`
+  fits, and the guide does not list the filetypes.
+- [ ] R23 A table without the EddyPro quality columns needs `level2_test_settings = {}`. No text says that. `setup`
+  can switch on only the tests that have their columns.
+- [ ] R24 `setup` writes the preset only for FC. After a change of the preset, LE and H stay on XGBoost.
+- [ ] R25 Results: no random error and no sentence that the range is not a confidence interval, no sums per
+  gap-filling method beside the main sums, no sign convention.
+- [ ] R26 `setup` or `check`: list the defaults that need a decision for the site (CUT or VUT, main gap-filling method,
+  partitioning method, storage term of a tall canopy).
+- [ ] R27 Scripts: `--json`, errors on stderr, documented exit codes, `diive --version`, no short forms of options.
+- [ ] R28 Notes about one record have the same weight as real warnings.
+
+**Structure (three or more reviewers)**
+
+- [ ] R29 One check of all settings from one schema (type, choices, range, nested keys), used by `check` and `run`.
+  This closes R3, R7, R9 and most of R19.
+- [ ] R30 One function that gives the state of each flux and level against the site file, used by `run`, `check`,
+  `summary`, the report and the viewer. This closes R6. `check` can then show what is out of date.
+- [ ] R31 `schema = 1` in the site file, before other people have site files.
+- [ ] R32 Write all result files to temporary names and replace them together (R17, R18).
+
 ### 11.10 Keep despite flag (parked)
 A decision type that keeps records a quality test would reject. Parked on 2026-12-22.

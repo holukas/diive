@@ -415,7 +415,8 @@ Next: diive fluxchain view CH-AWS\CH-AWS_fluxchain.diive
 - The sum per year is from the main u* scenario, as in the report: the REF if the run selects one,
   else the 50th percentile (`CUT_50`). NEE, GPP and RECO are from the same scenario. The range over
   all u* scenarios is in parentheses. For GPP and RECO, the range also includes the partitioning
-  variants, and the sum is from the first variant.
+  variants, and the sum is from the variant
+  of `partition_method` and `partition_mode`.
 - With the nighttime method, NEE is RECO minus GPP. This is not true for the daytime method, for
   records without a driver, or if GPP and RECO are from another gap-filling method than NEE. A line
   below the sums tells you if this is the case.
@@ -447,8 +448,8 @@ diive to another version, all levels run again.
 Options:
 
 - `--flux NAME`: run only the table `[flux.NAME]`. For more fluxes, write `--flux FC,LE`. The other fluxes in the result folder stay as they are: their saved levels, their
-  columns in `data.parquet` and their record. A warning names a flux with results from other input
-  data.
+  columns in `data.parquet` and their record. A warning names each of them with results that are out of
+  date, for example after a change of `[site]`, `[init]`, `[roles]`, a decision or the input data.
 - `--out FOLDER`: the result folder. The default is `<site file name>_fluxchain.diive` next to
   the site file, for example `CH-LAE_fluxchain.diive` for `CH-LAE.toml`. Give a new folder, an empty
   folder or a result folder of the same site. In a folder with other files, diive writes nothing and
@@ -466,7 +467,7 @@ Options:
   for example LE with `--level L4.2`, stays as it is.
 - `--step`: run level by level. After each level, diive shows the summary of the level and asks
   what to do next: continue, run the level again after a change of the site file, or quit. With
-  `--level`, the run starts at that level.
+  `--level`, the run starts at that level. This option needs a terminal. In a script, use `--until`.
 
 A run with `--level` replaces the saved result of that level and deletes the saved results of all
 later levels. To run the later levels again too, add `--until L4.2`. The run stops with an error
@@ -743,7 +744,9 @@ The three presets:
 | `reddyproc-1.3.4` | detected as in REddyProc, VUT, percentiles 5, 50, 95, nighttime records only | MDS, REddyProc mode | nighttime, REddyProc mode | no |
 
 A preset does not set column names or the extra gap-filling methods (`gapfill_mds`,
-`gapfill_rf`, `gapfill_xgb`, `gapfill_xgb_wetnight`). Without a preset, the `FluxConfig`
+`gapfill_rf`, `gapfill_xgb`, `gapfill_xgb_wetnight`). To change the main method, set `gapfill_main`
+or `partition_method`. The value `false` for the main method, for example `gapfill_xgb = false`
+with the preset `"diive"`, is an error. Without a preset, the `FluxConfig`
 defaults apply. Then you must give the u* thresholds, because the default
 `ustar_detection_mode = "constant"` does not detect them.
 
@@ -805,7 +808,9 @@ full day. A decision on a
 column also changes the columns that diive calculates from it: a column with a converted unit
 (`VPD_F_kPa` from `VPD_F`) and the columns in `[input.derived]`. A decision on a flux with its own
 `[flux.*]` table applies only to that flux. It applies to another flux only if that flux uses the
-column, for example as a driver of the gap-filling.
+column, for example as a driver of the gap-filling. The variable is a column of the input: write `FC`,
+not `NEE`. diive stops if the column is not in the data, and warns if the period has no records with
+data. For a flux with its own table, the only action is `remove`.
 
 ```toml
 [[decision]]

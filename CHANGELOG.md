@@ -437,8 +437,22 @@ Other:
 - **Daytime partitioning of a part of a year (changes results):** the methods `diive` and `oneflux`
   gave wrong GPP and RECO for a year that starts later than 1 January or has missing rows. For
   CH-DAV 2016 from 1 May, RECO was 595 instead of 808 gC m-2. Complete years do not change.
+- **u\* detection in the flux chain (changes results):** the detection uses only the records that the
+  quality and outlier tests kept. Before, it also used the rejected records. For CH-OE2 2021-2023,
+  the thresholds change from 0.084, 0.103 and 0.114 to 0.092, 0.110 and 0.151 m s-1 (percentiles 16,
+  50 and 84). Runs with given thresholds do not change.
 - **Main USTAR scenario of given thresholds (changes results):** the chain reads the percentile from
   the label. Thresholds with the labels `CUT_50` and `CUT_84` have `CUT_50` as the main scenario.
+- **Main partitioning method (changes results):** the main sums of GPP and RECO are always from
+  `partition_method` and `partition_mode`, also if other partitioning methods run too.
+- **Level 2 test settings (changes results):** a test without the key `apply` runs. Before,
+  `diive fluxchain check` listed it, but it did not run. An unknown test or key is an error.
+- **Main method switched off in a site file:** for example, `gapfill_xgb = false` with XGBoost as the
+  main method is now an error. Before, XGBoost ran.
+- **Decisions without effect:** a decision on a variable that is not in the data stops `diive fluxchain
+  check` and `run`. The methods text names only decisions that changed data.
+- **`diive fluxchain run --step` without a terminal:** the command stops before it runs or deletes a
+  level.
 - **Run after an interrupted run:** `diive fluxchain run --flux` and `--until` no longer mix the
   data of the interrupted run with the record of the run before it.
 - **Two runs in one result folder:** the second `diive fluxchain run` stops with a message.
@@ -458,8 +472,9 @@ Other:
 - **Report and methods text:** no text about a bootstrap for given u\* thresholds or about filled
   storage values without a storage term. The report tells you when NEE is not RECO minus GPP, and
   gives the sums of the REF of GPP and RECO.
-- **`diive fluxchain run --no-figures` and `--flux`:** the report no longer shows figures of an
-  earlier run, and a warning names a flux with results from other input data.
+- **`diive fluxchain run --no-figures`:** the report no longer shows figures of an earlier run.
+- **`diive fluxchain run --flux`:** a warning on the console, in the report and in the summary names
+  each flux that did not run and has results that are out of date, with the reason.
 - **Reading files, empty timestamp:** one empty timestamp no longer makes the whole file unreadable.
 - **False extra year:** the last file of a year can hold the first records of the next year. Annual
   budgets, the run record and the report no longer show less than one day of records as a year. The
